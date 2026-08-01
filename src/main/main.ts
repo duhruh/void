@@ -16,6 +16,17 @@ import {
   removeMount
 } from './gopass';
 
+// Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
+if (process.platform === 'darwin') {
+  const commonPaths = ['/opt/homebrew/bin', '/usr/local/bin'];
+  const currentPath = process.env.PATH || '';
+  const pathParts = currentPath.split(':');
+  const newPaths = commonPaths.filter(p => !pathParts.includes(p));
+  if (newPaths.length > 0) {
+    process.env.PATH = [...newPaths, ...pathParts].join(':');
+  }
+}
+
 let quickAccessWindow: BrowserWindow | null = null;
 let dashboardWindow: BrowserWindow | null = null;
 let pwgenWindow: BrowserWindow | null = null;
