@@ -47,11 +47,18 @@
     },
     "mac": {
       "target": [
-        "dmg",
-        "zip"
-      ],
-      "arch": [
-        "universal"
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
       ],
       "icon": "src/assets/light_512.png",
       "category": "public.app-category.utilities"
