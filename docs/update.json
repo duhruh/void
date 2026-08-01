@@ -2,8 +2,8 @@
   "version": "1.1.2",
   "platforms": {
     "win32-x64": "https://github.com/duhruh/void/releases/download/v1.1.2/Void-1.1.2.exe",
-    "darwin-x64": "https://github.com/duhruh/void/releases/download/v1.1.2/Void-1.1.2.dmg",
-    "darwin-arm64": "https://github.com/duhruh/void/releases/download/v1.1.2/Void-1.1.2.dmg",
+    "darwin-x64": "https://github.com/duhruh/void/releases/download/v1.1.2/Void-1.1.2-x64.dmg",
+    "darwin-arm64": "https://github.com/duhruh/void/releases/download/v1.1.2/Void-1.1.2-arm64.dmg",
     "linux-x64": "https://github.com/duhruh/void/releases/download/v1.1.2/Void-1.1.2.AppImage"
   }
 }
