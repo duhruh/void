@@ -15,6 +15,7 @@ const updateData = {
   platforms: {
     "win32-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.exe`,
     "darwin-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.dmg`,
+    "darwin-arm64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.dmg`,
     "linux-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.AppImage`
   }
 };

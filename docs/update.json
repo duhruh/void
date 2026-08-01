@@ -3,6 +3,7 @@
   "platforms": {
     "win32-x64": "https://github.com/duhruh/void/releases/download/v1.1.0/Void-1.1.0.exe",
     "darwin-x64": "https://github.com/duhruh/void/releases/download/v1.1.0/Void-1.1.0.dmg",
+    "darwin-arm64": "https://github.com/duhruh/void/releases/download/v1.1.0/Void-1.1.0.dmg",
     "linux-x64": "https://github.com/duhruh/void/releases/download/v1.1.0/Void-1.1.0.AppImage"
   }
 }
