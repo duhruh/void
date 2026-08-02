@@ -283,8 +283,14 @@ function toggleQuickAccess() {
 
 function showDashboard() {
   if (!dashboardWindow) return;
+  if (dashboardWindow.isMinimized()) {
+    dashboardWindow.restore();
+  }
   dashboardWindow.show();
   dashboardWindow.focus();
+  // Force window to foreground (bypasses OS focus-stealing prevention during silent installer relaunches)
+  dashboardWindow.setAlwaysOnTop(true);
+  dashboardWindow.setAlwaysOnTop(false);
 }
 
 function registerGlobalShortcut() {

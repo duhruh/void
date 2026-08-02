@@ -13,8 +13,8 @@ if (!fs.existsSync(docsDir)) {
 const updateData = {
   version: newVersion,
   platforms: {
-    "win32-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.exe`,
-    "darwin-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}-x64.dmg`,
+    "win32-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-Setup-${newVersion}.exe`,
+    "darwin-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.dmg`,
     "darwin-arm64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}-arm64.dmg`,
     "linux-x64": `https://github.com/duhruh/void/releases/download/v${newVersion}/Void-${newVersion}.AppImage`
   }

@@ -48,6 +48,9 @@ vi.mock('electron', () => {
   const mockWindow = {
     setContentProtection: vi.fn(),
     isDestroyed: vi.fn().mockReturnValue(false),
+    isMinimized: vi.fn().mockReturnValue(false),
+    restore: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
     loadURL: vi.fn(),
     on: vi.fn(),
     hide: vi.fn(),
