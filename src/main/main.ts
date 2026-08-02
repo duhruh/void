@@ -579,8 +579,9 @@ function setupIpcHandlers() {
     }
     return new Promise<void>((resolve, reject) => {
       const tempDir = app.getPath('temp');
+      const downloadDir = process.platform === 'win32' ? path.dirname(process.execPath) : tempDir;
       const ext = path.extname(url) || (process.platform === 'win32' ? '.exe' : '');
-      const installerPath = path.join(tempDir, `void_installer_${Date.now()}${ext}`);
+      const installerPath = path.join(downloadDir, `void_installer_${Date.now()}${ext}`);
       
       console.log(`Starting update download from: ${url} to: ${installerPath}`);
       
