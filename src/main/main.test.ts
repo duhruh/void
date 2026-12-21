@@ -43,6 +43,25 @@ vi.mock('./gopass', () => {
   };
 });
 
+// Mock pinentry modules
+vi.mock('./pinentryServer', () => {
+  return {
+    PinentryServer: vi.fn().mockImplementation(() => ({
+      start: vi.fn().mockResolvedValue(undefined),
+      stop: vi.fn().mockResolvedValue(undefined),
+    })),
+  };
+});
+
+vi.mock('./pinentryInstaller', () => {
+  return {
+    reconcilePinentry: vi.fn().mockResolvedValue({ configChanged: false, reloadedAgent: false, status: {} }),
+    getPinentryStatus: vi.fn().mockResolvedValue({}),
+    testPinentry: vi.fn().mockResolvedValue({ ok: true }),
+    getPinentryRuntimePath: vi.fn().mockReturnValue('/mock/pinentry-runtime.json'),
+  };
+});
+
 // Mock electron modules
 vi.mock('electron', () => {
   const mockWindow = {
@@ -111,6 +130,12 @@ vi.mock('electron', () => {
         abort: vi.fn(),
       }),
     },
+    screen: {
+      getCursorScreenPoint: vi.fn().mockReturnValue({ x: 100, y: 100 }),
+      getDisplayNearestPoint: vi.fn().mockReturnValue({
+        workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+      }),
+    },
   };
 });
 
@@ -146,7 +171,7 @@ describe('Main Process Entry', () => {
 
     // Verify Tray and Windows are created
     expect(Tray).toHaveBeenCalled();
-    expect(BrowserWindow).toHaveBeenCalledTimes(3); // Quick Access, Dashboard, Pwgen
+    expect(BrowserWindow).toHaveBeenCalledTimes(4); // Quick Access, Dashboard, Pwgen, Pinentry
     expect(globalShortcut.register).toHaveBeenCalledWith('CommandOrControl+Shift+P', expect.any(Function));
     expect(globalShortcut.register).toHaveBeenCalledWith('CommandOrControl+Shift+G', expect.any(Function));
 
@@ -162,5 +187,9 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('win:open-dashboard', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:pwgen', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('win:hide-pwgen', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:get-active', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:respond', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:status', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:test', expect.any(Function));
   });
 });

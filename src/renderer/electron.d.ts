@@ -1,5 +1,7 @@
 import { SecretData } from '../main/gopass';
 import { AppConfig } from '../main/config';
+import { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
+import { PinentryStatus } from '../main/pinentryInstaller';
 
 declare global {
   interface Window {
@@ -51,6 +53,13 @@ declare global {
       signDetached(payloadBase64: string): Promise<string>;
       encrypt(payloadBase64: string, recipientKeyId: string): Promise<string>;
       readFileBase64(filePath: string): Promise<string>;
+    };
+    pinentry: {
+      onPrompt(callback: (req: PinentryRequest) => void): () => void;
+      getActivePrompt(): Promise<PinentryRequest | null>;
+      respond(response: PinentryResponse): Promise<void>;
+      getStatus(): Promise<PinentryStatus>;
+      testPrompt(): Promise<{ ok: boolean; error?: string }>;
     };
   }
 }

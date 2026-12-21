@@ -1,7 +1,14 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import { loadConfig, saveConfig, AppConfig } from './config';
+import { PinentryServer, PinentryRequest, PinentryResponse } from './pinentryServer';
+import {
+  reconcilePinentry,
+  getPinentryStatus,
+  testPinentry,
+  getPinentryRuntimePath,
+} from './pinentryInstaller';
 import {
   listSecrets,
   showSecret,
@@ -30,8 +37,17 @@ if (process.platform === 'darwin') {
 let quickAccessWindow: BrowserWindow | null = null;
 let dashboardWindow: BrowserWindow | null = null;
 let pwgenWindow: BrowserWindow | null = null;
+let pinentryWindow: BrowserWindow | null = null;
+let pinentryServer: PinentryServer | null = null;
+let pendingPinentryResolve: ((res: PinentryResponse) => void) | null = null;
+let activePinentryRequest: PinentryRequest | null = null;
 let tray: Tray | null = null;
 let currentConfig: AppConfig;
+
+const isPinentryOnly = process.argv.includes('--pinentry-only');
+const pinentryRuntimeArg =
+  process.argv.find(a => a.startsWith('--pinentry-runtime='))?.slice('--pinentry-runtime='.length) || '';
+let pinentryIdleTimer: NodeJS.Timeout | null = null;
 
 function getAppIconPath(mode: string, type: 'tray' | 'window'): string {
   const isDark = mode === 'dark' || (mode === 'system' && nativeTheme.shouldUseDarkColors);
@@ -61,6 +77,9 @@ function updateAppIcons() {
   if (pwgenWindow) {
     pwgenWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
+  if (pinentryWindow) {
+    pinentryWindow.setIcon(nativeImage.createFromPath(winIconPath));
+  }
 }
 
 function updateContentProtection() {
@@ -74,6 +93,9 @@ function updateContentProtection() {
   }
   if (pwgenWindow && !pwgenWindow.isDestroyed()) {
     pwgenWindow.setContentProtection(protect);
+  }
+  if (pinentryWindow && !pinentryWindow.isDestroyed()) {
+    pinentryWindow.setContentProtection(protect);
   }
 }
 
@@ -255,6 +277,118 @@ function createPwgenWindow(useDevServer: boolean) {
   });
 }
 
+function createPinentryWindow(useDevServer: boolean) {
+  const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
+  pinentryWindow = new BrowserWindow({
+    width: 460,
+    height: 360,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    show: false,
+    skipTaskbar: false,
+    transparent: true,
+    title: 'Void Pinentry',
+    icon: nativeImage.createFromPath(iconPath),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  updateContentProtection();
+
+  const devServerUrl = 'http://localhost:5173/#/pinentry';
+  const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}#/pinentry`;
+
+  if (useDevServer && !app.isPackaged) {
+    pinentryWindow.loadURL(devServerUrl);
+  } else {
+    pinentryWindow.loadURL(localFilePath);
+  }
+
+  pinentryWindow.on('close', (e) => {
+    if (pendingPinentryResolve) {
+      const resolve = pendingPinentryResolve;
+      pendingPinentryResolve = null;
+      activePinentryRequest = null;
+      resolve({ ok: false, errorCode: 83886179, errorMessage: 'Operation cancelled' });
+    }
+    if (!(app as any).isQuitting && !isPinentryOnly && process.env.E2E_TEST !== 'true') {
+      e.preventDefault();
+      pinentryWindow?.hide();
+    }
+    return false;
+  });
+}
+
+function centerWindowOnCursorDisplay(win: BrowserWindow) {
+  try {
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursor);
+    const { x, y, width, height } = display.workArea;
+    const bounds = win.getBounds();
+    const posX = Math.round(x + (width - bounds.width) / 2);
+    const posY = Math.round(y + (height - bounds.height) / 2);
+    win.setPosition(posX, posY);
+  } catch {
+    win.center();
+  }
+}
+
+async function showPinentryPrompt(req: PinentryRequest): Promise<PinentryResponse> {
+  if (pinentryIdleTimer) {
+    clearTimeout(pinentryIdleTimer);
+    pinentryIdleTimer = null;
+  }
+
+  if (!pinentryWindow || pinentryWindow.isDestroyed()) {
+    const useDevServer = await checkDevServer();
+    createPinentryWindow(useDevServer);
+  }
+
+  const win = pinentryWindow!;
+  activePinentryRequest = req;
+
+  return new Promise<PinentryResponse>((resolve) => {
+    pendingPinentryResolve = resolve;
+
+    const deliver = () => {
+      if (win.isDestroyed()) return;
+      centerWindowOnCursorDisplay(win);
+      win.webContents.send('pinentry:prompt', req);
+      win.show();
+      win.focus();
+      try {
+        win.setAlwaysOnTop(true, 'screen-saver');
+      } catch {
+        win.setAlwaysOnTop(true);
+      }
+    };
+
+    if (win.webContents.isLoading && win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', deliver);
+    } else {
+      deliver();
+    }
+  });
+}
+
+function resetPinentryIdleTimer() {
+  if (!isPinentryOnly) return;
+  if (pinentryIdleTimer) {
+    clearTimeout(pinentryIdleTimer);
+  }
+  pinentryIdleTimer = setTimeout(() => {
+    if (!pendingPinentryResolve) {
+      quitApp();
+    }
+  }, 5 * 60 * 1000);
+}
+
 function togglePwgen() {
   if (!pwgenWindow) return;
 
@@ -371,6 +505,8 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('config:save', async (_, config: AppConfig) => {
+    const prevPinentryEnabled = currentConfig?.pinentry?.enabled;
+    const prevPinentryLaunch = currentConfig?.pinentry?.launch_when_closed;
     currentConfig = config;
     if (config.gopass_core.executable_path) {
       setGopassPath(config.gopass_core.executable_path);
@@ -381,10 +517,55 @@ function setupIpcHandlers() {
     updateContentProtection();
     applyLoginSettings(config);
 
+    const pinentrySettingsChanged =
+      prevPinentryEnabled !== config.pinentry?.enabled ||
+      prevPinentryLaunch !== config.pinentry?.launch_when_closed;
+    if (pinentrySettingsChanged && !process.env.VITEST && process.env.E2E_TEST !== 'true') {
+      try {
+        const result = await reconcilePinentry(currentConfig, {
+          appVersion: app.getVersion(),
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+        });
+        if (result.configChanged) {
+          saveConfig(currentConfig);
+        }
+      } catch (err) {
+        console.error('Failed to reconcile pinentry settings:', err);
+      }
+    }
+
     // Broadcast config change to all windows
-    quickAccessWindow?.webContents.send('config:changed', config);
-    pwgenWindow?.webContents.send('config:changed', config);
-    dashboardWindow?.webContents.send('config:changed', config);
+    quickAccessWindow?.webContents.send('config:changed', currentConfig);
+    pwgenWindow?.webContents.send('config:changed', currentConfig);
+    dashboardWindow?.webContents.send('config:changed', currentConfig);
+    pinentryWindow?.webContents.send('config:changed', currentConfig);
+  });
+
+  ipcMain.handle('pinentry:get-active', async () => {
+    return activePinentryRequest;
+  });
+
+  ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
+    const resolve = pendingPinentryResolve;
+    pendingPinentryResolve = null;
+    activePinentryRequest = null;
+    if (pinentryWindow && !pinentryWindow.isDestroyed()) {
+      pinentryWindow.hide();
+    }
+    if (resolve) {
+      resolve(response);
+    }
+    resetPinentryIdleTimer();
+  });
+
+  ipcMain.handle('pinentry:status', async () => {
+    return getPinentryStatus(currentConfig);
+  });
+
+  ipcMain.handle('pinentry:test', async () => {
+    return testPinentry();
   });
 
   ipcMain.handle('win:hide-quick-access', async () => {
@@ -813,19 +994,81 @@ fso.DeleteFile WScript.ScriptFullName
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
+
+  const useDevServer = await checkDevServer();
+
+  if (isPinentryOnly) {
+    createPinentryWindow(useDevServer);
+    ipcMain.handle('config:load', async () => currentConfig);
+    ipcMain.handle('pinentry:get-active', async () => activePinentryRequest);
+    ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
+      const resolve = pendingPinentryResolve;
+      pendingPinentryResolve = null;
+      activePinentryRequest = null;
+      if (pinentryWindow && !pinentryWindow.isDestroyed()) {
+        pinentryWindow.hide();
+      }
+      if (resolve) {
+        resolve(response);
+      }
+      resetPinentryIdleTimer();
+    });
+
+    const runtimePath = pinentryRuntimeArg || getPinentryRuntimePath();
+    pinentryServer = new PinentryServer({
+      runtimeFilePath: runtimePath,
+      onPrompt: (req) => showPinentryPrompt(req),
+      onShutdown: () => quitApp(),
+    });
+    try {
+      await pinentryServer.start();
+    } catch (err) {
+      console.error('Failed to start pinentry-only server:', err);
+      quitApp();
+      return;
+    }
+    resetPinentryIdleTimer();
+    return;
+  }
+
   if (currentConfig.gopass_core.executable_path) {
     setGopassPath(currentConfig.gopass_core.executable_path);
   }
   applyLoginSettings(currentConfig);
 
-  const useDevServer = await checkDevServer();
-
   createTray();
   createQuickAccessWindow(useDevServer);
   createDashboardWindow(useDevServer);
   createPwgenWindow(useDevServer);
+  createPinentryWindow(useDevServer);
   registerGlobalShortcut();
   setupIpcHandlers();
+
+  if (!process.env.VITEST && process.env.E2E_TEST !== 'true') {
+    pinentryServer = new PinentryServer({
+      runtimeFilePath: getPinentryRuntimePath(),
+      onPrompt: (req) => showPinentryPrompt(req),
+    });
+    pinentryServer.start().catch((err) => {
+      console.error('Failed to start pinentry IPC server:', err);
+    });
+
+    reconcilePinentry(currentConfig, {
+      appVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appPath: app.getAppPath(),
+    })
+      .then((result) => {
+        if (result.configChanged) {
+          saveConfig(currentConfig);
+          dashboardWindow?.webContents.send('config:changed', currentConfig);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to reconcile Void pinentry:', err);
+      });
+  }
 
   // Handle OS theme changes dynamically
   nativeTheme.on('updated', () => {
@@ -843,6 +1086,14 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (pinentryIdleTimer) {
+    clearTimeout(pinentryIdleTimer);
+    pinentryIdleTimer = null;
+  }
+  if (pinentryServer) {
+    pinentryServer.stop().catch(() => {});
+    pinentryServer = null;
+  }
 });
 
 app.on('window-all-closed', () => {

@@ -5,6 +5,7 @@ jspm_packages/
 # Build outputs
 dist/
 dist-electron/
+dist-pinentry/
 out/
 build/
 /release/

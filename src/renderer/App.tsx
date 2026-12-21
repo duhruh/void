@@ -3,6 +3,7 @@ import { ThemeProvider, createTheme, CssBaseline } from '@mui/material';
 import QuickAccess from './components/QuickAccess';
 import Dashboard from './components/Dashboard';
 import PwgenPopup from './components/PwgenPopup';
+import PinentryPopup from './components/PinentryPopup';
 import { AppConfig } from '../main/config';
 
 export default function App() {
@@ -17,6 +18,8 @@ export default function App() {
         setRoute('quick-access');
       } else if (hash.includes('pwgen')) {
         setRoute('pwgen');
+      } else if (hash.includes('pinentry')) {
+        setRoute('pinentry');
       } else {
         setRoute('dashboard');
       }
@@ -79,11 +82,11 @@ export default function App() {
     }
   }, [isDarkMode]);
 
-  // Dynamically set background transparency for quick access and pwgen views
+  // Dynamically set background transparency for quick access, pwgen, and pinentry views
   useEffect(() => {
     const body = document.body;
     const html = document.documentElement;
-    if (route === 'quick-access' || route === 'pwgen') {
+    if (route === 'quick-access' || route === 'pwgen' || route === 'pinentry') {
       body.style.backgroundColor = 'transparent';
       html.style.backgroundColor = 'transparent';
     } else {
@@ -161,6 +164,8 @@ export default function App() {
         <QuickAccess config={config} />
       ) : route === 'pwgen' ? (
         <PwgenPopup config={config} />
+      ) : route === 'pinentry' ? (
+        <PinentryPopup config={config} />
       ) : (
         <Dashboard config={config} setConfig={setConfig} />
       )}

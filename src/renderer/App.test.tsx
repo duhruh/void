@@ -17,6 +17,12 @@ vi.mock('./components/Dashboard', () => {
   };
 });
 
+vi.mock('./components/PinentryPopup', () => {
+  return {
+    default: () => <div data-testid="pinentry-mock">Pinentry Mock</div>,
+  };
+});
+
 describe('App component router', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -116,6 +122,19 @@ describe('App component router', () => {
     expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
     
     // Cleanup hash
+    window.location.hash = '';
+  });
+
+  it('renders PinentryPopup component when URL hash is pinentry', async () => {
+    window.location.hash = '#/pinentry';
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    expect(screen.getByTestId('pinentry-mock')).toBeInTheDocument();
+    expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
+
     window.location.hash = '';
   });
 });

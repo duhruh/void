@@ -23,6 +23,13 @@ export interface AppConfig {
     auto_sync_on_write: boolean;
     default_store: string;
   };
+  pinentry?: {
+    enabled: boolean;
+    launch_when_closed: boolean;
+    installed_version: string;
+    binary_path: string;
+    previous_pinentry?: string;
+  };
   theme: {
     mode: 'system' | 'light' | 'dark';
     profile: string;
@@ -82,6 +89,12 @@ const DEFAULT_CONFIG: AppConfig = {
     executable_path: 'gopass',
     auto_sync_on_write: true,
     default_store: 'root',
+  },
+  pinentry: {
+    enabled: true,
+    launch_when_closed: true,
+    installed_version: '',
+    binary_path: '',
   },
   theme: {
     mode: 'system',
@@ -156,6 +169,7 @@ export function loadConfig(configFilePath?: string): AppConfig {
         ...loaded,
         application: { ...DEFAULT_CONFIG.application, ...(loaded.application || {}) },
         gopass_core: { ...DEFAULT_CONFIG.gopass_core, ...(loaded.gopass_core || {}) },
+        pinentry: { ...DEFAULT_CONFIG.pinentry!, ...(loaded.pinentry || {}) },
         theme: {
           ...DEFAULT_CONFIG.theme,
           ...(loaded.theme || {}),

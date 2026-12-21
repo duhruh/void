@@ -2539,10 +2539,23 @@ interface SettingsDialogProps {
 function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForUpdates }: SettingsDialogProps) {
   const [localConfig, setLocalConfig] = useState<AppConfig>({ ...config });
   const [recordingField, setRecordingField] = useState<string | null>(null);
+  const [pinentryStatus, setPinentryStatus] = useState<{
+    gpgAvailable: boolean;
+    active: boolean;
+    binaryExists: boolean;
+    binaryPath: string;
+    error?: string;
+  } | null>(null);
+  const [testingPinentry, setTestingPinentry] = useState(false);
+  const [pinentryTestMsg, setPinentryTestMsg] = useState('');
 
   useEffect(() => {
     setLocalConfig({ ...config });
     setRecordingField(null);
+    setPinentryTestMsg('');
+    if (open && window.pinentry?.getStatus) {
+      window.pinentry.getStatus().then(setPinentryStatus).catch(() => setPinentryStatus(null));
+    }
   }, [config, open]);
 
   useEffect(() => {
@@ -2778,6 +2791,99 @@ function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForU
               }))
             }
           />
+        </Box>
+
+        {/* GPG Pinentry Settings */}
+        <Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>GPG Pinentry</Typography>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={localConfig.pinentry?.enabled !== false}
+                  onChange={(e) =>
+                    setLocalConfig((prev) => ({
+                      ...prev,
+                      pinentry: {
+                        enabled: e.target.checked,
+                        launch_when_closed: prev.pinentry?.launch_when_closed !== false,
+                        installed_version: prev.pinentry?.installed_version || '',
+                        binary_path: prev.pinentry?.binary_path || '',
+                        previous_pinentry: prev.pinentry?.previous_pinentry,
+                      },
+                    }))
+                  }
+                />
+              }
+              label={<Typography variant="body2">Use Void Pinentry as default GPG prompt</Typography>}
+            />
+            <Box sx={{ pl: 3 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    disabled={localConfig.pinentry?.enabled === false}
+                    checked={localConfig.pinentry?.launch_when_closed !== false}
+                    onChange={(e) =>
+                      setLocalConfig((prev) => ({
+                        ...prev,
+                        pinentry: {
+                          enabled: prev.pinentry?.enabled !== false,
+                          launch_when_closed: e.target.checked,
+                          installed_version: prev.pinentry?.installed_version || '',
+                          binary_path: prev.pinentry?.binary_path || '',
+                          previous_pinentry: prev.pinentry?.previous_pinentry,
+                        },
+                      }))
+                    }
+                  />
+                }
+                label={<Typography variant="body2">Auto-launch Void when closed</Typography>}
+              />
+              <Typography variant="caption" sx={{ display: 'block', color: 'var(--color-on-surface-variant)', pl: 4.5, mt: -0.5 }}>
+                Always show the Void prompt even if Void isn&apos;t running in the tray; otherwise fall back to your previous system pinentry.
+              </Typography>
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mt: 0.5 }}>
+              <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                {!pinentryStatus
+                  ? 'Status: Unknown'
+                  : !pinentryStatus.gpgAvailable
+                    ? 'Status: GPG not detected'
+                    : pinentryStatus.active
+                      ? 'Status: Active'
+                      : pinentryStatus.binaryExists
+                        ? 'Status: Inactive'
+                        : 'Status: Not installed'}
+                {pinentryStatus?.error ? ` (${pinentryStatus.error})` : ''}
+              </Typography>
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={testingPinentry || !pinentryStatus?.gpgAvailable}
+                onClick={async () => {
+                  if (!window.pinentry?.testPrompt) return;
+                  setTestingPinentry(true);
+                  setPinentryTestMsg('');
+                  try {
+                    const res = await window.pinentry.testPrompt();
+                    setPinentryTestMsg(res.ok ? 'Prompt launched.' : res.error || 'Test failed.');
+                  } finally {
+                    setTestingPinentry(false);
+                  }
+                }}
+                sx={{ textTransform: 'none', borderRadius: '8px' }}
+              >
+                {testingPinentry ? 'Testing...' : 'Test Prompt'}
+              </Button>
+            </Box>
+            {pinentryTestMsg && (
+              <Typography variant="caption" sx={{ color: 'var(--color-primary)' }}>
+                {pinentryTestMsg}
+              </Typography>
+            )}
+          </Box>
         </Box>
 
         {/* Clipboard Timeout Settings */}

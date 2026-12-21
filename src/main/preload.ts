@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { SecretData } from './gopass';
 import { AppConfig } from './config';
+import { PinentryRequest, PinentryResponse } from './pinentryServer';
+import { PinentryStatus } from './pinentryInstaller';
 
 contextBridge.exposeInMainWorld('gopass', {
   listSecrets: (): Promise<string[]> => ipcRenderer.invoke('gopass:list'),
@@ -78,4 +80,18 @@ contextBridge.exposeInMainWorld('gpg', {
   signDetached: (payloadBase64: string): Promise<string> => ipcRenderer.invoke('gpg:sign-detached', payloadBase64),
   encrypt: (payloadBase64: string, recipientKeyId: string): Promise<string> => ipcRenderer.invoke('gpg:encrypt', payloadBase64, recipientKeyId),
   readFileBase64: (filePath: string): Promise<string> => ipcRenderer.invoke('gpg:read-file-base64', filePath),
+});
+
+contextBridge.exposeInMainWorld('pinentry', {
+  onPrompt: (callback: (req: PinentryRequest) => void) => {
+    const listener = (_event: any, req: PinentryRequest) => callback(req);
+    ipcRenderer.on('pinentry:prompt', listener);
+    return () => {
+      ipcRenderer.removeListener('pinentry:prompt', listener);
+    };
+  },
+  getActivePrompt: (): Promise<PinentryRequest | null> => ipcRenderer.invoke('pinentry:get-active'),
+  respond: (response: PinentryResponse): Promise<void> => ipcRenderer.invoke('pinentry:respond', response),
+  getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('pinentry:status'),
+  testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('pinentry:test'),
 });

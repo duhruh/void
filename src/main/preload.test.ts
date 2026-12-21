@@ -28,6 +28,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('gopass', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('config', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('windowControl', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('pinentry', expect.any(Object));
   });
 
   it('should route gopass methods to ipcRenderer.invoke', async () => {
@@ -117,5 +118,25 @@ describe('Preload Bridge', () => {
     const pwd = await gopassExposed.pwgen('20 -n');
     expect(pwd).toBe('gen_pwd');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:pwgen', '20 -n');
+  });
+
+  it('should route pinentry methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const pinentryExposed = mockCalls.find(call => call[0] === 'pinentry')?.[1] as any;
+    expect(pinentryExposed).toBeDefined();
+
+    await pinentryExposed.getActivePrompt();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:get-active');
+
+    await pinentryExposed.respond({ ok: true, pin: 'abc' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:respond', { ok: true, pin: 'abc' });
+
+    await pinentryExposed.getStatus();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:status');
+
+    await pinentryExposed.testPrompt();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:test');
   });
 });

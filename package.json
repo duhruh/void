@@ -8,11 +8,12 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:renderer",
+    "build:pinentry": "node scripts/build-pinentry.js",
     "start": "electron . --post-update",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "build:pack": "npm run build && electron-builder",
+    "build:pack": "npm run build && npm run build:pinentry && electron-builder",
     "pack:win": "electron-builder --windows",
     "pack:mac": "electron-builder --mac",
     "pack:linux": "electron-builder --linux",
@@ -36,8 +37,18 @@
         "filter": [
           "*.png"
         ]
+      },
+      {
+        "from": "dist-pinentry/${os}-${arch}",
+        "to": "bin",
+        "filter": [
+          "pinentry-void*"
+        ]
       }
     ],
+    "nsis": {
+      "include": "scripts/installer.nsh"
+    },
     "win": {
       "target": [
         "nsis",

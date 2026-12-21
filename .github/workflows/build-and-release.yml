@@ -31,8 +31,17 @@ jobs:
           node-version: 20
           cache: 'npm'
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
       - name: Install Dependencies
         run: npm ci
+
+      - name: Run Pinentry Go Tests
+        working-directory: pinentry
+        run: go test -v ./...
 
       - name: Run Unit Tests
         run: npm run test
