@@ -7,7 +7,7 @@ dist/
 dist-electron/
 out/
 build/
-release/
+/release/
 
 # Logs
 npm-debug.log*

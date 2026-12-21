@@ -68,11 +68,11 @@ Void prioritizes security (enforcing screen capture and recording protection out
 Download the latest installer for your operating system from the [Releases Page](https://github.com/duhruh/void/releases).
 
 ### Windows
-- Download `Void-1.1.6.exe` (NSIS Installer) or `Void-1.1.6-portable.exe` (Portable build).
+- Download `Void-Setup-1.1.6.exe` (NSIS Installer) or `Void-1.1.6.exe` (Portable build).
 - Run the executable to install or launch instantly.
 
 ### macOS
-- Download `Void-1.1.6.dmg` or `Void-1.1.6-mac.zip`.
+- Download `Void-1.1.6-arm64.dmg` (Apple Silicon) or `Void-1.1.6.dmg` (Intel x86_64).
 - Open the DMG and drag Void to your `Applications` folder.
 
 ### Linux

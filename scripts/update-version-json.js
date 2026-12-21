@@ -28,6 +28,7 @@ const readmePath = path.join(__dirname, '../README.md');
 if (fs.existsSync(readmePath)) {
   let readme = fs.readFileSync(readmePath, 'utf8');
   readme = readme.replace(/release-v\d+\.\d+\.\d+/g, `release-v${newVersion}`);
+  readme = readme.replace(/Void-Setup-\d+\.\d+\.\d+/g, `Void-Setup-${newVersion}`);
   readme = readme.replace(/Void-\d+\.\d+\.\d+/g, `Void-${newVersion}`);
   readme = readme.replace(/void-desktop_\d+\.\d+\.\d+/g, `void-desktop_${newVersion}`);
   fs.writeFileSync(readmePath, readme, 'utf8');
@@ -39,6 +40,7 @@ const indexHtmlPath = path.join(__dirname, '../docs/index.html');
 if (fs.existsSync(indexHtmlPath)) {
   let html = fs.readFileSync(indexHtmlPath, 'utf8');
   html = html.replace(/download\/v\d+\.\d+\.\d+/g, `download/v${newVersion}`);
+  html = html.replace(/Void-Setup-\d+\.\d+\.\d+/g, `Void-Setup-${newVersion}`);
   html = html.replace(/Void-\d+\.\d+\.\d+/g, `Void-${newVersion}`);
   html = html.replace(/void-desktop_\d+\.\d+\.\d+/g, `void-desktop_${newVersion}`);
   fs.writeFileSync(indexHtmlPath, html, 'utf8');
