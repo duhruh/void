@@ -29,15 +29,9 @@ jobs:
             main_exe: Void.exe
           - os: macos-latest
             vpk_os: osx
-            channel: osx-arm64
-            eb_args: --mac --arm64 --dir
-            pack_dir: dist-pack/mac-arm64/Void.app
-            main_exe: Void
-          - os: macos-latest
-            vpk_os: osx
-            channel: osx-x64
-            eb_args: --mac --x64 --dir
-            pack_dir: dist-pack/mac/Void.app
+            channel: osx
+            eb_args: --mac --x64 --arm64 --dir
+            pack_dir: ''
             main_exe: Void
           - os: ubuntu-latest
             vpk_os: linux
@@ -114,11 +108,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p Releases
-          vpk "[${{ matrix.vpk_os }}]" download github \
-            --repoUrl "https://github.com/${{ github.repository }}" \
-            --channel "${{ matrix.channel }}" \
-            --token "$GITHUB_TOKEN" \
-            --outputDir Releases
+          if [[ "${{ matrix.vpk_os }}" == "osx" ]]; then
+            vpk "[osx]" download github \
+              --repoUrl "https://github.com/${{ github.repository }}" \
+              --channel "osx-arm64" \
+              --token "$GITHUB_TOKEN" \
+              --outputDir Releases || true
+            vpk "[osx]" download github \
+              --repoUrl "https://github.com/${{ github.repository }}" \
+              --channel "osx-x64" \
+              --token "$GITHUB_TOKEN" \
+              --outputDir Releases || true
+          else
+            vpk "[${{ matrix.vpk_os }}]" download github \
+              --repoUrl "https://github.com/${{ github.repository }}" \
+              --channel "${{ matrix.channel }}" \
+              --token "$GITHUB_TOKEN" \
+              --outputDir Releases
+          fi
 
       - name: Package with Velopack (${{ matrix.channel }})
         shell: bash
@@ -130,14 +137,33 @@ jobs:
           #     or --azureTrustedSignFile <metadata.json>
           #   macOS (Apple Developer ID + notarization):
           #     --signAppIdentity "Developer ID Application: ..." --notaryProfile "<profile>"
-          vpk "[${{ matrix.vpk_os }}]" pack \
-            --packId Void \
-            --packTitle Void \
-            --packVersion "${{ steps.version.outputs.version }}" \
-            --packDir "${{ matrix.pack_dir }}" \
-            --mainExe "${{ matrix.main_exe }}" \
-            --channel "${{ matrix.channel }}" \
-            --outputDir Releases
+          if [[ "${{ matrix.vpk_os }}" == "osx" ]]; then
+            vpk "[osx]" pack \
+              --packId Void \
+              --packTitle Void \
+              --packVersion "${{ steps.version.outputs.version }}" \
+              --packDir "dist-pack/mac-arm64/Void.app" \
+              --mainExe "Void" \
+              --channel "osx-arm64" \
+              --outputDir Releases
+            vpk "[osx]" pack \
+              --packId Void \
+              --packTitle Void \
+              --packVersion "${{ steps.version.outputs.version }}" \
+              --packDir "dist-pack/mac/Void.app" \
+              --mainExe "Void" \
+              --channel "osx-x64" \
+              --outputDir Releases
+          else
+            vpk "[${{ matrix.vpk_os }}]" pack \
+              --packId Void \
+              --packTitle Void \
+              --packVersion "${{ steps.version.outputs.version }}" \
+              --packDir "${{ matrix.pack_dir }}" \
+              --mainExe "${{ matrix.main_exe }}" \
+              --channel "${{ matrix.channel }}" \
+              --outputDir Releases
+          fi
 
       - name: Upload Velopack Artifacts
         uses: actions/upload-artifact@v4
