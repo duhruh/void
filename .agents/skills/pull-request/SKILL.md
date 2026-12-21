@@ -1,22 +1,35 @@
 ---
 name: pull-request
 description: >-
-  Open, maintain, verify, squash-merge, and clean up GitHub pull requests
-  whenever pushing commits on a non-main or Git worktree branch to origin. Keeps
-  the PR title and formatted Markdown description synced with the full diff
-  against origin/main, monitors CI checks, squash-merges into main, and ensures
-  merged branches are deleted safely.
+  Open, update, and—only after explicit user confirmation—monitor CI,
+  squash-merge, and clean up GitHub pull requests using either Jujutsu (`jj`)
+  or Git (`git`). Keeps the PR title and formatted Markdown description synced
+  with the full diff against `main` on every push, then stops and waits for the
+  user to confirm code is done before watching CI or merging.
 ---
 
 # Pull Request Workflow
 
 Read [PULL_REQUESTS.md](../../../PULL_REQUESTS.md) at the repository root before proceeding. It is the authoritative runbook for pull requests in this repository.
 
-Execute every applicable phase from `PULL_REQUESTS.md` in order:
+## VCS Detection & `gh` Usage
 
-1. **Pre-push verification**: Confirm the working tree is clean of temporary files, run `npm run test` and `npm run build`, fetch `origin/main`, and inspect the full branch diff (`git log origin/main..HEAD --oneline` and `git diff --stat origin/main...HEAD`).
-2. **Push branch to `origin`**: Never push feature or worktree work directly to `main`; push with `git push -u origin <branch>` (using the documented Windows GPG workaround only if signing fails).
-3. **Open or update the PR (always synced with code)**: Check for an existing open PR (`gh pr view --json number,url,state` or `gh pr list --head <branch> --state open`). Generate a Conventional Commits title and a pretty Markdown body from the full `git diff origin/main...HEAD` using the template in `PULL_REQUESTS.md`, write it to `pr-body.md`, run `gh pr create --base main` (new) or `gh pr edit <number>` (existing) with `--body-file pr-body.md`, delete `pr-body.md`, and confirm `git status` is clean.
-4. **Monitor CI & pre-merge checks**: Watch `.github/workflows/build-and-release.yml` checks with `gh pr checks <number> --watch`, verify `mergeable`/`mergeStateStatus`, and ensure the title/body still match the final code.
-5. **Squash merge into `main`**: When ready and CI is green, always merge with `gh pr merge <number> --squash` (never merge commit or rebase) and verify `state`/`mergedAt`.
-6. **Post-merge branch cleanup & worktree resync**: Verify remote branch deletion with `git ls-remote --heads origin <branch>` and run `git push origin --delete <branch>` if it still exists. In a normal checkout, switch to `main`, pull, prune, and delete the local branch. In a linked Git worktree, after confirming the PR is `MERGED`, the remote branch is deleted, and `git status` is clean (no uncommitted changes or unpushed commits beyond the merged PR), run `git fetch origin --prune`, `git reset --hard origin/main`, and `git branch --unset-upstream` so the stale tracking ref and upstream warning are cleared and the worktree branch stays cleanly reusable for future PRs.
+- If `.jj/` exists at the workspace root (or an ancestor), use **`jj`**. Otherwise, use **`git`**.
+- Always pass `-R duhruh/void` to every `gh` command (and `--head <bookmark-or-branch>` on `gh pr list` and `gh pr create`) so commands work in non-colocated `jj` workspaces without a `.git/` directory.
+
+## Stage 1: Push & Open/Update PR (Runs on Every Push)
+
+1. **Pre-push verification**: Confirm the working copy is clean of temporary files, fetch `origin`, inspect the full diff stat (`jj`: `jj status`, `jj git fetch`, `jj log -r 'main@origin..@'`, `jj diff --stat -r 'main@origin..@'`; `git`: `git status`, `git fetch origin main`, `git log origin/main..HEAD --oneline`, `git diff --stat origin/main...HEAD`), and run `npm run test` and `npm run build`.
+2. **Push bookmark / branch to `origin`**: Never push feature or workspace/worktree work directly to `main`.
+   - `jj`: `jj bookmark set <bookmark> -r <rev>` then `jj git push -b <bookmark>`.
+   - `git`: `git push -u origin <branch>` (using the documented Windows GPG workaround only if signing fails).
+3. **Open or update the PR (always synced with code)**: Check for an existing open PR with `gh pr list -R duhruh/void --head <bookmark-or-branch> --state open --json number,url,state`. Generate a Conventional Commits title and a formatted Markdown body from the full diff against `main@origin` / `origin/main` using the template in `PULL_REQUESTS.md`, write it to `pr-body.md`, run `gh pr create -R duhruh/void --base main --head <bookmark-or-branch>` (new) or `gh pr edit -R duhruh/void <number>` (existing) with `--body-file pr-body.md`, delete `pr-body.md`, and confirm the working copy is clean (`jj status` / `git status`).
+4. **Stop & wait gate**: Report the PR number and URL to the user and **stop here**. Do **not** watch CI checks (`gh pr checks --watch`) or merge until the user explicitly confirms code is done or asks to merge (e.g., *"we're code done"*, *"merge the PR"*, *"ship it"*). If more changes are requested, repeat Stage 1 and stop again.
+
+## Stage 2: Monitor CI, Squash-Merge & Cleanup (Only After Explicit User Confirmation)
+
+5. **Monitor CI & pre-merge checks**: Watch `.github/workflows/build-and-release.yml` checks with `gh pr checks -R duhruh/void <number> --watch`, verify `mergeable`/`mergeStateStatus`, and ensure the PR title/body still match the final diff.
+6. **Squash merge into `main`**: Always merge with `gh pr merge -R duhruh/void <number> --squash` (never merge commit or rebase) and verify `state`/`mergedAt`.
+7. **Post-merge cleanup & workspace resync**:
+   - `jj`: Confirm `MERGED` and no unpushed changes beyond the merged PR, run `jj git fetch`, check `jj bookmark list --all-remotes <bookmark>` (if `<bookmark>@origin` remains, `jj bookmark delete <bookmark>` then `jj git push -b <bookmark>`; if only a stale local bookmark remains, `jj bookmark forget <bookmark>`), and run `jj new main@origin` (for temporary secondary workspaces, forget from the primary repo and remove the directory).
+   - `git`: Verify remote deletion via `git ls-remote --heads origin <branch>` (falling back to `git push origin --delete <branch>`). In a normal checkout, switch to `main`, pull, prune, and delete the local branch. In a linked Git worktree (never use `--delete-branch`), after confirming `MERGED` and a clean `git status`, run `git fetch origin --prune`, `git reset --hard origin/main`, and `git branch --unset-upstream`.
