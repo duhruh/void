@@ -141,12 +141,13 @@ gh pr view <number> --json state,mergedAt
      ```
    - **Linked Git worktree:** Do **not** run `gh pr merge --delete-branch` or delete the active worktree directory while operating inside it (`git checkout main` fails when `main` is already checked out in the primary repository). Instead, resync the worktree branch onto the squashed `origin/main` so you can keep using the same worktree and branch name for future PRs:
      1. Confirm the PR state is `MERGED` and `git status` is completely clean (no uncommitted changes or unpushed local commits beyond the merged PR).
-     2. Fetch and reset the branch onto `origin/main`:
+     2. Fetch all refs (omitting `main` so `--prune` removes the deleted `origin/<branch>` tracking ref), reset the branch onto `origin/main`, and unset the deleted upstream:
         ```bash
-        git fetch origin main --prune
+        git fetch origin --prune
         git reset --hard origin/main
+        git branch --unset-upstream
         ```
-     *(This aligns the local worktree branch with the squashed commit on `origin/main`—avoiding stale pre-squash commits and self-conflicts when you later push again to open a new PR under the same branch name.)*
+     *(Omitting `main` from `git fetch origin --prune` is required so Git prunes the deleted remote branch ref, and `--unset-upstream` clears the "upstream is gone" warning in `git status` until your next `git push -u`. The branch is now cleanly aligned with the squashed commit on `origin/main`—avoiding stale pre-squash commits and self-conflicts when you later push again to open a new PR under the same branch name.)*
 
 ---
 
@@ -201,7 +202,7 @@ Include only the sections that apply to the PR and never leave placeholder text 
 ## Known Pitfalls & Conventions
 
 - **PowerShell 5.1 quoting:** Never inline multi-line Markdown with `--body "..."` on Windows PowerShell 5.1—always write to `pr-body.md`, pass `--body-file pr-body.md`, and delete it right after.
-- **Linked Git worktrees & `--delete-branch`:** Running `gh pr merge <number> --squash --delete-branch` inside a linked worktree attempts to switch to `main` and remove the active branch/directory, which fails when `main` is checked out elsewhere. Always merge with `gh pr merge <number> --squash`, verify remote deletion via `git ls-remote --heads origin <branch>` (falling back to `git push origin --delete <branch>`), and resync the worktree branch with `git fetch origin main --prune` followed by `git reset --hard origin/main` once clean and confirmed `MERGED`.
+- **Linked Git worktrees & `--delete-branch`:** Running `gh pr merge <number> --squash --delete-branch` inside a linked worktree attempts to switch to `main` and remove the active branch/directory, which fails when `main` is checked out elsewhere. Always merge with `gh pr merge <number> --squash`, verify remote deletion via `git ls-remote --heads origin <branch>` (falling back to `git push origin --delete <branch>`), and resync the worktree branch with `git fetch origin --prune` (no `main` refspec, so the deleted `origin/<branch>` ref is actually pruned), `git reset --hard origin/main`, and `git branch --unset-upstream` once clean and confirmed `MERGED`.
 - **Resync vs. rebase after squash merge:** Squash-merging creates a brand-new commit SHA on `main` with no merge link back to the original branch commits. Always use `git reset --hard origin/main` (only after verifying the PR is `MERGED` and `git status` is clean with no unpushed commits beyond the merged PR) rather than `git rebase`, which can replay pre-squash commits and trigger self-conflicts.
 - **Stale PR descriptions after follow-up pushes:** Always regenerate the title and body from the full `git diff origin/main...HEAD` and `git log origin/main..HEAD` on every push—never describe only the most recent commit.
 - **Clean working tree:** Never commit or leave behind temporary files such as `pr-body.md`, `pr-body-*.md`, or `release-notes-*.md`.
