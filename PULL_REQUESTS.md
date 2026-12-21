@@ -29,6 +29,20 @@ Configure these repository-level guardrails once on GitHub so squash merging and
 > gh repo edit duhruh/void --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge
 > ```
 
+### GitHub Rulesets
+
+Two active repository rulesets (with **no bypass actors**) enforce these guardrails directly on GitHub:
+
+- **`Protect main`** (branch ruleset targeting the default branch `main`):
+  - **Restrict deletions**, **Block force pushes**, and **Require linear history**.
+  - **Require a pull request before merging**: squash-only merge method, `0` required approvals (suitable for solo merging while still gating merges behind PRs), and **Require conversation resolution**.
+  - **Require status checks to pass** (with **Require branches to be up to date before merging** enabled):
+    - `Build & Release on ubuntu-latest` (GitHub Actions)
+    - `Build & Release on macos-latest` (GitHub Actions)
+    - `Build & Release on windows-latest` (GitHub Actions)
+- **`Protect release tags`** (tag ruleset targeting `refs/tags/v*`):
+  - **Restrict deletions**, **Restrict updates**, and **Block force pushes** so published release tags remain immutable.
+
 ---
 
 ## Step-by-Step Pull Request Workflow

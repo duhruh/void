@@ -7,15 +7,15 @@ This document is the single source of truth for cutting, verifying, and publishi
 ## Prerequisites
 
 - **Node.js 20+** and `npm`
-- **git** on a clean `main` branch synced with `origin/main`
+- **git** on a clean release branch (e.g., `release/vX.Y.Z`) or linked Git worktree synced with `origin/main` (direct pushes to `main` are blocked by repository rulesets)
 - **GitHub CLI (`gh`)** installed and authenticated with push/release access to `duhruh/void`
 
 ---
 
 ## Custom Tooling in This Repository
 
-- **`npm version <patch|minor|major>`**
-  Triggers the `version` lifecycle hook in `package.json`, which runs `node scripts/update-version-json.js` to sync version strings and download URLs across `docs/update.json`, `README.md`, and `docs/index.html`, stages those files into the version bump commit, and creates the `vX.Y.Z` Git tag.
+- **`npm version <patch|minor|major> --no-git-tag-version`**
+  Triggers the `version` lifecycle hook in `package.json`, which runs `node scripts/update-version-json.js` to sync version strings and download URLs across `docs/update.json`, `README.md`, and `docs/index.html` and stages those files, without creating a local tag or pushing directly to `main`. The version bump goes through a release PR, and the `vX.Y.Z` tag is created on `origin/main` after the PR is squash-merged.
 - **`node scripts/capture-screenshots.js`**
   Playwright script that loads the built renderer (`dist/index.html`) with mocked IPC APIs to regenerate `docs/assets/{dashboard,void-drop,quick-access,pwgen}.png`. Run `npm run build` first whenever UI changes warrant refreshed screenshots.
 - **`.github/workflows/build-and-release.yml`**
@@ -27,11 +27,14 @@ This document is the single source of truth for cutting, verifying, and publishi
 
 ### 1. Pre-flight Verification
 
-1. Ensure you are on an up-to-date, clean `main` branch:
+1. Fetch `origin/main` and start from a clean release branch (or reset a clean linked Git worktree onto `origin/main`):
    ```bash
    git status
-   git checkout main
-   git pull --ff-only origin main
+   git fetch origin main --prune
+   # Normal repository checkout:
+   git checkout -b release/vX.Y.Z origin/main
+   # Linked Git worktree (when clean and already merged/synced):
+   # git reset --hard origin/main
    ```
 2. Run tests and build:
    ```bash
@@ -40,9 +43,9 @@ This document is the single source of truth for cutting, verifying, and publishi
    ```
 3. Review commits since the previous release tag to decide whether this is a `patch`, `minor`, or `major` bump:
    ```bash
-   git log $(git describe --tags --abbrev=0)..HEAD --oneline
+   git log $(git describe --tags --abbrev=0)..origin/main --oneline
    ```
-   *(On Windows PowerShell 5.1, run `git describe --tags --abbrev=0` first and pass that tag into `git log <PREV_TAG>..HEAD --oneline`.)*
+   *(On Windows PowerShell 5.1, run `git describe --tags --abbrev=0` first and pass that tag into `git log <PREV_TAG>..origin/main --oneline`.)*
 
 ### 2. Optional: Refresh Screenshots (UI Changes Only)
 
@@ -52,34 +55,59 @@ Skip this step if there are no visible UI changes. Otherwise, after `npm run bui
 node scripts/capture-screenshots.js
 ```
 
-Inspect the generated files in `docs/assets/` (`dashboard.png`, `void-drop.png`, `quick-access.png`, `pwgen.png`). If they look good, commit them to `main` before bumping the version.
+Inspect the generated files in `docs/assets/` (`dashboard.png`, `void-drop.png`, `quick-access.png`, `pwgen.png`). If they look good, include them in the release PR commit in Step 3 (do not commit directly to `main`).
 
-### 3. Bump Version & Create Tag
+### 3. Bump Version & Open Release PR
 
-```bash
-npm version <patch|minor|major>
-```
+1. Bump the version without creating a Git tag or commit yet:
+   ```bash
+   npm version <patch|minor|major> --no-git-tag-version
+   ```
+2. Inspect `git status` and `git diff` to confirm `package.json`, `package-lock.json`, `docs/update.json`, `docs/index.html`, and `README.md` all reference the new version (`X.Y.Z`) with valid asset names:
+   ```bash
+   git status
+   git diff --stat
+   ```
+3. Stage the bumped files (plus `docs/assets/` if refreshed in Step 2) and commit:
+   ```bash
+   git add package.json package-lock.json docs/update.json README.md docs/index.html
+   # If screenshots were refreshed:
+   # git add docs/assets/
+   git commit -m "chore(release): vX.Y.Z"
+   ```
 
-> **Windows GPG gotcha:** If local commit/tag signing fails with `gpg-agent: socket file removed`, temporarily disable signing, run the bump, and immediately restore it:
-> ```powershell
-> git config commit.gpgsign false
-> npm version <patch|minor|major>
-> git config commit.gpgsign true
-> ```
+   > **Windows GPG gotcha:** If local commit signing fails with `gpg-agent: socket file removed`, temporarily disable signing, make the commit, and immediately restore it:
+   > ```powershell
+   > git config commit.gpgsign false
+   > git commit -m "chore(release): vX.Y.Z"
+   > git config commit.gpgsign true
+   > ```
 
-Verify what changed in the bump commit and confirm `docs/update.json`, `docs/index.html`, and `README.md` all reference the new version with valid asset names:
+4. Follow [PULL_REQUESTS.md](./PULL_REQUESTS.md) to push the release branch, open a PR targeting `main` titled `chore(release): vX.Y.Z`, wait for all three required CI checks (`Build & Release on ubuntu-latest`, `Build & Release on macos-latest`, `Build & Release on windows-latest`) to pass, squash-merge (`gh pr merge <number> --squash`), and clean up/resync the branch.
 
-```bash
-git show --stat
-```
+### 4. Tag Merged `main` & Push `vX.Y.Z`
 
-### 4. Push Commit & Tag
+After the release PR is squash-merged into `main`:
 
-```bash
-git push origin main --follow-tags
-```
+1. Fetch `origin/main` and confirm the squashed release commit is at the tip:
+   ```bash
+   git fetch origin main --prune
+   git log -1 --oneline origin/main
+   ```
+2. Create an annotated tag pointing directly to `origin/main` (works identically in normal checkouts and linked worktrees without needing to check out `main`) and push it:
+   ```bash
+   git tag -a vX.Y.Z origin/main -m "vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
 
-*(Alternatively, push `main` and `vX.Y.Z` explicitly: `git push origin main` and `git push origin vX.Y.Z`.)*
+   > **Windows GPG gotcha:** If local tag signing fails with `gpg-agent: socket file removed` (when `tag.gpgSign` is enabled), temporarily disable signing, create the tag, and immediately restore it:
+   > ```powershell
+   > git config tag.gpgSign false
+   > git tag -a vX.Y.Z origin/main -m "vX.Y.Z"
+   > git config tag.gpgSign true
+   > ```
+
+   > **Immutable tags:** The `Protect release tags` ruleset blocks deleting or force-updating `v*` tags. Always double-check that `origin/main` points to the exact squashed release commit before running `git push origin vX.Y.Z`.
 
 ### 5. Monitor CI & Verify Release Assets
 
@@ -153,3 +181,4 @@ Include only the sections that apply to the release:
   - `linux-x64` must point to `Void-X.Y.Z.AppImage`.
 - **Clean working tree**: Always remove temporary `release-notes-*.md` files after calling `gh release edit`.
 - **Version-sync regex order**: In `scripts/update-version-json.js`, always replace `Void-Setup-\d+\.\d+\.\d+` before `Void-\d+\.\d+\.\d+` so both Windows filenames stay in sync cleanly.
+- **GitHub rulesets (`Protect main` & `Protect release tags`)**: Both rulesets are active with no bypass actors. Direct pushes, deletions, and force-pushes to `main` are blocked (changes must arrive via squash-merged PRs with up-to-date passing CI checks across `ubuntu-latest`, `macos-latest`, and `windows-latest`), and pushed `v*` release tags cannot be deleted or force-updated.
