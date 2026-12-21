@@ -118,6 +118,24 @@ describe('Preload Bridge', () => {
     const pwd = await gopassExposed.pwgen('20 -n');
     expect(pwd).toBe('gen_pwd');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:pwgen', '20 -n');
+
+    // Test Velopack update bridge methods
+    await gopassExposed.getUpdateStatus();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:update:status');
+
+    await gopassExposed.downloadUpdate();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:update:download');
+
+    await gopassExposed.applyUpdate();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:update:apply');
+
+    await gopassExposed.previewUpdateSplash();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:update:preview-splash');
+
+    const unsubStatus = gopassExposed.onUpdateStatus(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('gopass:update:status', expect.any(Function));
+    unsubStatus();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('gopass:update:status', expect.any(Function));
   });
 
   it('should route pinentry methods to ipcRenderer.invoke', async () => {

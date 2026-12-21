@@ -23,6 +23,12 @@ vi.mock('./components/PinentryPopup', () => {
   };
 });
 
+vi.mock('./components/UpdateSplash', () => {
+  return {
+    default: () => <div data-testid="splash-mock">Splash Mock</div>,
+  };
+});
+
 describe('App component router', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -135,6 +141,21 @@ describe('App component router', () => {
     expect(screen.getByTestId('pinentry-mock')).toBeInTheDocument();
     expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
 
+    window.location.hash = '';
+  });
+
+  it('renders UpdateSplash immediately when URL hash is splash', async () => {
+    window.location.hash = '#/splash';
+    window.config.loadConfig = vi.fn().mockReturnValue(new Promise(() => {}));
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    expect(screen.getByTestId('splash-mock')).toBeInTheDocument();
+    expect(screen.queryByText('Loading Void...')).not.toBeInTheDocument();
+
+    // Cleanup hash
     window.location.hash = '';
   });
 });

@@ -1,6 +1,18 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import {
+  initVelopackApp,
+  resolveStableExePath,
+  shouldShowDashboardOnStartup,
+  wasLaunchedAfterVelopackUpdate,
+  VoidUpdater,
+  UpdateStatus,
+} from './updater';
+
+// Must run before any other Electron startup logic so Velopack can intercept install/update hooks.
+initVelopackApp();
+
 import { loadConfig, saveConfig, AppConfig } from './config';
 import { PinentryServer, PinentryRequest, PinentryResponse } from './pinentryServer';
 import {
@@ -36,18 +48,62 @@ if (process.platform === 'darwin') {
 
 let quickAccessWindow: BrowserWindow | null = null;
 let dashboardWindow: BrowserWindow | null = null;
+let dashboardReady = false;
+let pendingShowDashboard = false;
 let pwgenWindow: BrowserWindow | null = null;
 let pinentryWindow: BrowserWindow | null = null;
 let pinentryServer: PinentryServer | null = null;
 let pendingPinentryResolve: ((res: PinentryResponse) => void) | null = null;
 let activePinentryRequest: PinentryRequest | null = null;
+let splashWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let currentConfig: AppConfig;
+const voidUpdater = new VoidUpdater();
+
+function broadcastUpdateStatus(status: UpdateStatus) {
+  const targets = [splashWindow, dashboardWindow];
+  for (const win of targets) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('gopass:update:status', status);
+      if (typeof status.progress === 'number') {
+        win.webContents.send('gopass:update:progress', { progress: status.progress });
+      }
+    }
+  }
+}
+
+voidUpdater.onStatusChange((status) => {
+  broadcastUpdateStatus(status);
+});
 
 const isPinentryOnly = process.argv.includes('--pinentry-only');
 const pinentryRuntimeArg =
   process.argv.find(a => a.startsWith('--pinentry-runtime='))?.slice('--pinentry-runtime='.length) || '';
 let pinentryIdleTimer: NodeJS.Timeout | null = null;
+
+// Isolate dev Chromium userData so `npx electron .` can run alongside an installed Void in the tray
+// without colliding on %APPDATA%\void-desktop cache locks.
+if (!app.isPackaged && !isPinentryOnly && process.env.E2E_TEST !== 'true' && process.env.VITEST !== 'true') {
+  if (typeof app.getPath === 'function' && typeof app.setPath === 'function') {
+    app.setPath('userData', path.join(app.getPath('appData'), 'void-desktop-dev'));
+  }
+}
+
+// Enforce a single running instance so multiple tray copies cannot coexist.
+let hasSingleInstanceLock = true;
+if (!isPinentryOnly && process.env.E2E_TEST !== 'true' && process.env.VITEST !== 'true') {
+  const gotTheLock = typeof app.requestSingleInstanceLock === 'function'
+    ? app.requestSingleInstanceLock()
+    : true;
+  if (!gotTheLock) {
+    hasSingleInstanceLock = false;
+    app.quit();
+  } else {
+    app.on('second-instance', () => {
+      showDashboard();
+    });
+  }
+}
 
 function getAppIconPath(mode: string, type: 'tray' | 'window'): string {
   const isDark = mode === 'dark' || (mode === 'system' && nativeTheme.shouldUseDarkColors);
@@ -201,6 +257,7 @@ function createQuickAccessWindow(useDevServer: boolean) {
 }
 
 function createDashboardWindow(useDevServer: boolean) {
+  dashboardReady = false;
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
   dashboardWindow = new BrowserWindow({
     width: 1422,
@@ -216,6 +273,14 @@ function createDashboardWindow(useDevServer: boolean) {
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false
+    }
+  });
+
+  dashboardWindow.once('ready-to-show', () => {
+    dashboardReady = true;
+    if (pendingShowDashboard) {
+      pendingShowDashboard = false;
+      showDashboard();
     }
   });
 
@@ -239,6 +304,64 @@ function createDashboardWindow(useDevServer: boolean) {
     }
     return false;
   });
+}
+
+function createSplashWindow(useDevServer: boolean, isPreview = false): BrowserWindow {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.show();
+    splashWindow.focus();
+    return splashWindow;
+  }
+
+  const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
+  splashWindow = new BrowserWindow({
+    width: 340,
+    height: 380,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    center: true,
+    show: false,
+    skipTaskbar: !isPreview,
+    alwaysOnTop: isPreview,
+    title: 'Void',
+    icon: nativeImage.createFromPath(iconPath),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const devServerUrl = 'http://localhost:5173/#/splash';
+  const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}#/splash`;
+
+  if (useDevServer && !app.isPackaged) {
+    splashWindow.loadURL(devServerUrl);
+  } else {
+    splashWindow.loadURL(localFilePath);
+  }
+
+  splashWindow.once('ready-to-show', () => {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.show();
+    }
+  });
+
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+  });
+
+  return splashWindow;
+}
+
+function closeSplashWindow() {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.close();
+  }
+  splashWindow = null;
 }
 
 function createPwgenWindow(useDevServer: boolean) {
@@ -416,13 +539,23 @@ function toggleQuickAccess() {
 }
 
 function showDashboard() {
-  if (!dashboardWindow) return;
+  if (!dashboardWindow || dashboardWindow.isDestroyed()) return;
+  if (!dashboardReady && process.env.VITEST !== 'true' && process.env.E2E_TEST !== 'true') {
+    pendingShowDashboard = true;
+    return;
+  }
   if (dashboardWindow.isMinimized()) {
     dashboardWindow.restore();
   }
   dashboardWindow.show();
+  if (typeof dashboardWindow.moveTop === 'function') {
+    dashboardWindow.moveTop();
+  }
   dashboardWindow.focus();
-  // Force window to foreground (bypasses OS focus-stealing prevention during silent installer relaunches)
+  if (process.platform === 'darwin' && typeof app.focus === 'function') {
+    app.focus({ steal: true });
+  }
+  // Force window to foreground (bypasses OS focus-stealing prevention during silent updater relaunches)
   dashboardWindow.setAlwaysOnTop(true);
   dashboardWindow.setAlwaysOnTop(false);
 }
@@ -453,6 +586,7 @@ function registerGlobalShortcut() {
 function quitApp() {
   (app as any).isQuitting = true;
   globalShortcut.unregisterAll();
+  voidUpdater.applyUpdateOnQuitIfPending();
   app.quit();
 }
 
@@ -461,7 +595,7 @@ function applyLoginSettings(config: AppConfig) {
     if (app.isPackaged) {
       app.setLoginItemSettings({
         openAtLogin: config.application.start_at_login,
-        path: app.getPath('exe'),
+        path: resolveStableExePath(app.getPath('exe')),
       });
     }
   } catch (err) {
@@ -685,175 +819,46 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:update:check', async () => {
-    if (process.env.VOID_DEBUG_UPDATE === 'true' || (currentConfig.developer?.enabled && currentConfig.developer?.simulate_updates)) {
-      return {
-        updateAvailable: true,
-        version: '9.9.9-debug',
-        url: 'mock://updater-simulation-url'
-      };
-    }
-    try {
-      const response = await net.fetch('https://duhruh.me/void/update.json');
-      if (!response.ok) {
-        throw new Error(`HTTP error ${response.status}`);
-      }
-      const data = await response.json();
-      
-      const currentVersion = app.getVersion();
-      const remoteVersion = data.version;
-      
-      const cleanV1 = currentVersion.replace(/^v/, '');
-      const cleanV2 = remoteVersion.replace(/^v/, '');
-      const parts1 = cleanV1.split('.').map(Number);
-      const parts2 = cleanV2.split('.').map(Number);
-      
-      let isNewer = false;
-      for (let i = 0; i < Math.max(parts1.length, parts2.length); i++) {
-        const p1 = parts1[i] || 0;
-        const p2 = parts2[i] || 0;
-        if (p2 > p1) {
-          isNewer = true;
-          break;
-        }
-        if (p1 > p2) {
-          break;
-        }
-      }
-      
-      if (isNewer) {
-        const platformKey = `${process.platform}-${process.arch}`;
-        const url = data.platforms[platformKey] || data.platforms[`${process.platform}-x64`] || '';
-        return {
-          updateAvailable: !!url,
-          version: remoteVersion,
-          url
-        };
-      }
-      
-      return { updateAvailable: false };
-    } catch (err: any) {
-      console.error('Update check failed:', err);
-      return { updateAvailable: false, error: err.message || String(err) };
-    }
+    const status = await voidUpdater.checkForUpdates(currentConfig);
+    return {
+      updateAvailable: status.phase === 'available' || status.phase === 'ready',
+      version: status.targetVersion,
+      status,
+      error: status.error,
+    };
   });
 
-  ipcMain.handle('gopass:update:install', async (_, url: string) => {
-    if (process.env.VOID_DEBUG_UPDATE === 'true' || (currentConfig.developer?.enabled && currentConfig.developer?.simulate_updates)) {
-      return new Promise<void>((resolve) => {
-        let progress = 0;
-        const timer = setInterval(() => {
-          progress += 5;
-          if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-            dashboardWindow.webContents.send('gopass:update:progress', { progress });
-          }
-          if (progress >= 100) {
-            clearInterval(timer);
-            setTimeout(() => {
-              console.log('Update simulation finished successfully. Relaunching...');
-              resolve();
-              app.relaunch();
-              app.exit(0);
-            }, 1500);
-          }
-        }, 150);
-      });
+  ipcMain.handle('gopass:update:status', async () => {
+    return voidUpdater.getStatus();
+  });
+
+  ipcMain.handle('gopass:update:download', async () => {
+    return voidUpdater.downloadUpdate(currentConfig);
+  });
+
+  ipcMain.handle('gopass:update:apply', async () => {
+    await voidUpdater.applyUpdateAndRestart(currentConfig);
+  });
+
+  ipcMain.handle('gopass:update:install', async () => {
+    const currentStatus = voidUpdater.getStatus();
+    if (currentStatus.phase !== 'ready') {
+      const downloaded = await voidUpdater.downloadUpdate(currentConfig);
+      if (downloaded.phase !== 'ready') {
+        throw new Error(downloaded.error || downloaded.message || 'Update download failed');
+      }
     }
-    return new Promise<void>((resolve, reject) => {
-      const tempDir = app.getPath('temp');
-      const downloadDir = process.platform === 'win32' ? path.dirname(process.execPath) : tempDir;
-      const ext = path.extname(url) || (process.platform === 'win32' ? '.exe' : '');
-      const installerPath = path.join(downloadDir, `void_installer_${Date.now()}${ext}`);
-      
-      console.log(`Starting update download from: ${url} to: ${installerPath}`);
-      
-      const request = net.request(url);
-      request.on('response', (response) => {
-        if (response.statusCode !== 200) {
-          reject(new Error(`Failed to download installer: HTTP ${response.statusCode}`));
-          return;
-        }
-        
-        const totalBytes = parseInt(response.headers['content-length'] as string || '0', 10);
-        let downloadedBytes = 0;
-        const fileStream = fs.createWriteStream(installerPath);
-        
-        response.on('data', (chunk) => {
-          downloadedBytes += chunk.length;
-          fileStream.write(chunk);
-          
-          if (totalBytes > 0) {
-            const percent = Math.round((downloadedBytes / totalBytes) * 100);
-            if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-              dashboardWindow.webContents.send('gopass:update:progress', { progress: percent });
-            }
-          }
-        });
-        
-        response.on('end', () => {
-          fileStream.end();
-        });
-        
-        fileStream.on('finish', () => {
-          console.log(`Download finished. Executing installer: ${installerPath}`);
-          try {
-            if (process.platform === 'win32') {
-              const updaterVbsPath = path.join(tempDir, 'void_updater.vbs');
-              const appPath = process.execPath;
-              const parentPid = process.pid;
-              const vbsContent = `Set WshShell = CreateObject("WScript.Shell")
-Set wmi = GetObject("winmgmts:")
-Do
-  Set procs = wmi.ExecQuery("Select * from Win32_Process Where ProcessId = ${parentPid}")
-  If procs.Count = 0 Then Exit Do
-  WScript.Sleep 200
-Loop
-WScript.Sleep 500
-WshShell.Run """${installerPath.replace(/"/g, '""')}"" /S", 0, True
-WshShell.Run """${appPath.replace(/"/g, '""')}"" --post-update"
-Set fso = CreateObject("Scripting.FileSystemObject")
-fso.DeleteFile WScript.ScriptFullName
-`;
-              fs.writeFileSync(updaterVbsPath, vbsContent, 'utf-8');
-              
-              const { spawn } = require('child_process');
-              const child = spawn('wscript.exe', [updaterVbsPath], {
-                detached: true,
-                stdio: 'ignore',
-                windowsHide: true
-              });
-              child.unref();
-              
-              resolve();
-              (app as any).isQuitting = true;
-              app.quit();
-            } else {
-              const { shell } = require('electron');
-              shell.openPath(installerPath).then((errStr: string) => {
-                if (errStr) {
-                  reject(new Error(errStr));
-                } else {
-                  resolve();
-                  (app as any).isQuitting = true;
-                  app.quit();
-                }
-              }).catch(reject);
-            }
-          } catch (err) {
-            reject(err);
-          }
-        });
-        
-        fileStream.on('error', (err) => {
-          reject(err);
-        });
-      });
-      
-      request.on('error', (err) => {
-        reject(err);
-      });
-      
-      request.end();
-    });
+    await voidUpdater.applyUpdateAndRestart(currentConfig);
+  });
+
+  ipcMain.handle('gopass:update:preview-splash', async () => {
+    const useDevServer = await checkDevServer();
+    createSplashWindow(useDevServer, true);
+    try {
+      await voidUpdater.runSplashPreview();
+    } finally {
+      closeSplashWindow();
+    }
   });
 
   ipcMain.handle('gpg:list-keys', async () => {
@@ -1084,6 +1089,7 @@ fso.DeleteFile WScript.ScriptFullName
 }
 
 // App lifecycle
+if (hasSingleInstanceLock) {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
@@ -1129,13 +1135,20 @@ app.whenReady().then(async () => {
   }
   applyLoginSettings(currentConfig);
 
+  const showSplash = process.env.E2E_TEST !== 'true' && process.env.VITEST !== 'true';
+
+  setupIpcHandlers();
+
+  // Show the Discord-style boot splash while initializing windows and checking for updates.
+  if (showSplash) {
+    createSplashWindow(useDevServer);
+  }
   createTray();
   createQuickAccessWindow(useDevServer);
   createDashboardWindow(useDevServer);
   createPwgenWindow(useDevServer);
   createPinentryWindow(useDevServer);
   registerGlobalShortcut();
-  setupIpcHandlers();
 
   if (!process.env.VITEST && process.env.E2E_TEST !== 'true') {
     pinentryServer = new PinentryServer({
@@ -1179,11 +1192,37 @@ app.whenReady().then(async () => {
     });
   }
 
-  // If enabled in configurations or just updated, show dashboard on startup (defaults to true)
-  const isPostUpdate = process.argv.includes('--post-update');
-  if (currentConfig.application.show_dashboard_on_startup || isPostUpdate) {
+  if (showSplash) {
+    const bootResult = await voidUpdater.runBootUpdateCheck(currentConfig);
+    if (bootResult.shouldRestart) {
+      return;
+    }
+    closeSplashWindow();
+  }
+
+  // Always surface the Dashboard after an update (even when show_dashboard_on_startup is false):
+  // covers --post-update relaunches, Velopack onRestarted/onFirstRun hooks, and Apply-on-Quit version bumps.
+  const currentAppVersion = typeof app.getVersion === 'function' ? app.getVersion() : currentConfig.version;
+  const startupReveal = shouldShowDashboardOnStartup({
+    showDashboardOnStartup: currentConfig.application.show_dashboard_on_startup,
+    argv: process.argv,
+    velopackHookTriggered: wasLaunchedAfterVelopackUpdate(),
+    previousVersion: currentConfig.version,
+    currentVersion: currentAppVersion,
+    isPackaged: app.isPackaged,
+  });
+  if (startupReveal.versionChanged) {
+    currentConfig = { ...currentConfig, version: currentAppVersion };
+    saveConfig(currentConfig);
+  }
+  if (startupReveal.show) {
     showDashboard();
   }
+});
+}
+
+app.on('before-quit', () => {
+  voidUpdater.applyUpdateOnQuitIfPending();
 });
 
 app.on('will-quit', () => {

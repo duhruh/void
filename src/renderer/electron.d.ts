@@ -2,6 +2,7 @@ import { SecretData } from '../main/gopass';
 import { AppConfig } from '../main/config';
 import { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import { PinentryStatus } from '../main/pinentryInstaller';
+import type { UpdateStatus } from '../main/updater';
 
 declare global {
   interface Window {
@@ -24,8 +25,13 @@ declare global {
       importBinarySecret(secretPath: string, localPath: string): Promise<void>;
       exportBinarySecret(secretPath: string, filename: string): Promise<void>;
       getVersion(): Promise<string>;
-      checkForUpdates(): Promise<{ updateAvailable: boolean; version?: string; url?: string; error?: string }>;
-      installUpdate(url: string): Promise<void>;
+      checkForUpdates(): Promise<{ updateAvailable: boolean; version?: string; status?: UpdateStatus; error?: string }>;
+      getUpdateStatus?(): Promise<UpdateStatus>;
+      downloadUpdate?(): Promise<UpdateStatus>;
+      applyUpdate?(): Promise<void>;
+      installUpdate(url?: string): Promise<void>;
+      previewUpdateSplash?(): Promise<void>;
+      onUpdateStatus?(callback: (status: UpdateStatus) => void): () => void;
       onUpdateProgress(callback: (progress: number) => void): () => void;
     };
     config: {

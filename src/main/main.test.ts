@@ -72,8 +72,10 @@ vi.mock('electron', () => {
     setAlwaysOnTop: vi.fn(),
     loadURL: vi.fn(),
     on: vi.fn(),
+    once: vi.fn(),
     hide: vi.fn(),
     show: vi.fn(),
+    moveTop: vi.fn(),
     focus: vi.fn(),
     center: vi.fn(),
     webContents: {
@@ -92,6 +94,9 @@ vi.mock('electron', () => {
       whenReady: vi.fn().mockResolvedValue(true),
       isPackaged: false,
       isQuitting: false,
+      getVersion: vi.fn().mockReturnValue('1.1.6'),
+      getPath: vi.fn().mockReturnValue('/mock/path'),
+      requestSingleInstanceLock: vi.fn().mockReturnValue(true),
       quit: vi.fn(),
       on: vi.fn(),
     },
@@ -194,5 +199,10 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:respond', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:status', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:test', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:check', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:status', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:download', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:apply', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:preview-splash', expect.any(Function));
   });
 });

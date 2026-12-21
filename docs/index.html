@@ -914,17 +914,17 @@
               <p style="margin-bottom: 20px;">Use Homebrew to install the gopass core wrapper dependency, then grab the Void installer:</p>
               <div class="terminal">
                 <div class="terminal-line"><span>$</span> brew install gopass gnupg</div>
-                <div class="terminal-line"><span>$</span> # Download and drag Void to /Applications</div>
+                <div class="terminal-line"><span>$</span> # Run the .pkg installer — future updates apply automatically</div>
               </div>
               <p>Void automatically resolves your system's gopass environment variables and parses your local GPG configurations.</p>
             </div>
             <div class="download-column">
               <div class="download-card">
-                <h4>macOS DMG Installer</h4>
+                <h4>macOS Installer (.pkg)</h4>
                 <p>Select the version that matches your Mac's processor:</p>
                 <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 16px;">
-                  <a href="https://github.com/duhruh/void/releases/download/v1.1.6/Void-1.1.6-arm64.dmg" class="btn-primary" style="display:block; text-align:center;">Apple Silicon (M1/M2/M3)</a>
-                  <a href="https://github.com/duhruh/void/releases/download/v1.1.6/Void-1.1.6.dmg" class="btn-secondary" style="display:block; text-align:center;">Intel Processor (x86_64)</a>
+                  <a href="https://github.com/duhruh/void/releases/latest/download/Void-osx-arm64-Setup.pkg" class="btn-primary" style="display:block; text-align:center;">Apple Silicon (M1/M2/M3)</a>
+                  <a href="https://github.com/duhruh/void/releases/latest/download/Void-osx-x64-Setup.pkg" class="btn-secondary" style="display:block; text-align:center;">Intel Processor (x86_64)</a>
                 </div>
               </div>
             </div>
@@ -946,9 +946,8 @@
             <div class="download-column">
               <div class="download-card">
                 <h4>Windows Installer</h4>
-                <p>Standard NSIS setup installer (.exe)</p>
-                <a href="https://github.com/duhruh/void/releases/download/v1.1.6/Void-Setup-1.1.6.exe" class="btn-primary" style="display:inline-block; margin-bottom: 12px;">Download .EXE</a>
-                <p style="margin-bottom:0;"><a href="https://github.com/duhruh/void/releases/download/v1.1.6/Void-1.1.6.exe">Download Portable EXE</a></p>
+                <p>Velopack per-user installer (.exe) — no UAC prompt, automatic delta updates</p>
+                <a href="https://github.com/duhruh/void/releases/latest/download/Void-win-Setup.exe" class="btn-primary" style="display:inline-block;">Download Installer (.EXE)</a>
               </div>
             </div>
           </div>
@@ -962,16 +961,15 @@
               <p style="margin-bottom: 20px;">Install gopass from your distribution packages, then fetch the AppImage or Debian package:</p>
               <div class="terminal">
                 <div class="terminal-line"><span>$</span> sudo apt install gopass</div>
-                <div class="terminal-line"><span>$</span> sudo dpkg -i void-desktop_1.1.6_amd64.deb</div>
+                <div class="terminal-line"><span>$</span> chmod +x Void-linux.AppImage &amp;&amp; ./Void-linux.AppImage</div>
               </div>
               <p>Supports AppImage portability and native window shortcuts across GNOME, KDE, and other desktop environments.</p>
             </div>
             <div class="download-column">
               <div class="download-card">
                 <h4>Linux AppImage</h4>
-                <p>Portable distribution package</p>
-                <a href="https://github.com/duhruh/void/releases/download/v1.1.6/Void-1.1.6.AppImage" class="btn-primary" style="display:inline-block; margin-bottom:12px;">Download AppImage</a>
-                <p style="margin-bottom:0;"><a href="https://github.com/duhruh/void/releases/download/v1.1.6/void-desktop_1.1.6_amd64.deb">Download .DEB Package</a></p>
+                <p>Self-updating AppImage with automatic delta patches</p>
+                <a href="https://github.com/duhruh/void/releases/latest/download/Void-linux.AppImage" class="btn-primary" style="display:inline-block;">Download AppImage</a>
               </div>
             </div>
           </div>

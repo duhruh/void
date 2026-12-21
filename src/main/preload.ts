@@ -3,6 +3,7 @@ import { SecretData } from './gopass';
 import { AppConfig } from './config';
 import { PinentryRequest, PinentryResponse } from './pinentryServer';
 import { PinentryStatus } from './pinentryInstaller';
+import type { UpdateStatus } from './updater';
 
 contextBridge.exposeInMainWorld('gopass', {
   listSecrets: (): Promise<string[]> => ipcRenderer.invoke('gopass:list'),
@@ -23,8 +24,19 @@ contextBridge.exposeInMainWorld('gopass', {
   importBinarySecret: (secretPath: string, localPath: string): Promise<void> => ipcRenderer.invoke('gopass:binary:import', secretPath, localPath),
   exportBinarySecret: (secretPath: string, filename: string): Promise<void> => ipcRenderer.invoke('gopass:binary:export', secretPath, filename),
   getVersion: (): Promise<string> => ipcRenderer.invoke('gopass:version'),
-  checkForUpdates: (): Promise<{ updateAvailable: boolean; version?: string; url?: string; error?: string }> => ipcRenderer.invoke('gopass:update:check'),
-  installUpdate: (url: string): Promise<void> => ipcRenderer.invoke('gopass:update:install', url),
+  checkForUpdates: (): Promise<{ updateAvailable: boolean; version?: string; status?: UpdateStatus; error?: string }> => ipcRenderer.invoke('gopass:update:check'),
+  getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('gopass:update:status'),
+  downloadUpdate: (): Promise<UpdateStatus> => ipcRenderer.invoke('gopass:update:download'),
+  applyUpdate: (): Promise<void> => ipcRenderer.invoke('gopass:update:apply'),
+  installUpdate: (url?: string): Promise<void> => ipcRenderer.invoke('gopass:update:install', url),
+  previewUpdateSplash: (): Promise<void> => ipcRenderer.invoke('gopass:update:preview-splash'),
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
+    const listener = (_event: any, status: UpdateStatus) => callback(status);
+    ipcRenderer.on('gopass:update:status', listener);
+    return () => {
+      ipcRenderer.removeListener('gopass:update:status', listener);
+    };
+  },
   onUpdateProgress: (callback: (progress: number) => void) => {
     const listener = (_event: any, data: { progress: number }) => callback(data.progress);
     ipcRenderer.on('gopass:update:progress', listener);
