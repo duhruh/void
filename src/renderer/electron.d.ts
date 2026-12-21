@@ -43,11 +43,13 @@ declare global {
       selectDirectory(): Promise<string | null>;
       onShowQuickAccess(callback: () => void): () => void;
       onShowPwgen(callback: () => void): () => void;
+      onSystemResume?(callback: () => void): () => void;
     };
     clipboard: {
       writeText(text: string, isPassword?: boolean): Promise<void>;
     };
     gpg: {
+      check(): Promise<{ available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string }>;
       listKeys(): Promise<Array<{ keyId: string; uid: string }>>;
       sign(payload: string): Promise<string>;
       signDetached(payloadBase64: string): Promise<string>;

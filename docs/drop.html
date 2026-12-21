@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <title>Void Drop — Secure Ephemeral Transfer</title>
-  
+
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600&family=JetBrains+Mono&display=swap" rel="stylesheet">
-  
+
   <style>
     :root {
       --color-primary: #a085e4;
@@ -20,9 +20,12 @@
       --color-on-surface: #e6e1e5;
       --color-on-surface-variant: #cac4d0;
       --color-outline: #938f99;
-      --glass-bg: rgba(28, 24, 36, 0.4);
+      --glass-bg: rgba(28, 24, 36, 0.45);
       --glass-border: rgba(255, 255, 255, 0.08);
-      
+      --color-error: #ffb4ab;
+      --color-error-bg: rgba(186, 26, 26, 0.14);
+      --color-error-border: rgba(255, 180, 171, 0.25);
+
       --font-heading: 'Space Grotesk', sans-serif;
       --font-body: 'Plus Jakarta Sans', sans-serif;
       --font-mono: 'JetBrains Mono', monospace;
@@ -49,13 +52,12 @@
       position: relative;
     }
 
-    /* Subtle background glow */
     body::before {
       content: '';
       position: absolute;
-      width: 400px;
-      height: 400px;
-      background: radial-gradient(circle, rgba(143, 111, 216, 0.08) 0%, rgba(0, 0, 0, 0) 70%);
+      width: 420px;
+      height: 420px;
+      background: radial-gradient(circle, rgba(143, 111, 216, 0.09) 0%, rgba(0, 0, 0, 0) 70%);
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
@@ -65,7 +67,7 @@
 
     .container {
       width: 100%;
-      max-width: 600px;
+      max-width: 620px;
       z-index: 1;
       display: flex;
       flex-direction: column;
@@ -88,8 +90,8 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      border: 1px solid rgba(160, 133, 228, 0.2);
-      box-shadow: 0 0 20px rgba(160, 133, 228, 0.15);
+      border: 1px solid rgba(160, 133, 228, 0.25);
+      box-shadow: 0 0 20px rgba(160, 133, 228, 0.16);
       margin-bottom: 8px;
     }
 
@@ -115,7 +117,6 @@
       color: var(--color-outline);
     }
 
-    /* Main glass card */
     .card {
       background: var(--glass-bg);
       border: 1px solid var(--glass-border);
@@ -126,17 +127,16 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 24px;
-      min-height: 220px;
+      gap: 20px;
+      min-height: 240px;
       justify-content: center;
       transition: all 0.3s ease;
     }
 
-    /* Processing event horizon loading ring */
     .loading-ring {
       position: relative;
-      width: 80px;
-      height: 80px;
+      width: 76px;
+      height: 76px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -151,7 +151,7 @@
       border: 2px solid transparent;
       border-top-color: #00f0ff;
       border-bottom-color: var(--color-primary);
-      animation: spin 1.5s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+      animation: spin 1.4s cubic-bezier(0.5, 0, 0.5, 1) infinite;
       box-shadow: 0 0 15px rgba(0, 240, 255, 0.2);
     }
 
@@ -172,16 +172,46 @@
       text-align: center;
       font-size: 13px;
       color: var(--color-outline);
-      margin-top: -12px;
+      margin-top: -10px;
+      max-width: 480px;
     }
 
-    .error-text {
-      color: #ffb4ab;
+    .progress-track {
+      width: 100%;
+      max-width: 360px;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      overflow: hidden;
+      display: none;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--color-primary), #00f0ff);
+      border-radius: 999px;
+      transition: width 0.15s ease;
+    }
+
+    .error-box {
+      width: 100%;
+      background: var(--color-error-bg);
+      border: 1px solid var(--color-error-border);
+      border-radius: 16px;
+      padding: 16px 20px;
+      color: var(--color-error);
       text-align: center;
       font-size: 14px;
+      line-height: 1.5;
     }
 
-    /* Monospace Content Rendering */
+    .error-hint {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--color-on-surface-variant);
+    }
+
     .text-payload-container {
       width: 100%;
       text-align: left;
@@ -200,21 +230,20 @@
       font-size: 13px;
       color: #eaddff;
       white-space: pre-wrap;
-      word-break: break-all;
-      max-height: 350px;
+      word-break: break-word;
+      max-height: 360px;
       overflow-y: auto;
       user-select: text;
     }
 
-    /* Primary buttons */
     .btn-primary {
       font-family: var(--font-heading);
       background-color: var(--color-primary);
       color: #121016;
       border: none;
-      padding: 12px 28px;
+      padding: 11px 26px;
       border-radius: 100px;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
       display: inline-flex;
@@ -235,25 +264,47 @@
       transform: translateY(0);
     }
 
-    /* File Ingestion Display */
+    .btn-secondary {
+      font-family: var(--font-heading);
+      background-color: transparent;
+      color: var(--color-primary);
+      border: 1px solid rgba(160, 133, 228, 0.35);
+      padding: 8px 16px;
+      border-radius: 100px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.2s ease;
+    }
+
+    .btn-secondary:hover {
+      background-color: rgba(160, 133, 228, 0.1);
+      border-color: rgba(160, 133, 228, 0.6);
+    }
+
     .file-details {
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 8px;
       text-align: center;
+      width: 100%;
     }
 
     .file-icon {
-      width: 64px;
-      height: 64px;
+      width: 60px;
+      height: 60px;
       color: var(--color-primary);
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
 
     .file-name {
       font-weight: 600;
       font-size: 16px;
+      word-break: break-all;
     }
 
     .file-size {
@@ -261,11 +312,10 @@
       color: var(--color-outline);
     }
 
-    /* GPG Signature and Double Encrypted Layouts */
     .gpg-badge {
       font-family: var(--font-heading);
       background-color: rgba(160, 133, 228, 0.1);
-      border: 1px solid rgba(160, 133, 228, 0.3);
+      border: 1px solid rgba(160, 133, 228, 0.35);
       color: var(--color-primary);
       font-size: 11px;
       font-weight: 600;
@@ -277,14 +327,23 @@
 
     .signature-panel {
       width: 100%;
-      background: rgba(160, 133, 228, 0.03);
-      border: 1px dashed rgba(160, 133, 228, 0.2);
+      background: rgba(160, 133, 228, 0.04);
+      border: 1px dashed rgba(160, 133, 228, 0.25);
       border-radius: 16px;
       padding: 16px;
       font-size: 12px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
+      text-align: left;
+    }
+
+    .signature-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
     }
 
     .signature-title {
@@ -299,14 +358,28 @@
     .signature-block {
       font-family: var(--font-mono);
       font-size: 10px;
-      color: var(--color-outline);
+      color: var(--color-on-surface-variant);
       white-space: pre-wrap;
       word-break: break-all;
-      max-height: 120px;
+      max-height: 140px;
       overflow-y: auto;
-      background: rgba(0, 0, 0, 0.2);
-      padding: 8px;
+      background: rgba(0, 0, 0, 0.25);
+      padding: 10px;
       border-radius: 8px;
+      user-select: text;
+    }
+
+    .signature-hint {
+      font-size: 11px;
+      color: var(--color-outline);
+    }
+
+    .signature-hint code {
+      font-family: var(--font-mono);
+      color: var(--color-on-primary-container);
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 6px;
+      border-radius: 4px;
     }
 
     .gpg-info-card {
@@ -315,19 +388,20 @@
       flex-direction: column;
       align-items: center;
       gap: 12px;
+      width: 100%;
     }
 
     .gpg-info-title {
       font-weight: 600;
       font-size: 15px;
-      color: #ffb4ab;
+      color: var(--color-error);
     }
 
     .footer-note {
       text-align: center;
       font-size: 11px;
       color: var(--color-outline);
-      margin-top: 16px;
+      margin-top: 8px;
     }
   </style>
 </head>
@@ -344,452 +418,1114 @@
       <p class="tagline">Zero-Knowledge Peer-to-Peer Ephemeral Sharing</p>
     </header>
 
-    <div class="card" id="drop-card">
-      <div class="loading-ring" id="loader"></div>
-      <p class="status-text" id="status">Connecting to Void...</p>
-      <p class="status-sub" id="status-sub">Establishing secure peer-to-peer data tunnel.</p>
-    </div>
+    <div class="card" id="drop-card"></div>
 
     <p class="footer-note">All decryption happens in browser memory. Payload is never sent to a server.</p>
   </div>
 
   <script>
-    const card = document.getElementById('drop-card');
-    const loader = document.getElementById('loader');
-    const statusText = document.getElementById('status');
-    const statusSub = document.getElementById('status-sub');
+    const ICE_SERVERS = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' }
+    ];
 
-    // Parse URL Connection Parameters
-    // Format: #<Database_Host>.<Session_ID>.<AES_GCM_Key>
-    const hash = window.location.hash.substring(1);
-    if (!hash) {
-      showError("Connection parameters missing. Make sure you clicked a valid Void Drop link.");
-    } else {
-      const parts = hash.split('.');
-      if (parts.length < 3) {
-        showError("Invalid link format. Make sure the connection key is intact.");
-      } else {
-        const aesKeyHex = parts.pop();
-        const sessionId = parts.pop();
-        const dbHost = parts.join('.');
-        startReceiverConnection(dbHost, sessionId, aesKeyHex);
+    const FETCH_TIMEOUT_MS = 12000;
+    const SENDER_WAIT_HINT_MS = 15000;
+    const ICE_CONNECT_TIMEOUT_MS = 20000;
+    const STALE_HEARTBEAT_MS = 45000;
+    const POLL_INTERVAL_MS = 2000;
+
+    const card = document.getElementById('drop-card');
+    let activeCleanup = null;
+    let currentParams = null;
+
+    function parseHash(rawHash) {
+      const clean = (rawHash || '').replace(/^#/, '').trim();
+      if (!clean) return null;
+      const segments = clean.split('&');
+      const parts = (segments[0] || '').split('.');
+      if (parts.length < 3) return null;
+      const aesKeyHex = parts.pop();
+      const sessionId = parts.pop();
+      const dbHost = parts.join('.');
+      if (!dbHost || !sessionId || !aesKeyHex) return null;
+
+      let apiKey = null;
+      for (let i = 1; i < segments.length; i++) {
+        if (segments[i].startsWith('k=')) {
+          const val = segments[i].slice(2);
+          if (val) {
+            try { apiKey = decodeURIComponent(val); } catch { apiKey = val; }
+          }
+        }
+      }
+      return { dbHost, sessionId, aesKeyHex, apiKey };
+    }
+
+    function renderLoadingShell(title, subtitle) {
+      card.innerHTML = '';
+      card.style.alignItems = 'center';
+
+      const loader = document.createElement('div');
+      loader.className = 'loading-ring';
+      loader.id = 'loader';
+
+      const statusText = document.createElement('p');
+      statusText.className = 'status-text';
+      statusText.id = 'status';
+      statusText.textContent = title || 'Connecting to Void...';
+
+      const statusSub = document.createElement('p');
+      statusSub.className = 'status-sub';
+      statusSub.id = 'status-sub';
+      statusSub.textContent = subtitle || 'Checking signaling server...';
+
+      const progressTrack = document.createElement('div');
+      progressTrack.className = 'progress-track';
+      progressTrack.id = 'progress-track';
+
+      const progressFill = document.createElement('div');
+      progressFill.className = 'progress-fill';
+      progressFill.id = 'progress-fill';
+      progressTrack.appendChild(progressFill);
+
+      const actionWrap = document.createElement('div');
+      actionWrap.id = 'status-actions';
+      actionWrap.style.display = 'none';
+
+      card.appendChild(loader);
+      card.appendChild(statusText);
+      card.appendChild(statusSub);
+      card.appendChild(progressTrack);
+      card.appendChild(actionWrap);
+    }
+
+    function setStatus(title, subtitle) {
+      const statusText = document.getElementById('status');
+      const statusSub = document.getElementById('status-sub');
+      if (statusText) statusText.textContent = title;
+      if (statusSub && subtitle !== undefined) statusSub.textContent = subtitle;
+    }
+
+    function setProgress(percent) {
+      const track = document.getElementById('progress-track');
+      const fill = document.getElementById('progress-fill');
+      if (!track || !fill) return;
+      if (percent === null || percent === undefined) {
+        track.style.display = 'none';
+        return;
+      }
+      track.style.display = 'block';
+      fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    }
+
+    function showRetryButtonInStatus(label) {
+      const wrap = document.getElementById('status-actions');
+      if (!wrap || !currentParams) return;
+      wrap.innerHTML = '';
+      wrap.style.display = 'flex';
+      const btn = document.createElement('button');
+      btn.className = 'btn-secondary';
+      btn.textContent = label || 'Retry Connection';
+      btn.onclick = () => restartConnection();
+      wrap.appendChild(btn);
+    }
+
+    function showError(message, hint, allowRetry) {
+      card.innerHTML = '';
+      card.style.alignItems = 'center';
+
+      const box = document.createElement('div');
+      box.className = 'error-box';
+
+      const msgEl = document.createElement('div');
+      msgEl.textContent = message;
+      box.appendChild(msgEl);
+
+      if (hint) {
+        const hintEl = document.createElement('div');
+        hintEl.className = 'error-hint';
+        hintEl.textContent = hint;
+        box.appendChild(hintEl);
+      }
+
+      card.appendChild(box);
+
+      if (allowRetry && currentParams) {
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'btn-primary';
+        retryBtn.textContent = 'Retry Connection';
+        retryBtn.onclick = () => restartConnection();
+        card.appendChild(retryBtn);
       }
     }
 
-    function showError(msg) {
-      if (loader) loader.style.display = 'none';
-      if (statusSub) statusSub.style.display = 'none';
-      statusText.innerHTML = `<span class="error-text">${msg}</span>`;
+    function makeAuthClient(apiKey) {
+      let cached = null;
+      return {
+        hasKey: () => Boolean(apiKey),
+        async getToken(forceRefresh) {
+          if (!apiKey) return null;
+          if (!forceRefresh && cached && Date.now() < cached.expiresAt - 60000) {
+            return cached.idToken;
+          }
+          const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ returnSecureToken: true })
+          });
+          if (!res.ok) {
+            const err = new Error(`Anonymous authentication failed (HTTP ${res.status}).`);
+            err.code = 'AUTH_ERROR';
+            err.status = res.status;
+            throw err;
+          }
+          const data = await res.json();
+          if (!data.idToken) {
+            const err = new Error('Anonymous authentication did not return a token.');
+            err.code = 'AUTH_ERROR';
+            throw err;
+          }
+          cached = {
+            idToken: data.idToken,
+            expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000
+          };
+          return cached.idToken;
+        }
+      };
     }
 
-    async function startReceiverConnection(dbHost, sessionId, aesKeyHex) {
-      let peerConnection = null;
-      let eventSource = null;
-      let receivedChunks = [];
-      let metadata = null;
-      let maxAccess = 1;
+    function createRtdbClient(dbHost, apiKey) {
+      const auth = makeAuthClient(apiKey);
+      const baseUrl = `https://${dbHost}`;
 
-      function initPeerConnection() {
-        if (peerConnection) return;
+      function buildUrl(path, token) {
+        const url = `${baseUrl}${path}`;
+        return token ? `${url}?auth=${encodeURIComponent(token)}` : url;
+      }
+
+      async function rtdbFetch(method, path, body, retriedAuth) {
+        const token = auth.hasKey() ? await auth.getToken(false) : null;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
         try {
-          peerConnection = new RTCPeerConnection({
-            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+          const init = { method, signal: controller.signal };
+          if (body !== undefined) {
+            init.headers = { 'Content-Type': 'application/json' };
+            init.body = JSON.stringify(body);
+          }
+          const res = await fetch(buildUrl(path, token), init);
+          clearTimeout(timer);
+
+          if (res.status === 401 || res.status === 403) {
+            if (auth.hasKey() && !retriedAuth) {
+              await auth.getToken(true);
+              return rtdbFetch(method, path, body, true);
+            }
+            const err = new Error(`Signaling server rejected the request (HTTP ${res.status} Unauthorized).`);
+            err.code = 'AUTH_ERROR';
+            err.status = res.status;
+            throw err;
+          }
+
+          if (!res.ok) {
+            const err = new Error(`Signaling server error (HTTP ${res.status}).`);
+            err.code = res.status === 404 ? 'NOT_FOUND' : 'SERVER_ERROR';
+            err.status = res.status;
+            throw err;
+          }
+
+          const text = await res.text();
+          return text ? JSON.parse(text) : null;
+        } catch (err) {
+          clearTimeout(timer);
+          if (err && err.name === 'AbortError') {
+            const timeoutErr = new Error('Timed out reaching signaling server.');
+            timeoutErr.code = 'TIMEOUT';
+            throw timeoutErr;
+          }
+          throw err;
+        }
+      }
+
+      return {
+        rtdbFetch,
+        async getEventSourceUrl(path) {
+          const token = auth.hasKey() ? await auth.getToken(false) : null;
+          return buildUrl(path, token);
+        }
+      };
+    }
+
+    function generatePeerId() {
+      const bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function computeSha256Hex(buffer) {
+      const digest = await crypto.subtle.digest('SHA-256', buffer);
+      return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function combineChunks(chunks) {
+      let totalLength = 0;
+      for (const c of chunks) totalLength += c.byteLength;
+      const combined = new Uint8Array(totalLength);
+      let offset = 0;
+      for (const c of chunks) {
+        combined.set(c, offset);
+        offset += c.byteLength;
+      }
+      return combined;
+    }
+
+    function restartConnection() {
+      if (activeCleanup) {
+        try { activeCleanup(); } catch {}
+        activeCleanup = null;
+      }
+      if (!currentParams) return;
+      startReceiver(currentParams, 0);
+    }
+
+    async function startReceiver(params, autoRetryCount) {
+      const { dbHost, sessionId, aesKeyHex, apiKey } = params;
+      const rtdb = createRtdbClient(dbHost, apiKey);
+
+      renderLoadingShell(
+        'Connecting to Void...',
+        autoRetryCount > 0 ? 'Retrying peer-to-peer connection...' : 'Checking signaling server...'
+      );
+
+      let sessionData;
+      try {
+        sessionData = await rtdb.rtdbFetch('GET', `/sessions/${sessionId}.json`);
+      } catch (err) {
+        console.error('Signaling preflight failed:', err);
+        if (err && err.code === 'AUTH_ERROR') {
+          showError(
+            'Unable to reach Void Drop signaling server (401 Unauthorized).',
+            'The sender’s Firebase Realtime Database rules rejected access. Ask the sender to open Void Drop → Diagnostics & Recovery to fix signaling rules or enable Anonymous Auth.',
+            true
+          );
+        } else {
+          showError(
+            err?.message || 'Could not reach the signaling server.',
+            'Check your internet connection or firewall settings and try again.',
+            true
+          );
+        }
+        return;
+      }
+
+      if (!sessionData) {
+        showError('This Void Drop link has expired or has already been consumed.', '', false);
+        return;
+      }
+
+      if (sessionData.metadata && sessionData.metadata.expiresAt && Date.now() > sessionData.metadata.expiresAt) {
+        showError('This Void Drop link has expired.', '', false);
+        return;
+      }
+
+      if (sessionData.protocolVersion === 2) {
+        await runProtocolV2(params, rtdb, sessionData, autoRetryCount);
+      } else {
+        await runLegacyV1(params, rtdb, sessionData, autoRetryCount);
+      }
+    }
+
+    async function runProtocolV2(params, rtdb, sessionData, autoRetryCount) {
+      const { sessionId, aesKeyHex } = params;
+      const peerId = generatePeerId();
+      let disposed = false;
+      let completed = false;
+      let answerApplied = false;
+      let receivedChunks = [];
+      let receivedBytes = 0;
+      let metadata = null;
+      let pc = null;
+      let dc = null;
+      let es = null;
+      let pollTimer = null;
+      let waitHintTimer = null;
+      let iceTimer = null;
+      let sseReconnectTimer = null;
+      const pendingCandidates = [];
+      const seenCandidates = new Set();
+
+      const cleanup = () => {
+        disposed = true;
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (waitHintTimer) { clearTimeout(waitHintTimer); waitHintTimer = null; }
+        if (iceTimer) { clearTimeout(iceTimer); iceTimer = null; }
+        if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+        if (es) { try { es.close(); } catch {} es = null; }
+        if (dc) { try { dc.close(); } catch {} dc = null; }
+        if (pc) { try { pc.close(); } catch {} pc = null; }
+      };
+      activeCleanup = cleanup;
+
+      const handleFailureAndMaybeRetry = (message, hint) => {
+        if (disposed || completed) return;
+        cleanup();
+        rtdb.rtdbFetch('DELETE', `/sessions/${sessionId}/peers/${peerId}.json`).catch(() => {});
+        if (autoRetryCount < 1) {
+          startReceiver(params, autoRetryCount + 1);
+          return;
+        }
+        showError(message, hint, true);
+      };
+
+      const isSenderStale = sessionData.metadata &&
+        sessionData.metadata.senderHeartbeat &&
+        (Date.now() - sessionData.metadata.senderHeartbeat > STALE_HEARTBEAT_MS);
+
+      setStatus(
+        'Waiting for Void Desktop sender...',
+        isSenderStale
+          ? "Sender's Void Desktop app appears offline or asleep — waiting for it to reconnect..."
+          : 'Establishing encrypted peer-to-peer data tunnel.'
+      );
+
+      waitHintTimer = setTimeout(() => {
+        if (!disposed && !answerApplied && !completed) {
+          setStatus(
+            'Still waiting for sender...',
+            "Make sure the sender's Void Desktop app is open and connected to the internet."
+          );
+          showRetryButtonInStatus('Retry Connection');
+        }
+      }, SENDER_WAIT_HINT_MS);
+
+      try {
+        pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      } catch (err) {
+        showError('Failed to initialize WebRTC engine.', err?.message || '', true);
+        return;
+      }
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && !disposed && !completed) {
+          const serialized = typeof event.candidate.toJSON === 'function'
+            ? event.candidate.toJSON()
+            : event.candidate;
+          rtdb.rtdbFetch('POST', `/sessions/${sessionId}/peers/${peerId}/candidates/receiver.json`, serialized)
+            .catch(err => console.error('Failed to post receiver ICE candidate:', err));
+        }
+      };
+
+      const onConnChange = () => {
+        if (disposed || completed || !pc) return;
+        const iceState = pc.iceConnectionState;
+        const connState = pc.connectionState;
+        if (iceState === 'connected' || iceState === 'completed' || connState === 'connected') {
+          if (iceTimer) { clearTimeout(iceTimer); iceTimer = null; }
+        } else if (iceState === 'failed' || connState === 'failed') {
+          handleFailureAndMaybeRetry(
+            'Peer-to-peer connection failed.',
+            'Strict NAT or firewall rules may be blocking direct WebRTC traffic between you and the sender.'
+          );
+        }
+      };
+      pc.oniceconnectionstatechange = onConnChange;
+      pc.onconnectionstatechange = onConnChange;
+
+      dc = pc.createDataChannel('void-drop', { ordered: true });
+      dc.binaryType = 'arraybuffer';
+
+      dc.onopen = () => {
+        if (disposed) return;
+        if (waitHintTimer) { clearTimeout(waitHintTimer); waitHintTimer = null; }
+        if (iceTimer) { clearTimeout(iceTimer); iceTimer = null; }
+        setStatus('Connected to Void Desktop!', 'Waiting for encrypted payload stream...');
+      };
+
+      dc.onclose = () => {
+        if (!disposed && !completed) {
+          handleFailureAndMaybeRetry(
+            'Transfer was interrupted before completion.',
+            'The sender closed the connection or network access dropped.'
+          );
+        }
+      };
+
+      dc.onmessage = async (msg) => {
+        if (disposed || completed) return;
+        if (typeof msg.data === 'string') {
+          let signal;
+          try {
+            signal = JSON.parse(msg.data);
+          } catch (err) {
+            console.error('Invalid control message:', err);
+            return;
+          }
+
+          if (signal.type === 'header') {
+            metadata = signal;
+            receivedChunks = [];
+            receivedBytes = 0;
+            setStatus('Streaming encrypted payload...', `Receiving: ${metadata.name} (${formatSize(metadata.size)})`);
+            setProgress(0);
+          } else if (signal.type === 'eof') {
+            if (!metadata) {
+              showError('Transfer completed without payload metadata.', 'Please retry the link.', true);
+              cleanup();
+              return;
+            }
+            setStatus('Verifying & decrypting in memory...', 'Checking integrity hash and decrypting in browser RAM...');
+            setProgress(100);
+
+            const combined = combineChunks(receivedChunks);
+            const expectedBytes = signal.totalEncryptedBytes ?? metadata.totalEncryptedBytes;
+            if (typeof expectedBytes === 'number' && combined.byteLength !== expectedBytes) {
+              cleanup();
+              showError(
+                'Transfer integrity check failed (incomplete payload).',
+                `Expected ${expectedBytes} bytes but received ${combined.byteLength} bytes.`,
+                true
+              );
+              return;
+            }
+
+            const expectedHash = signal.sha256 || metadata.sha256;
+            if (expectedHash) {
+              try {
+                const actualHash = await computeSha256Hex(combined.buffer);
+                if (actualHash !== expectedHash) {
+                  cleanup();
+                  showError(
+                    'Transfer integrity check failed (SHA-256 mismatch).',
+                    'Data was corrupted in transit. Retry to download again.',
+                    true
+                  );
+                  return;
+                }
+              } catch (err) {
+                console.warn('SHA-256 check unavailable:', err);
+              }
+            }
+
+            // Send ACK so sender knows delivery is verified before consuming the drop
+            try {
+              if (dc && dc.readyState === 'open') {
+                dc.send(JSON.stringify({ type: 'ack' }));
+              }
+            } catch (err) {
+              console.warn('Failed sending ACK:', err);
+            }
+
+            completed = true;
+            // Allow a brief moment for ACK frame to flush before closing channel
+            setTimeout(() => cleanup(), 150);
+
+            await handlePayloadReceived(combined, metadata, aesKeyHex);
+          }
+        } else {
+          const chunk = new Uint8Array(msg.data);
+          receivedChunks.push(chunk);
+          receivedBytes += chunk.byteLength;
+          if (metadata && metadata.totalEncryptedBytes > 0) {
+            const pct = Math.min(100, Math.round((receivedBytes / metadata.totalEncryptedBytes) * 100));
+            setProgress(pct);
+          }
+        }
+      };
+
+      const addSenderCandidates = async (candidatesData) => {
+        if (!candidatesData || disposed || completed || !pc) return;
+        const list = (typeof candidatesData === 'object' && candidatesData.candidate)
+          ? [candidatesData]
+          : Object.values(candidatesData);
+        for (const cand of list) {
+          if (!cand || typeof cand.candidate !== 'string') continue;
+          const key = `${cand.candidate}|${cand.sdpMid ?? ''}|${cand.sdpMLineIndex ?? ''}`;
+          if (seenCandidates.has(key)) continue;
+          seenCandidates.add(key);
+
+          if (answerApplied && pc.remoteDescription) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(cand));
+            } catch (err) {
+              console.error('Error adding sender ICE candidate:', err);
+            }
+          } else {
+            pendingCandidates.push(cand);
+          }
+        }
+      };
+
+      const applyAnswer = async (answer) => {
+        if (!answer || answerApplied || disposed || completed || !pc) return;
+        if (pc.signalingState === 'stable') return;
+        answerApplied = true;
+        if (waitHintTimer) { clearTimeout(waitHintTimer); waitHintTimer = null; }
+        setStatus('Negotiating encrypted P2P tunnel...', 'Completing direct WebRTC handshake...');
+
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(answer));
+          while (pendingCandidates.length > 0) {
+            const cand = pendingCandidates.shift();
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(cand));
+            } catch (err) {
+              console.error('Error flushing sender ICE candidate:', err);
+            }
+          }
+          iceTimer = setTimeout(() => {
+            if (!disposed && !completed && (!dc || dc.readyState !== 'open')) {
+              handleFailureAndMaybeRetry(
+                'WebRTC connection timed out.',
+                'Your network or the sender’s firewall may be blocking direct peer-to-peer connections.'
+              );
+            }
+          }, ICE_CONNECT_TIMEOUT_MS);
+        } catch (err) {
+          console.error('Failed setting remote answer:', err);
+          answerApplied = false;
+        }
+      };
+
+      const processPeerSnapshot = async (data) => {
+        if (!data || disposed || completed) return;
+        if (data.answer) {
+          await applyAnswer(data.answer);
+        }
+        if (data.candidates && data.candidates.sender) {
+          await addSenderCandidates(data.candidates.sender);
+        }
+      };
+
+      const pollPeer = async () => {
+        if (disposed || completed) return;
+        try {
+          const data = await rtdb.rtdbFetch('GET', `/sessions/${sessionId}/peers/${peerId}.json`);
+          await processPeerSnapshot(data);
+        } catch (err) {
+          if (disposed || completed) return;
+          if (err && err.code === 'AUTH_ERROR') {
+            cleanup();
+            showError(
+              'Signaling authentication failed (401 Unauthorized).',
+              'Ask the sender to check Firebase RTDB rules in Diagnostics & Recovery.',
+              true
+            );
+          }
+        }
+      };
+
+      const startPolling = (intervalMs) => {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(() => pollPeer(), intervalMs);
+      };
+
+      const openEventSource = async () => {
+        if (disposed || completed || typeof EventSource === 'undefined') return;
+        try {
+          const url = await rtdb.getEventSourceUrl(`/sessions/${sessionId}/peers/${peerId}.json`);
+          if (disposed || completed) return;
+          es = new EventSource(url);
+
+          es.onopen = () => {
+            if (!disposed && !completed) {
+              startPolling(8000);
+            }
+          };
+
+          es.addEventListener('put', async (e) => {
+            if (disposed || completed) return;
+            try {
+              const payload = JSON.parse(e.data);
+              if (!payload) return;
+              if (payload.path === '/') {
+                await processPeerSnapshot(payload.data);
+              } else if (payload.path === '/answer' && payload.data) {
+                await applyAnswer(payload.data);
+              } else if (payload.path && payload.path.startsWith('/candidates/sender') && payload.data) {
+                await addSenderCandidates(payload.data);
+              }
+            } catch {}
           });
 
-          // Gather local ICE candidates and post to Firebase
-          peerConnection.onicecandidate = (event) => {
-            if (event.candidate) {
-              fetch(`https://${dbHost}/sessions/${sessionId}/candidates/receiver.json`, {
-                method: 'POST',
-                body: JSON.stringify(event.candidate)
-              }).catch(err => console.error('Failed to post candidate:', err));
-            }
-          };
+          es.addEventListener('patch', async (e) => {
+            if (disposed || completed) return;
+            try {
+              const payload = JSON.parse(e.data);
+              if (!payload || !payload.data) return;
+              await processPeerSnapshot(payload.data);
+            } catch {}
+          });
 
-          // Set up incoming data channel listener
-          peerConnection.ondatachannel = (event) => {
-            const receiveChannel = event.channel;
-            receiveChannel.binaryType = 'arraybuffer';
-
-            receiveChannel.onopen = () => {
-              statusText.innerText = "Connected to Void Desktop!";
-              statusSub.innerText = "Downloading encrypted payload stream...";
-            };
-
-            receiveChannel.onmessage = async (msg) => {
-              if (typeof msg.data === 'string') {
-                try {
-                  const signal = JSON.parse(msg.data);
-                  if (signal.type === 'header') {
-                    metadata = signal;
-                    statusText.innerText = "Streaming payload data...";
-                    statusSub.innerText = `Receiving: ${metadata.name} (${formatSize(metadata.size)})`;
-                  } else if (signal.type === 'eof') {
-                    statusText.innerText = "Decrypting payload...";
-                    statusSub.innerText = "Processing cryptographical buffer in volatile RAM...";
-                    
-                    // Complete data stream cleanup
-                    receiveChannel.close();
-                    if (peerConnection) peerConnection.close();
-                    if (eventSource) eventSource.close();
-                    
-                    // Delete signaling session in Firebase (single response constraint) only if maxAccess <= 1
-                    if (maxAccess <= 1) {
-                      fetch(`https://${dbHost}/sessions/${sessionId}.json`, { method: 'DELETE' })
-                        .catch(err => console.error('Failed cleanup:', err));
-                    }
-
-                    // Process buffer
-                    await handlePayloadReceived(receivedChunks, metadata, aesKeyHex);
-                  }
-                } catch (err) {
-                  console.error('Failed to parse metadata/eof packet:', err);
-                }
-              } else {
-                // Binary Chunk
-                receivedChunks.push(new Uint8Array(msg.data));
+          es.onerror = async () => {
+            if (disposed || completed) return;
+            if (es) { try { es.close(); } catch {} es = null; }
+            startPolling(POLL_INTERVAL_MS);
+            try {
+              await rtdb.rtdbFetch('GET', `/sessions/${sessionId}.json`);
+              if (!disposed && !completed) {
+                sseReconnectTimer = setTimeout(() => {
+                  sseReconnectTimer = null;
+                  openEventSource();
+                }, 4000);
               }
-            };
+            } catch (err) {
+              if (err && err.code === 'AUTH_ERROR') {
+                cleanup();
+                showError(
+                  'Signaling server rejected the request (401 Unauthorized).',
+                  'Ask the sender to open Diagnostics & Recovery in Void Drop to verify Firebase rules.',
+                  true
+                );
+              }
+            }
           };
         } catch (err) {
-          console.error('Failed to start WebRTC receiver:', err);
-          showError("Failed to initialize connection engine: " + err.message);
+          if (err && err.code === 'AUTH_ERROR') {
+            cleanup();
+            showError('Signaling authentication failed.', err.message, true);
+          }
         }
+      };
+
+      // Publish receiver offer first
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await rtdb.rtdbFetch('PUT', `/sessions/${sessionId}/peers/${peerId}/offer.json`, {
+          sdp: offer.sdp,
+          type: offer.type
+        });
+      } catch (err) {
+        cleanup();
+        if (err && err.code === 'AUTH_ERROR') {
+          showError(
+            'Signaling database denied write access (401 Unauthorized).',
+            'Ask the sender to update Firebase RTDB rules or enable Anonymous Auth.',
+            true
+          );
+        } else {
+          showError('Failed to start handshake with sender.', err?.message || '', true);
+        }
+        return;
       }
 
+      startPolling(POLL_INTERVAL_MS);
+      openEventSource();
+    }
+
+    async function runLegacyV1(params, rtdb, sessionData, autoRetryCount) {
+      const { sessionId, aesKeyHex } = params;
+      let disposed = false;
+      let completed = false;
+      let receivedChunks = [];
+      let metadata = null;
+      let maxAccess = sessionData.metadata?.maxAccess || 1;
+      let offerApplied = false;
+      let pc = null;
+      let es = null;
+      let timeoutTimer = null;
+      const pendingCandidates = [];
+      const seenCandidates = new Set();
+
+      const cleanup = () => {
+        disposed = true;
+        if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+        if (es) { try { es.close(); } catch {} es = null; }
+        if (pc) { try { pc.close(); } catch {} pc = null; }
+      };
+      activeCleanup = cleanup;
+
+      setStatus('Negotiating legacy connection...', 'Using v1 compatibility handshake.');
+
+      timeoutTimer = setTimeout(() => {
+        if (!disposed && !completed) {
+          cleanup();
+          showError(
+            'Connection timed out.',
+            'This drop was created with an older version of Void Desktop. Ask the sender to regenerate the link.',
+            true
+          );
+        }
+      }, ICE_CONNECT_TIMEOUT_MS);
+
       try {
-        // EventSource for Realtime Database Relaying
-        eventSource = new EventSource(`https://${dbHost}/sessions/${sessionId}.json`);
-
-        const handleOffer = async (offer) => {
-          if (!offer) return;
-          try {
-            statusText.innerText = "Negotiating connection...";
-            statusSub.innerText = "SDP handshake initialized by sender.";
-            
-            initPeerConnection();
-            if (!peerConnection) return;
-            
-            await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
-            const answer = await peerConnection.createAnswer();
-            await peerConnection.setLocalDescription(answer);
-
-            // Write Answer
-            await fetch(`https://${dbHost}/sessions/${sessionId}/answer.json`, {
-              method: 'PUT',
-              body: JSON.stringify({ sdp: answer.sdp, type: answer.type })
-            });
-          } catch (err) {
-            console.error('Failed to handle SDP offer:', err);
-          }
-        };
-
-        const handleCandidates = async (candidatesData) => {
-          if (!candidatesData) return;
-          initPeerConnection();
-          if (!peerConnection) return;
-          const list = (typeof candidatesData === 'object' && candidatesData.candidate)
-            ? [candidatesData]
-            : Object.values(candidatesData);
-
-          for (const cand of list) {
-            if (cand && cand.candidate) {
-              try {
-                await peerConnection.addIceCandidate(new RTCIceCandidate(cand));
-              } catch (err) {
-                console.error('Error adding ICE candidate:', err);
-              }
-            }
-          }
-        };
-
-        // Listen to signaling channel updates
-        eventSource.addEventListener('put', async (e) => {
-          const payload = JSON.parse(e.data);
-          if (!payload) return;
-          const path = payload.path;
-          const data = payload.data;
-
-          if (path === '/') {
-            if (data === null) {
-              showError("This Void Drop link has expired or has already been consumed.");
-              eventSource.close();
-              if (peerConnection) peerConnection.close();
-              return;
-            }
-            if (data) {
-              // Check expiration
-              if (data.metadata && data.metadata.expiresAt && Date.now() > data.metadata.expiresAt) {
-                showError("This Void Drop link has expired.");
-                eventSource.close();
-                if (peerConnection) peerConnection.close();
-                return;
-              }
-              if (data.metadata && typeof data.metadata.maxAccess === 'number') {
-                maxAccess = data.metadata.maxAccess;
-              }
-              if (data.offer) {
-                await handleOffer(data.offer);
-              }
-              if (data.candidates && data.candidates.sender) {
-                await handleCandidates(data.candidates.sender);
-              }
-            }
-          } else if (path === '/metadata' && data) {
-            if (typeof data.maxAccess === 'number') {
-              maxAccess = data.maxAccess;
-            }
-          } else if (path === '/metadata/maxAccess' && data) {
-            maxAccess = Number(data);
-          } else if (path === '/offer' && data) {
-            await handleOffer(data);
-          } else if (path.startsWith('/candidates/sender') && data) {
-            await handleCandidates(data);
-          }
-        });
-
-        eventSource.addEventListener('patch', async (e) => {
-          const payload = JSON.parse(e.data);
-          if (!payload) return;
-          const data = payload.data;
-
-          if (data) {
-            // Check expiration
-            if (data.metadata && data.metadata.expiresAt && Date.now() > data.metadata.expiresAt) {
-              showError("This Void Drop link has expired.");
-              eventSource.close();
-              if (peerConnection) peerConnection.close();
-              return;
-            }
-            if (data.metadata && typeof data.metadata.maxAccess === 'number') {
-              maxAccess = data.metadata.maxAccess;
-            }
-            if (data.offer) {
-              await handleOffer(data.offer);
-            }
-            if (data.candidates && data.candidates.sender) {
-              await handleCandidates(data.candidates.sender);
-            }
-          }
-        });
-
+        pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       } catch (err) {
-        console.error('Failed to start WebRTC receiver:', err);
-        showError("Failed to initialize connection engine: " + err.message);
-        if (eventSource) eventSource.close();
+        showError('Failed to initialize connection engine.', err?.message || '', true);
+        return;
+      }
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && !disposed && !completed) {
+          rtdb.rtdbFetch('POST', `/sessions/${sessionId}/candidates/receiver.json`, event.candidate)
+            .catch(err => console.error('Failed to post candidate:', err));
+        }
+      };
+
+      pc.ondatachannel = (event) => {
+        const receiveChannel = event.channel;
+        receiveChannel.binaryType = 'arraybuffer';
+
+        receiveChannel.onopen = () => {
+          setStatus('Connected to Void Desktop!', 'Downloading encrypted payload stream...');
+        };
+
+        receiveChannel.onmessage = async (msg) => {
+          if (disposed || completed) return;
+          if (typeof msg.data === 'string') {
+            try {
+              const signal = JSON.parse(msg.data);
+              if (signal.type === 'header') {
+                metadata = signal;
+                receivedChunks = [];
+                setStatus('Streaming payload data...', `Receiving: ${metadata.name} (${formatSize(metadata.size)})`);
+              } else if (signal.type === 'eof') {
+                completed = true;
+                setStatus('Decrypting payload...', 'Processing buffer in browser memory...');
+                cleanup();
+                if (maxAccess <= 1) {
+                  rtdb.rtdbFetch('DELETE', `/sessions/${sessionId}.json`).catch(() => {});
+                }
+                await handlePayloadReceived(combineChunks(receivedChunks), metadata, aesKeyHex);
+              }
+            } catch (err) {
+              console.error('Failed to parse metadata/eof packet:', err);
+            }
+          } else {
+            receivedChunks.push(new Uint8Array(msg.data));
+          }
+        };
+      };
+
+      const addCandidates = async (candidatesData) => {
+        if (!candidatesData || disposed || completed) return;
+        const list = (typeof candidatesData === 'object' && candidatesData.candidate)
+          ? [candidatesData]
+          : Object.values(candidatesData);
+        for (const cand of list) {
+          if (!cand || typeof cand.candidate !== 'string') continue;
+          const key = `${cand.candidate}|${cand.sdpMid ?? ''}|${cand.sdpMLineIndex ?? ''}`;
+          if (seenCandidates.has(key)) continue;
+          seenCandidates.add(key);
+          if (offerApplied && pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          } else {
+            pendingCandidates.push(cand);
+          }
+        }
+      };
+
+      const handleOffer = async (offer) => {
+        if (!offer || offerApplied || disposed || completed) return;
+        offerApplied = true;
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(offer));
+          while (pendingCandidates.length > 0) {
+            const cand = pendingCandidates.shift();
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await rtdb.rtdbFetch('PUT', `/sessions/${sessionId}/answer.json`, {
+            sdp: answer.sdp,
+            type: answer.type
+          });
+        } catch (err) {
+          console.error('Legacy v1 handshake failed:', err);
+          if (!disposed && !completed) {
+            cleanup();
+            showError('Failed to negotiate legacy connection.', err?.message || '', true);
+          }
+        }
+      };
+
+      if (sessionData.offer) await handleOffer(sessionData.offer);
+      if (sessionData.candidates && sessionData.candidates.sender) await addCandidates(sessionData.candidates.sender);
+
+      if (typeof EventSource !== 'undefined' && !completed && !disposed) {
+        try {
+          const esUrl = await rtdb.getEventSourceUrl(`/sessions/${sessionId}.json`);
+          es = new EventSource(esUrl);
+          es.addEventListener('put', async (e) => {
+            if (disposed || completed) return;
+            try {
+              const payload = JSON.parse(e.data);
+              if (!payload) return;
+              if (payload.path === '/' && payload.data === null) {
+                cleanup();
+                showError('This Void Drop link has expired or has already been consumed.', '', false);
+              } else if (payload.path === '/offer' && payload.data) {
+                await handleOffer(payload.data);
+              } else if (payload.path && payload.path.startsWith('/candidates/sender') && payload.data) {
+                await addCandidates(payload.data);
+              }
+            } catch {}
+          });
+          es.onerror = async () => {
+            if (disposed || completed) return;
+            if (es) { try { es.close(); } catch {} es = null; }
+            try {
+              await rtdb.rtdbFetch('GET', `/sessions/${sessionId}.json`);
+            } catch (err) {
+              if (err && err.code === 'AUTH_ERROR') {
+                cleanup();
+                showError('Signaling authentication failed (401 Unauthorized).', '', true);
+              }
+            }
+          };
+        } catch {}
       }
     }
 
-    async function handlePayloadReceived(chunks, metadata, aesKeyHex) {
+    async function handlePayloadReceived(combinedBytes, metadata, aesKeyHex) {
       try {
-        // Concatenate chunks
-        let totalLength = 0;
-        chunks.forEach(c => totalLength += c.byteLength);
-        const combined = new Uint8Array(totalLength);
-        let offset = 0;
-        chunks.forEach(c => {
-          combined.set(c, offset);
-          offset += c.byteLength;
-        });
-
-        let decryptedBuffer = null;
-        let plainText = "";
-
-        if (metadata.isAesEncrypted) {
-          decryptedBuffer = await decryptAesGcm(combined.buffer, aesKeyHex);
+        let decryptedBuffer;
+        if (metadata.isAesEncrypted !== false) {
+          decryptedBuffer = await decryptAesGcm(combinedBytes.buffer, aesKeyHex);
         } else {
-          // If GPG encrypted, the payload is the raw ASCII GPG string
-          decryptedBuffer = combined.buffer;
+          decryptedBuffer = combinedBytes.buffer;
         }
 
-        // Display layouts depending on payload options
-        card.innerHTML = "";
-        card.style.alignItems = "stretch";
+        card.innerHTML = '';
+        card.style.alignItems = 'stretch';
 
         if (metadata.isGpgEncrypted) {
-          // Double encrypted payload (download GPG file)
           const gpgStr = new TextDecoder().decode(decryptedBuffer);
           renderGpgDownload(gpgStr, metadata);
         } else if (metadata.isFile) {
-          // Binary File payload (download decoded file)
           renderFileDownload(decryptedBuffer, metadata);
         } else {
-          // Text note payload
-          plainText = new TextDecoder().decode(decryptedBuffer);
+          const plainText = new TextDecoder().decode(decryptedBuffer);
           renderTextNote(plainText, metadata);
         }
-
       } catch (err) {
         console.error('Decryption failed:', err);
-        showError("Payload Decryption Failed. Verification of AES symmetric key failed. The link may have expired or been tampered with.");
+        showError(
+          'Payload decryption failed.',
+          'Verification of the AES-256-GCM symmetric key failed. The link may be truncated or tampered with.',
+          true
+        );
       }
     }
 
-    // Render Scenarios
+    function createSignaturePanel(signature, targetName) {
+      const sigPanel = document.createElement('div');
+      sigPanel.className = 'signature-panel';
+
+      const header = document.createElement('div');
+      header.className = 'signature-header';
+
+      const title = document.createElement('div');
+      title.className = 'signature-title';
+      title.textContent = 'GPG Armored Detached Signature';
+
+      const copySigBtn = document.createElement('button');
+      copySigBtn.className = 'btn-secondary';
+      copySigBtn.textContent = 'Copy Signature';
+      copySigBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(signature);
+          copySigBtn.textContent = 'Copied!';
+          setTimeout(() => { copySigBtn.textContent = 'Copy Signature'; }, 1500);
+        } catch {}
+      };
+
+      header.appendChild(title);
+      header.appendChild(copySigBtn);
+
+      const pre = document.createElement('pre');
+      pre.className = 'signature-block';
+      pre.textContent = signature;
+
+      const hint = document.createElement('div');
+      hint.className = 'signature-hint';
+      const label = document.createTextNode('Verify locally: save both files and run ');
+      const code = document.createElement('code');
+      code.textContent = `gpg --verify ${targetName}.asc ${targetName}`;
+      hint.appendChild(label);
+      hint.appendChild(code);
+
+      sigPanel.appendChild(header);
+      sigPanel.appendChild(pre);
+      sigPanel.appendChild(hint);
+      return sigPanel;
+    }
+
     function renderTextNote(text, metadata) {
       const wrapper = document.createElement('div');
-      wrapper.className = "text-payload-container";
-      
+      wrapper.className = 'text-payload-container';
+
       const titleRow = document.createElement('div');
-      titleRow.style.display = "flex";
-      titleRow.style.justifyContent = "space-between";
-      titleRow.style.alignItems = "center";
-      
+      titleRow.style.display = 'flex';
+      titleRow.style.justifyContent = 'space-between';
+      titleRow.style.alignItems = 'center';
+
       const title = document.createElement('span');
-      title.style.fontWeight = "600";
-      title.innerText = "Received Secure Note";
+      title.style.fontWeight = '600';
+      title.textContent = 'Received Secure Note';
       titleRow.appendChild(title);
 
       if (metadata.isGpgSigned) {
         const badge = document.createElement('span');
-        badge.className = "gpg-badge";
-        badge.innerText = "GPG Signed";
+        badge.className = 'gpg-badge';
+        badge.textContent = 'GPG Signed';
         titleRow.appendChild(badge);
       }
 
       wrapper.appendChild(titleRow);
 
       const textBox = document.createElement('pre');
-      textBox.className = "text-box";
-      textBox.innerText = text;
+      textBox.className = 'text-box';
+      textBox.textContent = text;
       wrapper.appendChild(textBox);
 
       const footerRow = document.createElement('div');
-      footerRow.style.display = "flex";
-      footerRow.style.gap = "12px";
+      footerRow.style.display = 'flex';
+      footerRow.style.gap = '12px';
+      footerRow.style.flexWrap = 'wrap';
 
       const copyBtn = document.createElement('button');
-      copyBtn.className = "btn-primary";
-      copyBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-          <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
-        </svg> Copy to Clipboard`;
-      copyBtn.onclick = () => {
-        navigator.clipboard.writeText(text);
-        copyBtn.innerText = "Copied!";
-        setTimeout(() => {
-          copyBtn.innerHTML = `
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-              <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
-            </svg> Copy to Clipboard`;
-        }, 1500);
+      copyBtn.className = 'btn-primary';
+      copyBtn.textContent = 'Copy to Clipboard';
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => { copyBtn.textContent = 'Copy to Clipboard'; }, 1500);
+        } catch {}
       };
       footerRow.appendChild(copyBtn);
       wrapper.appendChild(footerRow);
 
       if (metadata.isGpgSigned && metadata.signature) {
-        const sigPanel = document.createElement('div');
-        sigPanel.className = "signature-panel";
-        sigPanel.innerHTML = `
-          <div class="signature-title">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
-            </svg> GPG Armored Detached Signature Block
-          </div>
-          <pre class="signature-block">${metadata.signature}</pre>
-        `;
-        wrapper.appendChild(sigPanel);
+        wrapper.appendChild(createSignaturePanel(metadata.signature, 'note.txt'));
       }
 
       card.appendChild(wrapper);
     }
 
     function renderFileDownload(buffer, metadata) {
+      const safeName = metadata.name || 'download.bin';
       const wrapper = document.createElement('div');
-      wrapper.className = "file-details";
-      
+      wrapper.className = 'file-details';
+
       wrapper.innerHTML = `
         <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
           <polyline points="13 2 13 9 20 9"/>
         </svg>
-        <div class="file-name">${metadata.name}</div>
-        <div class="file-size">${formatSize(metadata.size)}</div>
       `;
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'file-name';
+      nameEl.textContent = safeName;
+
+      const sizeEl = document.createElement('div');
+      sizeEl.className = 'file-size';
+      sizeEl.textContent = formatSize(metadata.size || buffer.byteLength);
+
+      wrapper.appendChild(nameEl);
+      wrapper.appendChild(sizeEl);
 
       if (metadata.isGpgSigned) {
         const badge = document.createElement('div');
-        badge.className = "gpg-badge";
-        badge.style.marginTop = "8px";
-        badge.innerText = "GPG Signed";
+        badge.className = 'gpg-badge';
+        badge.style.marginTop = '6px';
+        badge.textContent = 'GPG Signed';
         wrapper.appendChild(badge);
       }
 
-      const actions = document.createElement('div');
-      actions.style.marginTop = "16px";
-      actions.style.display = "flex";
-      actions.style.flexDirection = "column";
-      actions.style.alignItems = "center";
-      actions.style.gap = "16px";
-      actions.style.width = "100%";
-
       const downloadBtn = document.createElement('a');
-      downloadBtn.className = "btn-primary";
-      downloadBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-          <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
-        </svg> Download File`;
-      
+      downloadBtn.className = 'btn-primary';
+      downloadBtn.style.marginTop = '12px';
+      downloadBtn.textContent = 'Download File';
       const blob = new Blob([buffer], { type: 'application/octet-stream' });
       downloadBtn.href = URL.createObjectURL(blob);
-      downloadBtn.download = metadata.name;
-      actions.appendChild(downloadBtn);
+      downloadBtn.download = safeName;
+      wrapper.appendChild(downloadBtn);
 
       if (metadata.isGpgSigned && metadata.signature) {
-        const sigPanel = document.createElement('div');
-        sigPanel.className = "signature-panel";
-        sigPanel.style.textAlign = "left";
-        sigPanel.innerHTML = `
-          <div class="signature-title">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
-            </svg> GPG Armored Detached Signature Block
-          </div>
-          <pre class="signature-block">${metadata.signature}</pre>
-        `;
-        actions.appendChild(sigPanel);
+        const sigWrap = document.createElement('div');
+        sigWrap.style.width = '100%';
+        sigWrap.style.marginTop = '12px';
+        sigWrap.appendChild(createSignaturePanel(metadata.signature, safeName));
+        wrapper.appendChild(sigWrap);
       }
 
-      wrapper.appendChild(actions);
       card.appendChild(wrapper);
     }
 
     function renderGpgDownload(gpgStr, metadata) {
+      const safeName = `${metadata.name || 'payload'}.gpg`;
       const wrapper = document.createElement('div');
-      wrapper.className = "gpg-info-card";
+      wrapper.className = 'gpg-info-card';
 
       wrapper.innerHTML = `
         <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #ffb4ab;">
           <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
           <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
         </svg>
-        <div class="gpg-info-title">GPG Public-Key Encrypted Payload</div>
-        <p style="font-size: 13px; color: var(--color-on-surface-variant); max-width: 400px; margin-bottom: 8px;">
-          This drop is encrypted with your hardware token / public key. You must download the file and decrypt it using your local GnuPG toolset.
-        </p>
-        <div class="file-name" style="font-size: 14px;">${metadata.name}.gpg</div>
-        <div class="file-size">${formatSize(gpgStr.length)}</div>
       `;
 
+      const titleEl = document.createElement('div');
+      titleEl.className = 'gpg-info-title';
+      titleEl.textContent = 'GPG Public-Key Encrypted Payload';
+
+      const descEl = document.createElement('p');
+      descEl.style.fontSize = '13px';
+      descEl.style.color = 'var(--color-on-surface-variant)';
+      descEl.style.maxWidth = '420px';
+      descEl.textContent = 'This drop is encrypted with the recipient public key. Download the file and decrypt it using your local GnuPG toolset.';
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'file-name';
+      nameEl.style.fontSize = '14px';
+      nameEl.textContent = safeName;
+
+      const sizeEl = document.createElement('div');
+      sizeEl.className = 'file-size';
+      sizeEl.textContent = formatSize(gpgStr.length);
+
       const downloadBtn = document.createElement('a');
-      downloadBtn.className = "btn-primary";
-      downloadBtn.style.marginTop = "16px";
-      downloadBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-          <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
-        </svg> Download Encrypted .GPG`;
-      
+      downloadBtn.className = 'btn-primary';
+      downloadBtn.style.marginTop = '10px';
+      downloadBtn.textContent = 'Download Encrypted .GPG';
       const blob = new Blob([gpgStr], { type: 'text/plain' });
       downloadBtn.href = URL.createObjectURL(blob);
-      downloadBtn.download = `${metadata.name}.gpg`;
+      downloadBtn.download = safeName;
+
+      wrapper.appendChild(titleEl);
+      wrapper.appendChild(descEl);
+      wrapper.appendChild(nameEl);
+      wrapper.appendChild(sizeEl);
+
+      if (metadata.isGpgSigned) {
+        const badge = document.createElement('div');
+        badge.className = 'gpg-badge';
+        badge.textContent = 'GPG Signed';
+        wrapper.appendChild(badge);
+      }
+
       wrapper.appendChild(downloadBtn);
+
+      if (metadata.isGpgSigned && metadata.signature) {
+        const sigWrap = document.createElement('div');
+        sigWrap.style.width = '100%';
+        sigWrap.style.marginTop = '12px';
+        sigWrap.appendChild(createSignaturePanel(metadata.signature, safeName));
+        wrapper.appendChild(sigWrap);
+      }
 
       card.appendChild(wrapper);
     }
 
-    // Cryptography Utilities
     async function decryptAesGcm(combinedBuffer, aesKeyHex) {
-      const rawKey = new Uint8Array(aesKeyHex.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+      const hexPairs = aesKeyHex.match(/.{1,2}/g);
+      if (!hexPairs) throw new Error('Invalid AES key.');
+      const rawKey = new Uint8Array(hexPairs.map(byte => parseInt(byte, 16)));
       const cryptoKey = await window.crypto.subtle.importKey(
         'raw',
         rawKey,
@@ -800,21 +1536,31 @@
 
       const iv = combinedBuffer.slice(0, 12);
       const ciphertext = combinedBuffer.slice(12);
-
-      const decrypted = await window.crypto.subtle.decrypt(
+      return window.crypto.subtle.decrypt(
         { name: 'AES-GCM', iv },
         cryptoKey,
         ciphertext
       );
-      return decrypted;
     }
 
     function formatSize(bytes) {
-      if (bytes === 0) return '0 Bytes';
+      if (!bytes || bytes === 0) return '0 Bytes';
       const k = 1024;
       const sizes = ['Bytes', 'KB', 'MB', 'GB'];
       const i = Math.floor(Math.log(bytes) / Math.log(k));
       return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+    }
+
+    // Boot
+    currentParams = parseHash(window.location.hash);
+    if (!currentParams) {
+      showError(
+        'Connection parameters missing or invalid.',
+        'Make sure you opened the complete Void Drop link including the # fragment key.',
+        false
+      );
+    } else {
+      startReceiver(currentParams, 0);
     }
   </script>
 </body>
