@@ -1,14 +1,26 @@
 # Agent Instructions
 
+## Version Control Detection
+This repository supports both **Jujutsu (`jj`)** and **Git (`git`)**. Before running VCS commands, check which tool manages the workspace:
+- If a `.jj/` directory exists at the workspace root (or an ancestor), use **`jj`** (works for both non-colocated and colocated repos).
+- Otherwise, use **`git`**.
+
+Always pass `-R duhruh/void` to `gh` CLI commands (and explicit `--head <bookmark-or-branch>` where applicable) so workflows work identically in non-colocated `jj` workspaces without a `.git/` directory.
+
 ## Releases
 Whenever asked to prepare, bump, tag, verify, or publish a release for this repository, read and follow [RELEASE.md](./RELEASE.md) step by step. It is the single source of truth for release tooling, CI monitoring, asset verification, and curated release notes.
 
 ## Pull Requests
-Whenever pushing commits on any non-`main` branch (including Git worktree branches) to `origin`, read and follow [PULL_REQUESTS.md](./PULL_REQUESTS.md) step by step:
-- Always open a Pull Request targeting `main`, or update the existing PR's title and description if one is already open.
-- Always keep the PR title and formatted description accurate and synced with the full current diff against `origin/main` on every push.
-- When a PR is complete and CI checks pass, always **squash merge** into `main` (`gh pr merge <number> --squash`), ensure the remote head branch is deleted afterward, and in a linked Git worktree (avoiding `--delete-branch`) resync the clean branch onto `origin/main` (`git fetch origin --prune`, `git reset --hard origin/main`, and `git branch --unset-upstream`) so it can be reused cleanly.
+Whenever pushing commits/changes on any non-`main` bookmark or branch (including `jj` workspaces or Git worktrees) to `origin`, read and follow [PULL_REQUESTS.md](./PULL_REQUESTS.md) step by step. The workflow has two distinct stages:
+
+- **Stage 1 (runs on every push):**
+  - Open a Pull Request targeting `main`, or update the existing PR's title and formatted description if one is already open.
+  - Keep the PR title and formatted description accurate and synced with the full current diff against `main@origin` / `origin/main` on every push.
+  - **Stop and report the PR URL.** Do **not** automatically monitor CI checks or merge after opening or updating a PR.
+- **Stage 2 (runs only after explicit user confirmation, e.g., *"we're code done"*, *"merge the PR"*, or *"ship it"*):**
+  - Monitor CI checks, verify mergeability and that the final PR title/description match the diff, and **squash merge** into `main` (`gh pr merge -R duhruh/void <number> --squash`).
+  - Verify the remote branch/bookmark is deleted afterward, and clean up or resync the local `jj` workspace (`jj git fetch`, clean up bookmark, `jj new main@origin`) or `git` branch/worktree (avoiding `--delete-branch` in linked Git worktrees).
 
 ## Repository Conventions
 - Verify code changes with `npm run test` and `npm run build` before committing or releasing.
-- Keep the working tree clean—never leave temporary files (such as `release-notes-*.md` or `pr-body*.md`) behind or commit them.
+- Keep the working copy clean—never leave temporary files (such as `release-notes-*.md` or `pr-body*.md`) behind or commit them.
