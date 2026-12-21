@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   test-and-build:
-    name: Build (${{ matrix.channel }})
+    name: Build & Release on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
