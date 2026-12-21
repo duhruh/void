@@ -196,6 +196,7 @@ func TestVoidClientConnectsToMockServer(t *testing.T) {
 
 	client := NewVoidClient(tmpDir)
 	state := newSessionState()
+	state.Options["display"] = ":0"
 	state.Title = "Unlock"
 	state.Desc = "Test Key"
 	state.Prompt = "PIN:"
