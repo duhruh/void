@@ -15,11 +15,11 @@ This document is the single source of truth for cutting, verifying, and publishi
 ## Custom Tooling in This Repository
 
 - **`npm version <patch|minor|major> --no-git-tag-version`**
-  Triggers the `version` lifecycle hook in `package.json`, which runs `node scripts/update-version-json.js` to sync version strings and download URLs across `docs/update.json`, `README.md`, and `docs/index.html` and stages those files, without creating a local tag or pushing directly to `main`. The version bump goes through a release PR, and the `vX.Y.Z` tag is created on `origin/main` after the PR is squash-merged.
+  Bumps `package.json` and `package-lock.json` without creating a local tag or pushing directly to `main`. There is no manual version-sync script or `docs/update.json` anymore: the landing page (`docs/index.html`) uses stable `/releases/latest/download/` links, `README.md` uses a dynamic GitHub Release badge, and **Velopack** generates its own `releases.<channel>.json` manifests on each GitHub Release. The version bump goes through a release PR, and the `vX.Y.Z` tag is created on `origin/main` after the PR is squash-merged.
 - **`node scripts/capture-screenshots.js`**
   Playwright script that loads the built renderer (`dist/index.html`) with mocked IPC APIs to regenerate `docs/assets/{dashboard,void-drop,quick-access,pwgen}.png`. Run `npm run build` first whenever UI changes warrant refreshed screenshots.
 - **`.github/workflows/build-and-release.yml`**
-  GitHub Actions workflow triggered automatically when a `v*` tag is pushed. It runs `npm run test`, packages installers across `ubuntu-latest`, `macos-latest` (`arm64` + `x64`), and `windows-latest` (`nsis` + `portable`), and publishes the GitHub Release via `softprops/action-gh-release`.
+  GitHub Actions workflow triggered automatically when a `v*` tag is pushed. Across four Velopack channels (`win`, `osx-arm64`, `osx-x64`, `linux`) on three OS runners (`windows-latest`, `macos-latest`, `ubuntu-latest`), it runs `npm run test`, builds the app (`npm run build`), packages an unpacked directory via `electron-builder --dir`, installs .NET 8 + `vpk`, pulls the previous release via `vpk download github` for binary delta patching, packs installers + `.nupkg` full/delta packages + `releases.<channel>.json` manifests via `vpk pack`, and publishes everything atomically to GitHub Releases via `softprops/action-gh-release`.
 
 ---
 
@@ -63,14 +63,14 @@ Inspect the generated files in `docs/assets/` (`dashboard.png`, `void-drop.png`,
    ```bash
    npm version <patch|minor|major> --no-git-tag-version
    ```
-2. Inspect `git status` and `git diff` to confirm `package.json`, `package-lock.json`, `docs/update.json`, `docs/index.html`, and `README.md` all reference the new version (`X.Y.Z`) with valid asset names:
+2. Inspect `git status` and `git diff` to confirm `package.json` and `package-lock.json` reference the new version (`X.Y.Z`):
    ```bash
    git status
    git diff --stat
    ```
 3. Stage the bumped files (plus `docs/assets/` if refreshed in Step 2) and commit:
    ```bash
-   git add package.json package-lock.json docs/update.json README.md docs/index.html
+   git add package.json package-lock.json
    # If screenshots were refreshed:
    # git add docs/assets/
    git commit -m "chore(release): vX.Y.Z"
@@ -116,16 +116,17 @@ After the release PR is squash-merged into `main`:
    gh run list
    gh run watch <run-id>
    ```
-   Wait until all three build jobs (`ubuntu-latest`, `macos-latest`, `windows-latest`) **and** `Create GitHub Release` pass.
-2. Confirm the `pages-build-deployment` workflow on `main` also completed successfully so `docs/update.json` and the landing page (`docs/index.html`) are live.
+   Wait until all three OS build jobs (`Build & Release on windows-latest`, `Build & Release on macos-latest` [packing `osx-arm64` + `osx-x64`], `Build & Release on ubuntu-latest`) **and** `Create GitHub Release` pass.
+2. *(Only if `docs/` changed)* Confirm the `pages-build-deployment` workflow on `main` also completed successfully. Auto-updates no longer depend on GitHub Pages.
 3. Verify the published release assets:
    ```bash
    gh release view vX.Y.Z
    ```
-   Confirm all expected installers are present:
-   - **Windows**: `Void-Setup-X.Y.Z.exe` (NSIS installer — used by the auto-updater) and `Void-X.Y.Z.exe` (portable)
-   - **macOS**: `Void-X.Y.Z-arm64.dmg` (Apple Silicon) and `Void-X.Y.Z.dmg` (Intel x86_64 — **no** `-x64` suffix)
-   - **Linux**: `Void-X.Y.Z.AppImage` and `void-desktop_X.Y.Z_amd64.deb`
+   Confirm all expected Velopack assets are present:
+   - **Windows (`win`)**: `Void-win-Setup.exe`, `Void-X.Y.Z-full.nupkg`, `releases.win.json` (plus `Void-X.Y.Z-delta.nupkg` starting from the 2nd Velopack release)
+   - **macOS Apple Silicon (`osx-arm64`)**: `Void-osx-arm64-Setup.pkg`, `releases.osx-arm64.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
+   - **macOS Intel (`osx-x64`)**: `Void-osx-x64-Setup.pkg`, `releases.osx-x64.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
+   - **Linux (`linux`)**: `Void-linux.AppImage`, `releases.linux.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
 
 ### 6. Write & Publish Curated Release Notes
 
@@ -171,14 +172,12 @@ Include only the sections that apply to the release:
 
 ## Known Pitfalls & Conventions
 
-- **Exact `electron-builder` filenames**:
-  - Intel macOS builds are named `Void-X.Y.Z.dmg` (no `-x64` suffix); Apple Silicon builds are `Void-X.Y.Z-arm64.dmg`.
-  - Windows NSIS installers are named `Void-Setup-X.Y.Z.exe`; portable executables are `Void-X.Y.Z.exe` (there is no `-portable.exe` file).
-- **Auto-updater manifest (`docs/update.json`)**:
-  - `win32-x64` must always point to `Void-Setup-X.Y.Z.exe` (so upgrades overwrite the installed app and update Add/Remove Programs).
-  - `darwin-x64` must point to `Void-X.Y.Z.dmg`.
-  - `darwin-arm64` must point to `Void-X.Y.Z-arm64.dmg`.
-  - `linux-x64` must point to `Void-X.Y.Z.AppImage`.
+- **Velopack channels & auto-updater feed**:
+  - Channel names are `win`, `osx-arm64`, `osx-x64`, and `linux`.
+  - Clients fetch `https://github.com/duhruh/void/releases/latest/download/releases.<channel>.json` directly (no `docs/update.json` and no GitHub Pages dependency).
+- **First Velopack release & deltas**:
+  - `vpk download github` uses `continue-on-error: true`, so the very first Velopack release ships full `.nupkg` packages only; binary delta `.nupkg` files are generated automatically from the second release onward.
+- **Unsigned build status**:
+  - Builds are currently unsigned (Windows SmartScreen / macOS Gatekeeper warnings apply on initial install). Once certificates are ready (e.g., SignPath Foundation / Azure Artifact Signing for Windows, Apple Developer ID + notarization for macOS), add the signing flags right above `vpk pack` in `.github/workflows/build-and-release.yml` (commented hooks are already in place).
 - **Clean working tree**: Always remove temporary `release-notes-*.md` files after calling `gh release edit`.
-- **Version-sync regex order**: In `scripts/update-version-json.js`, always replace `Void-Setup-\d+\.\d+\.\d+` before `Void-\d+\.\d+\.\d+` so both Windows filenames stay in sync cleanly.
 - **GitHub rulesets (`Protect main` & `Protect release tags`)**: Both rulesets are active with no bypass actors. Direct pushes, deletions, and force-pushes to `main` are blocked (changes must arrive via squash-merged PRs with up-to-date passing CI checks across `ubuntu-latest`, `macos-latest`, and `windows-latest`), and pushed `v*` release tags cannot be deleted or force-updated.

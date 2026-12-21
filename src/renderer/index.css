@@ -392,3 +392,221 @@ input, textarea, button {
     box-shadow: 0 0 0 0 rgba(74, 222, 128, 0);
   }
 }
+
+/* Discord-inspired Void Animated Logo & Splash Screen */
+.void-logo-stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.void-logo-halo {
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: voidHaloBreath 2.8s ease-in-out infinite;
+}
+
+.void-logo-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.void-logo-orbit-spin {
+  transform-origin: 60px 60px;
+  animation: voidOrbitSpin 1.35s linear infinite;
+}
+
+.void-logo-shield {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+}
+
+.void-logo-indeterminate {
+  animation: voidLogoSpinBreath 2.6s var(--easing-emphasized) infinite;
+}
+
+.void-logo-breathing {
+  animation: voidLogoGentleBreath 2.4s ease-in-out infinite;
+}
+
+.void-logo-ready-pop {
+  animation: voidLogoReadyPop 480ms var(--easing-emphasized) forwards;
+}
+
+.void-logo-stroke-transition {
+  transition: stroke 260ms ease, fill 260ms ease;
+}
+
+.void-logo-mode-indeterminate .void-logo-layer-1 {
+  animation: voidLayerFloat 2.6s ease-in-out infinite 0s;
+}
+
+.void-logo-mode-indeterminate .void-logo-layer-2 {
+  animation: voidLayerFloat 2.6s ease-in-out infinite 0.16s;
+}
+
+.void-logo-mode-indeterminate .void-logo-layer-3 {
+  animation: voidLayerFloat 2.6s ease-in-out infinite 0.32s;
+}
+
+.void-logo-mode-indeterminate .void-logo-keyhole {
+  transform-origin: 256px 350px;
+  animation: voidKeyholeGlow 2.6s ease-in-out infinite;
+}
+
+.void-splash-card {
+  animation: voidSplashEnter 320ms var(--easing-decelerate) forwards;
+}
+
+.void-splash-status-text {
+  animation: voidTextFade 240ms var(--easing-decelerate) forwards;
+}
+
+.void-splash-tip {
+  animation: voidTextFade 380ms var(--easing-decelerate) forwards;
+}
+
+.void-splash-shimmer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: voidSplashShimmer 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes voidLogoSpinBreath {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  18% {
+    transform: rotate(-14deg) scale(0.94);
+  }
+  58% {
+    transform: rotate(370deg) scale(1.06);
+  }
+  74% {
+    transform: rotate(360deg) scale(0.985);
+  }
+  88% {
+    transform: rotate(360deg) scale(1.02);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes voidLogoGentleBreath {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.045);
+  }
+}
+
+@keyframes voidLogoReadyPop {
+  0% {
+    transform: scale(0.92);
+  }
+  55% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes voidLayerFloat {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-9px);
+  }
+}
+
+@keyframes voidKeyholeGlow {
+  0%, 100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes voidHaloBreath {
+  0%, 100% {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+
+@keyframes voidOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes voidSplashEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes voidTextFade {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes voidSplashShimmer {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .void-logo-indeterminate,
+  .void-logo-breathing,
+  .void-logo-ready-pop,
+  .void-logo-orbit-spin,
+  .void-logo-halo,
+  .void-logo-layer,
+  .void-logo-keyhole,
+  .void-splash-shimmer,
+  .void-splash-card,
+  .void-splash-status-text,
+  .void-splash-tip,
+  .pulse {
+    animation: none !important;
+  }
+}

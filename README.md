@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/duhruh/void/actions/workflows/build-and-release.yml"><img src="https://github.com/duhruh/void/actions/workflows/build-and-release.yml/badge.svg" alt="Build Status"></a>
-  <a href="https://github.com/duhruh/void/releases"><img src="https://img.shields.io/badge/release-v1.1.6-6750A4?style=flat-square" alt="Latest Release"></a>
+  <a href="https://github.com/duhruh/void/releases"><img src="https://img.shields.io/github/v/release/duhruh/void?color=6750A4&style=flat-square&label=release" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
   <a href="https://github.com/gopasspw/gopass"><img src="https://img.shields.io/badge/dependency-gopass-00BCD4?style=flat-square" alt="Gopass Dependency"></a>
 </p>
@@ -66,19 +66,16 @@ Void prioritizes security (enforcing screen capture and recording protection out
 ## 📦 Installation
 
 Download the latest installer for your operating system from the [Releases Page](https://github.com/duhruh/void/releases).
+Installed builds use **Velopack** for atomic in-place updates and binary delta patches directly from GitHub Releases (no duplicate installs or manual re-downloads).
 
 ### Windows
-- Download `Void-Setup-1.1.6.exe` (NSIS Installer) or `Void-1.1.6.exe` (Portable build).
-- Run the executable to install or launch instantly.
+- Download `Void-win-Setup.exe` (Velopack per-user installer — installs to `%LocalAppData%\Void` with no UAC prompt and automatic delta updates).
 
 ### macOS
-- Download `Void-1.1.6-arm64.dmg` (Apple Silicon) or `Void-1.1.6.dmg` (Intel x86_64).
-- Open the DMG and drag Void to your `Applications` folder.
+- Download `Void-osx-arm64-Setup.pkg` (Apple Silicon) or `Void-osx-x64-Setup.pkg` (Intel).
 
 ### Linux
-- Download `Void-1.1.6.AppImage` (portable AppImage) or `void-desktop_1.1.6_amd64.deb` (Debian/Ubuntu package).
-- For deb: run `sudo dpkg -i void-desktop_1.1.6_amd64.deb`.
-- For AppImage: mark as executable and run.
+- Download `Void-linux.AppImage` (supports in-place delta auto-updates via Velopack).
 
 ---
 
@@ -117,15 +114,15 @@ npm install
 npm run dev
 ```
 
-### Compile & Build Installers
+### Compile & Build Unpacked App Directories (for Velopack `vpk pack`)
 ```bash
-# Package for active OS
-npm run build:pack
+# Unpacked dir for active OS
+npm run pack:dir
 
 # Target specific systems
-npm run pack:win
-npm run pack:mac
-npm run pack:linux
+npm run pack:dir:win
+npm run pack:dir:mac
+npm run pack:dir:linux
 ```
 
 ### Run Tests

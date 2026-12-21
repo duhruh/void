@@ -4,17 +4,26 @@ import QuickAccess from './components/QuickAccess';
 import Dashboard from './components/Dashboard';
 import PwgenPopup from './components/PwgenPopup';
 import PinentryPopup from './components/PinentryPopup';
+import UpdateSplash from './components/UpdateSplash';
 import { AppConfig } from '../main/config';
 
 export default function App() {
-  const [route, setRoute] = useState<string>('dashboard');
+  const [route, setRoute] = useState<string>(() => {
+    const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
+    if (hash.includes('splash')) return 'splash';
+    if (hash.includes('quick-access')) return 'quick-access';
+    if (hash.includes('pwgen')) return 'pwgen';
+    return 'dashboard';
+  });
   const [config, setConfig] = useState<AppConfig | null>(null);
 
   // Hash-based router
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash || '';
-      if (hash.includes('quick-access')) {
+      if (hash.includes('splash')) {
+        setRoute('splash');
+      } else if (hash.includes('quick-access')) {
         setRoute('quick-access');
       } else if (hash.includes('pwgen')) {
         setRoute('pwgen');
@@ -48,7 +57,12 @@ export default function App() {
   }, []);
 
   // Determine theme mode (light, dark, system)
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+  });
   useEffect(() => {
     if (!config) return;
 
@@ -82,11 +96,11 @@ export default function App() {
     }
   }, [isDarkMode]);
 
-  // Dynamically set background transparency for quick access, pwgen, and pinentry views
+  // Dynamically set background transparency for floating overlay views
   useEffect(() => {
     const body = document.body;
     const html = document.documentElement;
-    if (route === 'quick-access' || route === 'pwgen' || route === 'pinentry') {
+    if (route === 'quick-access' || route === 'pwgen' || route === 'pinentry' || route === 'splash') {
       body.style.backgroundColor = 'transparent';
       html.style.backgroundColor = 'transparent';
     } else {
@@ -152,6 +166,16 @@ export default function App() {
       },
     });
   }, [config, isDarkMode]);
+
+  // Render the splash window immediately so there is zero blank loading flash.
+  if (route === 'splash') {
+    return (
+      <ThemeProvider theme={muiTheme}>
+        <CssBaseline />
+        <UpdateSplash isDarkMode={isDarkMode} />
+      </ThemeProvider>
+    );
+  }
 
   if (!config) {
     return <div style={{ padding: 24, textAlign: 'center' }}>Loading Void...</div>;

@@ -45,9 +45,11 @@ import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
+import type { UpdateStatus } from '../../main/updater';
 import VoidDrop from './VoidDrop';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignaling';
+import VoidAnimatedLogo from './VoidAnimatedLogo';
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
 import { marked } from 'marked';
@@ -156,28 +158,59 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [updateInfo, setUpdateInfo] = useState<{
     updateAvailable: boolean;
     version?: string;
-    url?: string;
+    phase?: UpdateStatus['phase'];
   } | null>(null);
   const [appVersion, setAppVersion] = useState<string>('1.0.0');
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [updatePhase, setUpdatePhase] = useState<UpdateStatus['phase']>('idle');
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const isDarkTheme = theme.palette.mode === 'dark';
+
+  const applyUpdateStatusSnapshot = (status: UpdateStatus) => {
+    setUpdatePhase(status.phase);
+    if (status.error) {
+      setUpdateError(status.error);
+    } else if (status.phase !== 'error') {
+      setUpdateError(null);
+    }
+    if (typeof status.progress === 'number') {
+      setDownloadProgress(status.progress);
+    }
+    if (status.phase === 'available' || status.phase === 'downloading' || status.phase === 'ready' || status.phase === 'installing') {
+      setUpdateInfo({
+        updateAvailable: true,
+        version: status.targetVersion,
+        phase: status.phase,
+      });
+      setIsUpdating(status.phase === 'downloading' || status.phase === 'installing');
+    } else if (status.phase === 'up-to-date') {
+      setUpdateInfo({ updateAvailable: false, phase: 'up-to-date' });
+      setIsUpdating(false);
+    } else if (status.phase === 'error') {
+      setIsUpdating(false);
+    }
+  };
 
   const handleCheckForUpdates = async (isManual = false) => {
     if (window.gopass) {
       try {
         const result = await window.gopass.checkForUpdates();
+        if (result.status) {
+          applyUpdateStatusSnapshot(result.status);
+        }
         if (result.updateAvailable) {
           setUpdateInfo({
             updateAvailable: true,
             version: result.version,
-            url: result.url
+            phase: result.status?.phase || 'available',
           });
           if (isManual) {
             setUpdateDialogOpen(true);
           }
         } else {
-          setUpdateInfo({ updateAvailable: false });
+          setUpdateInfo({ updateAvailable: false, phase: result.status?.phase || 'up-to-date' });
           if (isManual) {
             if (result.error) {
               showAppAlert("Update Check Error", `Error checking for updates: ${result.error}`, "error");
@@ -195,17 +228,46 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     }
   };
 
-  const handleInstallUpdate = async () => {
-    if (!updateInfo || !updateInfo.url || !window.gopass) return;
+  const handleStartDownloadUpdate = async () => {
+    if (!window.gopass) return;
     setIsUpdating(true);
+    setUpdateError(null);
     setDownloadProgress(0);
+    setUpdatePhase('downloading');
     try {
-      await window.gopass.installUpdate(updateInfo.url);
+      if (window.gopass.downloadUpdate) {
+        const result = await window.gopass.downloadUpdate();
+        applyUpdateStatusSnapshot(result);
+        if (result.phase === 'error') {
+          showAppAlert("Download Failed", `Update download failed: ${result.error || result.message}`, "error");
+        }
+      } else {
+        await window.gopass.installUpdate();
+      }
+    } catch (err: any) {
+      console.error('Update download failed:', err);
+      showAppAlert("Download Failed", `Update download failed: ${err.message || String(err)}`, "error");
+      setIsUpdating(false);
+      setDownloadProgress(null);
+      setUpdatePhase('error');
+    }
+  };
+
+  const handleApplyUpdateNow = async () => {
+    if (!window.gopass) return;
+    setIsUpdating(true);
+    setUpdatePhase('installing');
+    try {
+      if (window.gopass.applyUpdate) {
+        await window.gopass.applyUpdate();
+      } else {
+        await window.gopass.installUpdate();
+      }
     } catch (err: any) {
       console.error('Update installation failed:', err);
       showAppAlert("Installation Failed", `Update installation failed: ${err.message || String(err)}`, "error");
       setIsUpdating(false);
-      setDownloadProgress(null);
+      setUpdatePhase('ready');
     }
   };
 
@@ -313,13 +375,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         handleCheckForUpdates(false);
       }, 60 * 60 * 1000);
 
-      const unsubscribe = window.gopass.onUpdateProgress((progress) => {
+      const unsubscribeProgress = window.gopass.onUpdateProgress((progress) => {
         setDownloadProgress(progress);
+      });
+
+      const unsubscribeStatus = window.gopass.onUpdateStatus?.((status) => {
+        applyUpdateStatusSnapshot(status);
       });
 
       return () => {
         clearInterval(interval);
-        unsubscribe();
+        unsubscribeProgress();
+        if (unsubscribeStatus) unsubscribeStatus();
       };
     }
   }, []);
@@ -1034,7 +1101,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 }
               }}
             >
-              Update Available
+              {updatePhase === 'ready'
+                ? 'Restart to Update'
+                : updatePhase === 'downloading'
+                ? `Downloading ${downloadProgress ?? 0}%`
+                : 'Update Available'}
             </Button>
           )}
           <Box className="window-titlebar-controls">
@@ -2050,6 +2121,25 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Box>
           Simulate application updates
         </MenuItem>
+
+        <MenuItem
+          onClick={() => {
+            setDevMenuAnchor(null);
+            if (window.gopass?.previewUpdateSplash) {
+              window.gopass.previewUpdateSplash().catch((err) => {
+                console.error('Failed to preview update splash:', err);
+              });
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}
+        >
+          <Box sx={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+          </Box>
+          Preview update splash
+        </MenuItem>
         
         <MenuItem
           onClick={async () => {
@@ -2234,100 +2324,150 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         </DialogActions>
       </Dialog>
 
-      {/* Update Available Dialog */}
+      {/* Update Available / Velopack Dialog */}
       <Dialog
         open={updateDialogOpen}
-        onClose={isUpdating ? undefined : () => setUpdateDialogOpen(false)}
+        onClose={updatePhase === 'installing' ? undefined : () => setUpdateDialogOpen(false)}
         maxWidth="xs"
         fullWidth
       >
-        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
-          {isUpdating ? 'Installing Update' : 'Update Available'}
+        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600, textAlign: 'center', pb: 0.5 }}>
+          {updatePhase === 'installing'
+            ? 'Applying Update'
+            : updatePhase === 'ready'
+            ? 'Ready to Restart'
+            : updatePhase === 'downloading'
+            ? 'Downloading Update'
+            : 'Update Available'}
         </DialogTitle>
-        <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, pt: 2, pb: 1 }}>
-          {!isUpdating ? (
-            <>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, pt: 2, pb: 1.5 }}>
+          <VoidAnimatedLogo
+            size={104}
+            mode={
+              updatePhase === 'downloading'
+                ? 'determinate'
+                : updatePhase === 'ready'
+                ? 'ready'
+                : updatePhase === 'error'
+                ? 'error'
+                : 'indeterminate'
+            }
+            progress={downloadProgress ?? 0}
+            isDarkMode={isDarkTheme}
+          />
+
+          <Box
+            sx={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1,
+              px: 1.5,
+              py: 0.4,
+              borderRadius: '100px',
+              backgroundColor: 'var(--color-surface-variant)',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '12px',
+              fontWeight: 500,
+              color: 'var(--color-on-surface-variant)',
+            }}
+          >
+            <span>v{appVersion}</span>
+            <span>→</span>
+            <span style={{ color: updatePhase === 'ready' ? 'var(--color-success)' : 'var(--color-primary)' }}>
+              v{updateInfo?.version || 'latest'}
+            </span>
+          </Box>
+
+          <Typography variant="body1" align="center" sx={{ fontWeight: 500, fontFamily: 'var(--font-body)' }}>
+            {updatePhase === 'installing'
+              ? 'Applying update & restarting...'
+              : updatePhase === 'ready'
+              ? `Void v${updateInfo?.version} is staged and ready.`
+              : updatePhase === 'downloading'
+              ? `Downloading update... ${downloadProgress ?? 0}%`
+              : `A new version of Void is ready to download.`}
+          </Typography>
+
+          <Typography variant="body2" align="center" color="text.secondary" sx={{ fontSize: '12.5px' }}>
+            {updatePhase === 'installing'
+              ? 'Void will reopen automatically in a moment.'
+              : updatePhase === 'ready'
+              ? 'Restart now to swap immediately, or choose Apply on Quit to update the next time you close Void.'
+              : updatePhase === 'downloading'
+              ? 'You can keep working — the download will finish in the background.'
+              : updateError
+              ? updateError
+              : 'Delta updates download only what changed and swap atomically in place.'}
+          </Typography>
+
+          {(updatePhase === 'downloading' || isUpdating) && (
+            <Box
+              sx={{
+                width: '100%',
+                height: '5px',
+                borderRadius: '100px',
+                backgroundColor: 'var(--color-surface-variant)',
+                overflow: 'hidden',
+                mt: 0.5,
+              }}
+            >
               <Box
                 sx={{
-                  width: 56,
-                  height: 56,
-                  borderRadius: '50%',
-                  backgroundColor: 'var(--color-success-container)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: 'var(--color-on-success-container)',
+                  height: '100%',
+                  width: `${Math.max(0, Math.min(100, downloadProgress ?? 0))}%`,
+                  borderRadius: '100px',
+                  background: isDarkTheme
+                    ? 'linear-gradient(90deg, #B599FF 0%, #3CD3C1 100%)'
+                    : 'linear-gradient(90deg, #6750A4 0%, #8F6FD8 100%)',
+                  transition: 'width 200ms cubic-bezier(0.2, 0, 0, 1)',
                 }}
-              >
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-              </Box>
-              <Typography variant="body1" align="center" sx={{ fontWeight: 500 }}>
-                A new version (v{updateInfo?.version}) is available.
-              </Typography>
-              <Typography variant="body2" align="center" color="text.secondary">
-                You are currently running version v{appVersion}. Would you like to download and silently install the update now?
-              </Typography>
-            </>
-          ) : (
-            <>
-              <Box sx={{ position: 'relative', display: 'inline-flex' }}>
-                <CircularProgress
-                  variant="determinate"
-                  value={downloadProgress || 0}
-                  size={64}
-                  thickness={5}
-                  sx={{ color: 'var(--color-success)' }}
-                />
-                <Box
-                  sx={{
-                    top: 0,
-                    left: 0,
-                    bottom: 0,
-                    right: 0,
-                    position: 'absolute',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Typography variant="caption" component="div" color="text.secondary" sx={{ fontWeight: 600 }}>
-                    {downloadProgress !== null ? `${downloadProgress}%` : '0%'}
-                  </Typography>
-                </Box>
-              </Box>
-              <Typography variant="body1" align="center" sx={{ fontWeight: 500 }}>
-                {downloadProgress !== null && downloadProgress >= 100 
-                  ? 'Installing and restarting...' 
-                  : `Downloading update... ${downloadProgress || 0}%`
-                }
-              </Typography>
-              <Typography variant="body2" align="center" color="text.secondary">
-                Please do not close the application.
-              </Typography>
-            </>
+              />
+            </Box>
           )}
         </DialogContent>
-        <DialogActions sx={{ padding: '16px 24px' }}>
-          {!isUpdating && (
+        <DialogActions sx={{ padding: '12px 24px 20px', justifyContent: 'center', gap: 1 }}>
+          {updatePhase === 'downloading' ? (
+            <Button onClick={() => setUpdateDialogOpen(false)} variant="outlined">
+              Hide in Background
+            </Button>
+          ) : updatePhase === 'ready' ? (
             <>
-              <Button onClick={() => setUpdateDialogOpen(false)} variant="outlined">Later</Button>
-              <Button 
-                onClick={handleInstallUpdate} 
-                variant="contained" 
-                sx={{ 
-                  backgroundColor: 'var(--color-success)', 
-                  color: 'var(--color-on-success)', 
-                  '&:hover': { 
-                    backgroundColor: 'var(--color-success-container)', 
-                    color: 'var(--color-on-success-container)' 
-                  } 
+              <Button onClick={() => setUpdateDialogOpen(false)} variant="outlined">
+                Apply on Quit
+              </Button>
+              <Button
+                onClick={handleApplyUpdateNow}
+                variant="contained"
+                sx={{
+                  backgroundColor: 'var(--color-success)',
+                  color: 'var(--color-on-success)',
+                  '&:hover': {
+                    backgroundColor: 'var(--color-success-container)',
+                    color: 'var(--color-on-success-container)',
+                  },
                 }}
               >
-                Download & Install
+                Restart Now
+              </Button>
+            </>
+          ) : updatePhase === 'installing' ? null : (
+            <>
+              <Button onClick={() => setUpdateDialogOpen(false)} variant="outlined">
+                Later
+              </Button>
+              <Button
+                onClick={handleStartDownloadUpdate}
+                variant="contained"
+                sx={{
+                  backgroundColor: 'var(--color-success)',
+                  color: 'var(--color-on-success)',
+                  '&:hover': {
+                    backgroundColor: 'var(--color-success-container)',
+                    color: 'var(--color-on-success-container)',
+                  },
+                }}
+              >
+                Download & Update
               </Button>
             </>
           )}

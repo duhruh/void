@@ -13,15 +13,19 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "build:pack": "npm run build && npm run build:pinentry && electron-builder",
-    "pack:win": "electron-builder --windows",
-    "pack:mac": "electron-builder --mac",
-    "pack:linux": "electron-builder --linux",
-    "version": "node scripts/update-version-json.js && git add docs/update.json README.md docs/index.html"
+    "build:pack": "npm run pack:dir",
+    "pack:dir": "npm run build && npm run build:pinentry && electron-builder --dir",
+    "pack:dir:win": "npm run build && npm run build:pinentry && electron-builder --win --dir",
+    "pack:dir:mac": "npm run build && npm run build:pinentry && electron-builder --mac --dir",
+    "pack:dir:linux": "npm run build && npm run build:pinentry && electron-builder --linux --dir"
   },
   "build": {
     "appId": "com.void.desktop",
     "productName": "Void",
+    "asar": true,
+    "asarUnpack": [
+      "**/node_modules/velopack/**"
+    ],
     "directories": {
       "output": "dist-pack"
     },
@@ -46,27 +50,16 @@
         ]
       }
     ],
-    "nsis": {
-      "include": "scripts/installer.nsh"
-    },
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        "dir"
       ],
       "icon": "src/assets/light_512.png"
     },
     "mac": {
       "target": [
         {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
+          "target": "dir",
           "arch": [
             "x64",
             "arm64"
@@ -78,9 +71,9 @@
     },
     "linux": {
       "target": [
-        "AppImage",
-        "deb"
+        "dir"
       ],
+      "executableName": "void",
       "icon": "src/assets/light_512.png",
       "category": "Utility"
     }
@@ -103,7 +96,8 @@
     "pdfjs-dist": "5.4.296",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-pdf": "^10.4.1"
+    "react-pdf": "^10.4.1",
+    "velopack": "^1.3.39-g8d2844f"
   },
   "devDependencies": {
     "@playwright/test": "^1.44.0",

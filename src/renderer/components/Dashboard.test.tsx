@@ -268,4 +268,24 @@ describe('Dashboard Component', () => {
 
     expect(await screen.findByText('Update Available')).toBeInTheDocument();
   });
+
+  it('renders Restart to Update button when update is staged and ready', async () => {
+    window.gopass.checkForUpdates = vi.fn().mockResolvedValue({
+      updateAvailable: true,
+      version: '1.0.3',
+      status: {
+        phase: 'ready',
+        currentVersion: '1.0.2',
+        targetVersion: '1.0.3',
+        progress: 100,
+        message: 'Void v1.0.3 is ready to install',
+      },
+    });
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(await screen.findByText('Restart to Update')).toBeInTheDocument();
+  });
 });
