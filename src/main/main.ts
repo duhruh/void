@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import { loadConfig, saveConfig, AppConfig } from './config';
@@ -889,30 +889,85 @@ fso.DeleteFile WScript.ScriptFullName
     });
   });
 
+  ipcMain.handle('gpg:check', async () => {
+    const { execFile } = require('child_process');
+    const runGpg = (args: string[]): Promise<{ stdout: string; stderr: string; err: any }> =>
+      new Promise((resolve) => {
+        execFile('gpg', args, { timeout: 10000 }, (err: any, stdout: string, stderr: string) => {
+          resolve({ stdout: stdout || '', stderr: stderr || '', err });
+        });
+      });
+
+    const versionRes = await runGpg(['--version']);
+    if (versionRes.err) {
+      return {
+        available: false,
+        secretKeyCount: 0,
+        publicKeyCount: 0,
+        error: versionRes.err.message || 'GPG binary not found or failed to execute.',
+      };
+    }
+
+    const firstLine = versionRes.stdout.split(/\r?\n/)[0]?.trim() || '';
+    const pubRes = await runGpg(['--list-keys', '--with-colons']);
+    const secRes = await runGpg(['--list-secret-keys', '--with-colons']);
+
+    const countKeys = (output: string, prefix: string): number =>
+      output
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith(`${prefix}:`)).length;
+
+    return {
+      available: true,
+      version: firstLine,
+      publicKeyCount: pubRes.err ? 0 : countKeys(pubRes.stdout, 'pub'),
+      secretKeyCount: secRes.err ? 0 : countKeys(secRes.stdout, 'sec'),
+    };
+  });
+
   ipcMain.handle('gpg:sign', async (_, payload: string) => {
     return new Promise<string>((resolve, reject) => {
       const { spawn } = require('child_process');
-      const child = spawn('gpg', ['--clearsign', '--batch', '--no-tty', '--yes']);
-      
+      const child = spawn('gpg', ['--clearsign', '--yes']);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { child.kill(); } catch {}
+          reject(new Error('GPG operation timed out. Check if pinentry or your hardware key is waiting for confirmation.'));
+        }
+      }, 45000);
+
       let stdout = '';
       let stderr = '';
-      
+
       child.stdout.on('data', (data: any) => {
         stdout += data.toString();
       });
-      
+
       child.stderr.on('data', (data: any) => {
         stderr += data.toString();
       });
-      
+
+      child.on('error', (err: any) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`GPG signing failed to start: ${err.message || String(err)}`));
+        }
+      });
+
       child.on('close', (code: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (code === 0) {
           resolve(stdout);
         } else {
-          reject(new Error(`GPG signing failed (exit code ${code}): ${stderr}`));
+          reject(new Error(`GPG signing failed (exit code ${code}): ${stderr.trim()}`));
         }
       });
-      
+
       child.stdin.write(payload);
       child.stdin.end();
     });
@@ -921,27 +976,46 @@ fso.DeleteFile WScript.ScriptFullName
   ipcMain.handle('gpg:sign-detached', async (_, payloadBase64: string) => {
     return new Promise<string>((resolve, reject) => {
       const { spawn } = require('child_process');
-      const child = spawn('gpg', ['--detach-sign', '--armor', '--batch', '--no-tty', '--yes']);
-      
+      const child = spawn('gpg', ['--detach-sign', '--armor', '--yes']);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { child.kill(); } catch {}
+          reject(new Error('GPG operation timed out. Check if pinentry or your hardware key is waiting for confirmation.'));
+        }
+      }, 45000);
+
       let stdout = '';
       let stderr = '';
-      
+
       child.stdout.on('data', (data: any) => {
         stdout += data.toString();
       });
-      
+
       child.stderr.on('data', (data: any) => {
         stderr += data.toString();
       });
-      
+
+      child.on('error', (err: any) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`GPG detached signing failed to start: ${err.message || String(err)}`));
+        }
+      });
+
       child.on('close', (code: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (code === 0) {
           resolve(stdout);
         } else {
-          reject(new Error(`GPG detached signing failed (exit code ${code}): ${stderr}`));
+          reject(new Error(`GPG detached signing failed (exit code ${code}): ${stderr.trim()}`));
         }
       });
-      
+
       child.stdin.write(Buffer.from(payloadBase64, 'base64'));
       child.stdin.end();
     });
@@ -959,26 +1033,45 @@ fso.DeleteFile WScript.ScriptFullName
         '--no-tty',
         '--yes'
       ]);
-      
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { child.kill(); } catch {}
+          reject(new Error('GPG operation timed out. Check if pinentry or your hardware key is waiting for confirmation.'));
+        }
+      }, 45000);
+
       let stdout = '';
       let stderr = '';
-      
+
       child.stdout.on('data', (data: any) => {
         stdout += data.toString();
       });
-      
+
       child.stderr.on('data', (data: any) => {
         stderr += data.toString();
       });
-      
+
+      child.on('error', (err: any) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`GPG encryption failed to start: ${err.message || String(err)}`));
+        }
+      });
+
       child.on('close', (code: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (code === 0) {
           resolve(stdout);
         } else {
-          reject(new Error(`GPG encryption failed (exit code ${code}): ${stderr}`));
+          reject(new Error(`GPG encryption failed (exit code ${code}): ${stderr.trim()}`));
         }
       });
-      
+
       child.stdin.write(Buffer.from(payloadBase64, 'base64'));
       child.stdin.end();
     });
@@ -1076,6 +1169,15 @@ app.whenReady().then(async () => {
       updateAppIcons();
     }
   });
+
+  // Notify renderer on OS wake/resume so Void Drop can re-establish signaling
+  if (powerMonitor && typeof powerMonitor.on === 'function') {
+    powerMonitor.on('resume', () => {
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('system:resume');
+      }
+    });
+  }
 
   // If enabled in configurations or just updated, show dashboard on startup (defaults to true)
   const isPostUpdate = process.argv.includes('--post-update');

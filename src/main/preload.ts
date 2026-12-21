@@ -68,6 +68,13 @@ contextBridge.exposeInMainWorld('windowControl', {
       ipcRenderer.removeListener('pwgen:show', listener);
     };
   },
+  onSystemResume: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('system:resume', listener);
+    return () => {
+      ipcRenderer.removeListener('system:resume', listener);
+    };
+  },
 });
 
 contextBridge.exposeInMainWorld('clipboard', {
@@ -75,6 +82,7 @@ contextBridge.exposeInMainWorld('clipboard', {
 });
 
 contextBridge.exposeInMainWorld('gpg', {
+  check: (): Promise<{ available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string }> => ipcRenderer.invoke('gpg:check'),
   listKeys: (): Promise<Array<{ keyId: string; uid: string }>> => ipcRenderer.invoke('gpg:list-keys'),
   sign: (payload: string): Promise<string> => ipcRenderer.invoke('gpg:sign', payload),
   signDetached: (payloadBase64: string): Promise<string> => ipcRenderer.invoke('gpg:sign-detached', payloadBase64),

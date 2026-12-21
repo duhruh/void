@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Box,
   Typography,
@@ -17,41 +17,57 @@ import {
   CircularProgress,
   List,
   ListItem,
-  ListItemText,
+  Alert,
+  Chip,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  Tabs,
+  Tab,
 } from '@mui/material';
 import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
 import ContentCopyIcon from '@mui/icons-material/ContentCopyOutlined';
 import DeleteIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import FilePresentIcon from '@mui/icons-material/FilePresentOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
+import RefreshIcon from '@mui/icons-material/RefreshOutlined';
+import BuildIcon from '@mui/icons-material/BuildOutlined';
 import SendIcon from '@mui/icons-material/SwapHorizOutlined';
-import { AppConfig } from '../../main/config';
+import { AppConfig, VoidDropRecord } from '../../main/config';
+import {
+  generateAesKeyHex,
+  generateSecureId,
+  prepareGpgArtifacts,
+} from '../utils/voidDropCrypto';
+import {
+  DEFAULT_SIGNALING_URL,
+  RECOMMENDED_FIREBASE_RULES_AUTH,
+  RECOMMENDED_FIREBASE_RULES_OPEN,
+  SignalingClient,
+  SignalingHealthResult,
+  buildVoidDropUrl,
+} from '../utils/voidDropSignaling';
+import {
+  SignalingStatusInfo,
+  VoidDropManager,
+} from '../utils/voidDropManager';
 
 interface VoidDropProps {
   config: AppConfig;
   setConfig?: React.Dispatch<React.SetStateAction<AppConfig | null>>;
 }
 
-interface ActiveDrop {
-  sessionId: string;
-  name: string;
-  isFile: boolean;
-  size: number;
-  created: number;
-  expiresAt: number;
-  url: string;
-  status: 'pending' | 'connecting' | 'sending' | 'completed' | 'failed' | 'consumed';
+interface ActiveDrop extends VoidDropRecord {
   progress?: number;
-  filePath?: string;
-  text?: string;
-  gpgSign?: boolean;
-  gpgEncrypt?: boolean;
-  recipientKeyId?: string;
-  aesKeyHex?: string;
-  signature?: string;
-  maxAccess?: number;
-  accessCount?: number;
-  consumedAt?: number;
+}
+
+interface SelfTestState {
+  running: boolean;
+  signaling?: SignalingHealthResult;
+  ice?: { ok: boolean; hasPublicCandidate: boolean; candidateTypes: string[]; error?: string };
+  gpg?: { available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string };
 }
 
 export default function VoidDrop({ config, setConfig }: VoidDropProps) {
@@ -64,585 +80,370 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const [recipientKeyId, setRecipientKeyId] = useState('');
   const [activeDrops, setActiveDrops] = useState<ActiveDrop[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [lifetime, setLifetime] = useState(3600000); // Default: 1 hour in ms
-  const [maxAccess, setMaxAccess] = useState(1); // Default is 1
+  const [lifetime, setLifetime] = useState(3600000);
+  const [maxAccess, setMaxAccess] = useState(1);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [signalingStatus, setSignalingStatus] = useState<SignalingStatusInfo>({
+    state: 'checking',
+  });
+
+  // Diagnostics & Recovery dialog state
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagDbUrl, setDiagDbUrl] = useState(
+    config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL
+  );
+  const [diagApiKey, setDiagApiKey] = useState(
+    config.developer?.signaling_api_key || ''
+  );
+  const [diagSaving, setDiagSaving] = useState(false);
+  const [rulesTab, setRulesTab] = useState<'auth' | 'open'>('auth');
+  const [rulesCopied, setRulesCopied] = useState(false);
+  const [selfTest, setSelfTest] = useState<SelfTestState>({ running: false });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const configRef = useRef<AppConfig>(config);
+  configRef.current = config;
 
-  // Store connections in a ref map to survive state re-renders
-  const connectionsRef = useRef<Map<string, { pc?: RTCPeerConnection; es?: EventSource }>>(new Map());
+  const activeDropsRef = useRef<ActiveDrop[]>(activeDrops);
+  activeDropsRef.current = activeDrops;
 
-  // Prevent infinite loops and timing issues for connected tunnels
-  const connectedSessionsRef = useRef<Set<string>>(new Set());
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const seenExternalIdsRef = useRef<Set<string>>(new Set());
+  const managerRef = useRef<VoidDropManager | null>(null);
+
+  const signalingDbUrl = config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
+  const signalingApiKey = config.developer?.signaling_api_key || '';
+  const iceServersKey = JSON.stringify(config.developer?.ice_servers || []);
+
+  // Keep diagnostics fields synced with config when dialog opens
+  useEffect(() => {
+    if (diagnosticsOpen) {
+      setDiagDbUrl(configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL);
+      setDiagApiKey(configRef.current.developer?.signaling_api_key || '');
+    }
+  }, [diagnosticsOpen]);
+
+  // Serialized config persistence that never spreads stale config or runs inside React updaters
+  const persistDrops = useCallback(
+    (drops: ActiveDrop[]) => {
+      const sanitized: VoidDropRecord[] = drops.map((d) => {
+        const isConsumed = d.status === 'consumed';
+        return {
+          sessionId: d.sessionId,
+          name: d.name,
+          isFile: d.isFile,
+          size: d.size,
+          created: d.created,
+          expiresAt: d.expiresAt,
+          url: d.url,
+          status: d.status,
+          filePath: d.filePath,
+          // Purge sensitive text/prepared payloads once consumed
+          text: isConsumed ? undefined : d.text,
+          preparedGpgPayload: isConsumed ? undefined : d.preparedGpgPayload,
+          gpgSign: d.gpgSign,
+          gpgEncrypt: d.gpgEncrypt,
+          recipientKeyId: d.recipientKeyId,
+          aesKeyHex: d.aesKeyHex,
+          signature: d.signature,
+          maxAccess: d.maxAccess,
+          accessCount: d.accessCount,
+          consumedAt: d.consumedAt,
+          lastError: d.lastError,
+        };
+      });
+
+      const nextConfig: AppConfig = {
+        ...configRef.current,
+        void_drops: sanitized,
+      };
+      configRef.current = nextConfig;
+
+      persistQueueRef.current = persistQueueRef.current
+        .then(async () => {
+          if (window.config?.saveConfig) {
+            await window.config.saveConfig(nextConfig);
+          }
+          if (setConfig) {
+            setConfig(nextConfig);
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to save drops to config:', err);
+        });
+
+      return persistQueueRef.current;
+    },
+    [setConfig]
+  );
+
+  const updateDropState = useCallback(
+    (sessionId: string, patch: Partial<ActiveDrop>, shouldPersist = true) => {
+      const next = activeDropsRef.current.map((d) =>
+        d.sessionId === sessionId ? { ...d, ...patch } : d
+      );
+      activeDropsRef.current = next;
+      setActiveDrops(next);
+      if (shouldPersist) {
+        persistDrops(next);
+      }
+    },
+    [persistDrops]
+  );
+
+  const handleDropDelivered = useCallback(
+    (sessionId: string) => {
+      const current = activeDropsRef.current.find((d) => d.sessionId === sessionId);
+      const max = current?.maxAccess || 1;
+      const nextCount = (current?.accessCount || 0) + 1;
+      const consumed = nextCount >= max;
+
+      const next = activeDropsRef.current.map((d) => {
+        if (d.sessionId !== sessionId) return d;
+        return {
+          ...d,
+          accessCount: nextCount,
+          status: consumed ? ('consumed' as const) : ('pending' as const),
+          progress: consumed ? 100 : undefined,
+          consumedAt: consumed ? Date.now() : d.consumedAt,
+          lastError: undefined,
+          text: consumed ? undefined : d.text,
+          preparedGpgPayload: consumed ? undefined : d.preparedGpgPayload,
+        };
+      });
+      activeDropsRef.current = next;
+      setActiveDrops(next);
+      persistDrops(next);
+
+      return { accessCount: nextCount, maxAccess: max, consumed };
+    },
+    [persistDrops]
+  );
+
+  const getOrCreateManager = useCallback(() => {
+    if (!managerRef.current) {
+      const client = new SignalingClient({
+        databaseUrl: signalingDbUrl,
+        apiKey: signalingApiKey,
+      });
+      managerRef.current = new VoidDropManager({
+        signaling: client,
+        iceServers: configRef.current.developer?.ice_servers,
+        callbacks: {
+          onDropUpdate: (sessionId, patch) => {
+            // Avoid writing to disk on every progress tick
+            const isProgressOnly =
+              Object.keys(patch).length === 1 && 'progress' in patch;
+            updateDropState(sessionId, patch, !isProgressOnly);
+          },
+          onDropDelivered: handleDropDelivered,
+          onSignalingStatus: (status) => {
+            setSignalingStatus(status);
+          },
+          readFileBase64: (filePath) => window.gpg.readFileBase64(filePath),
+        },
+      });
+    }
+    return managerRef.current;
+  }, [signalingDbUrl, signalingApiKey, updateDropState, handleDropDelivered]);
+
+  const runHealthCheck = useCallback(
+    async (clientOverride?: SignalingClient) => {
+      if (typeof fetch !== 'function') return null;
+      const client = clientOverride || getOrCreateManager().getSignalingClient();
+      setSignalingStatus({
+        state: 'checking',
+        host: client.host,
+        authMode: client.authMode,
+      });
+      const result = await client.checkHealth();
+      if (result.ok) {
+        setSignalingStatus({
+          state: 'connected',
+          host: result.host,
+          authMode: result.authMode,
+          latencyMs: result.latencyMs,
+        });
+      } else {
+        setSignalingStatus({
+          state: result.error?.code === 'auth_error' ? 'auth_error' : 'error',
+          host: result.host,
+          authMode: result.authMode,
+          latencyMs: result.latencyMs,
+          error: result.error,
+        });
+      }
+      return result;
+    },
+    [getOrCreateManager]
+  );
+
+  // Reconfigure SignalingClient & ICE servers whenever config signaling settings change
+  useEffect(() => {
+    const manager = getOrCreateManager();
+    let client: SignalingClient;
+    try {
+      client = new SignalingClient({
+        databaseUrl: signalingDbUrl,
+        apiKey: signalingApiKey,
+      });
+    } catch (err: any) {
+      setSignalingStatus({
+        state: 'error',
+        error: err,
+      });
+      return;
+    }
+    manager.updateConfig(client, configRef.current.developer?.ice_servers);
+
+    let cancelled = false;
+    if (typeof fetch === 'function') {
+      client.checkHealth().then((result) => {
+        if (cancelled) return;
+        if (result.ok) {
+          setSignalingStatus({
+            state: 'connected',
+            host: result.host,
+            authMode: result.authMode,
+            latencyMs: result.latencyMs,
+          });
+        } else {
+          setSignalingStatus({
+            state: result.error?.code === 'auth_error' ? 'auth_error' : 'error',
+            host: result.host,
+            authMode: result.authMode,
+            latencyMs: result.latencyMs,
+            error: result.error,
+          });
+        }
+      }).catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [signalingDbUrl, signalingApiKey, iceServersKey, getOrCreateManager]);
 
   // Fetch GPG keys on mount
   useEffect(() => {
-    if (window.gpg) {
-      window.gpg.listKeys()
-        .then(keys => {
+    if (window.gpg?.listKeys) {
+      window.gpg
+        .listKeys()
+        .then((keys) => {
           setGpgKeys(keys);
           if (keys.length > 0) {
-            setRecipientKeyId(keys[0].keyId);
+            setRecipientKeyId((prev) => prev || keys[0].keyId);
           }
         })
-        .catch(err => console.error('Failed to list GPG keys:', err));
+        .catch((err) => console.error('Failed to list GPG keys:', err));
     }
   }, []);
 
-  // Save drops helper
-  const saveDropsToConfig = async (drops: ActiveDrop[]) => {
-    const dropsToPersist = drops.map(d => ({
-      sessionId: d.sessionId,
-      name: d.name,
-      isFile: d.isFile,
-      size: d.size,
-      created: d.created,
-      expiresAt: d.expiresAt,
-      url: d.url,
-      status: d.status,
-      filePath: d.filePath,
-      text: d.text,
-      gpgSign: d.gpgSign,
-      gpgEncrypt: d.gpgEncrypt,
-      recipientKeyId: d.recipientKeyId,
-      aesKeyHex: d.aesKeyHex,
-      signature: d.signature,
-      maxAccess: d.maxAccess,
-      accessCount: d.accessCount,
-      consumedAt: d.consumedAt,
-    }));
-    const updatedConfig = {
-      ...config,
-      void_drops: dropsToPersist
-    };
-    try {
-      await window.config.saveConfig(updatedConfig);
-      if (setConfig) {
-        setConfig(updatedConfig);
-      }
-    } catch (err) {
-      console.error('Failed to save drops to config:', err);
-    }
-  };
-
-  // Listen for externally added drops (e.g., generated directly from the Vault)
+  // Hydrate persisted drops & watch for newly added external drops (e.g., Vault shares)
   useEffect(() => {
     const persisted = config.void_drops || [];
-    let updated = false;
+    const manager = getOrCreateManager();
+    const toAdd: ActiveDrop[] = [];
+    const toHost: ActiveDrop[] = [];
 
-    persisted.forEach(d => {
-      const isAlreadyTracked = connectedSessionsRef.current.has(d.sessionId) || activeDrops.some(x => x.sessionId === d.sessionId);
-      if (!isAlreadyTracked) {
-        updated = true;
-        const isExpired = Date.now() > d.expiresAt;
-        const status: ActiveDrop['status'] = isExpired && d.status !== 'consumed' ? 'failed' : d.status;
+    for (const d of persisted) {
+      if (seenExternalIdsRef.current.has(d.sessionId)) continue;
+      seenExternalIdsRef.current.add(d.sessionId);
 
-        const newDropItem: ActiveDrop = {
-          ...d,
-          status,
-        };
-
-        // Track and start connection
-        connectedSessionsRef.current.add(d.sessionId);
-        setActiveDrops(prev => {
-          if (prev.some(x => x.sessionId === d.sessionId)) return prev;
-          return [newDropItem, ...prev];
-        });
-
-        if (!isExpired && d.status !== 'consumed' && d.status !== 'failed') {
-          startConnection(newDropItem);
-        }
-      }
-    });
-  }, [config.void_drops, activeDrops]);
-
-  // Cryptography Helpers
-  const encryptAesGcm = async (data: ArrayBuffer, rawKey: Uint8Array): Promise<ArrayBuffer> => {
-    const cryptoKey = await window.crypto.subtle.importKey(
-      'raw',
-      rawKey,
-      { name: 'AES-GCM' },
-      false,
-      ['encrypt']
-    );
-
-    const iv = window.crypto.getRandomValues(new Uint8Array(12));
-    const encrypted = await window.crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      cryptoKey,
-      data
-    );
-
-    const combined = new Uint8Array(iv.length + encrypted.byteLength);
-    combined.set(iv, 0);
-    combined.set(new Uint8Array(encrypted), iv.length);
-    return combined.buffer;
-  };
-
-  const getPayloadForDrop = async (drop: ActiveDrop, initialFile?: File | null): Promise<{ finalPayload: string | ArrayBuffer; isPayloadEncrypted: boolean; detachedSignatureText: string }> => {
-    let base64Payload = '';
-    let clearText = '';
-    let arrayBuffer: ArrayBuffer | null = null;
-
-    if (drop.isFile) {
-      if (initialFile) {
-        arrayBuffer = await initialFile.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuffer);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        base64Payload = btoa(binary);
-      } else if (drop.text) {
-        // Vault shared file: base64 content is already loaded into drop.text
-        base64Payload = drop.text;
-        const binaryString = atob(drop.text);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        arrayBuffer = bytes.buffer;
-      } else {
-        if (!drop.filePath) {
-          throw new Error('File path is missing for persisted drop.');
-        }
-        const base64 = await window.gpg.readFileBase64(drop.filePath);
-        base64Payload = base64;
-        const binaryString = atob(base64);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        arrayBuffer = bytes.buffer;
-      }
-    } else {
-      clearText = drop.text || '';
-      base64Payload = btoa(unescape(encodeURIComponent(clearText)));
-    }
-
-    const rawAesKey = new Uint8Array((drop.aesKeyHex || '').match(/.{1,2}/g)!.map(byte => parseInt(byte, 16)));
-    let finalPayload: string | ArrayBuffer;
-    let detachedSignatureText = '';
-    let isPayloadEncrypted = false;
-
-    if (drop.gpgSign || drop.gpgEncrypt) {
-      if (!window.gpg) {
-        throw new Error('GPG integration is not available.');
-      }
-
-      if (drop.gpgEncrypt) {
-        finalPayload = await window.gpg.encrypt(base64Payload, drop.recipientKeyId || '');
-        isPayloadEncrypted = true;
-        if (drop.gpgSign) {
-          detachedSignatureText = await window.gpg.signDetached(btoa(finalPayload as string));
-        }
-      } else {
-        if (drop.isFile) {
-          detachedSignatureText = await window.gpg.signDetached(base64Payload);
-          finalPayload = arrayBuffer!;
-        } else {
-          finalPayload = await window.gpg.sign(clearText);
-        }
-      }
-    } else {
-      const buffer = drop.isFile ? arrayBuffer! : new TextEncoder().encode(clearText);
-      finalPayload = await encryptAesGcm(buffer, rawAesKey);
-    }
-
-    return { finalPayload, isPayloadEncrypted, detachedSignatureText };
-  };
-
-  const startConnection = async (drop: ActiveDrop, initialFile?: File | null) => {
-    const dbUrl = config.developer?.signaling_database_url || 'https://void-52b64-default-rtdb.firebaseio.com/';
-    const host = new URL(dbUrl).host;
-    const { sessionId, aesKeyHex } = drop;
-
-    try {
-      const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-      });
-
-      const dc = pc.createDataChannel('sendChannel', { ordered: true });
-      dc.binaryType = 'arraybuffer';
-
-      connectionsRef.current.set(sessionId, { pc });
-
-      dc.onopen = async () => {
-        console.log('WebRTC Data Channel Opened for session', sessionId);
-        setActiveDrops(prev => {
-          const updated = prev.map(d => d.sessionId === sessionId ? { ...d, status: 'sending' as const, progress: 0 } : d);
-          saveDropsToConfig(updated);
-          return updated;
-        });
-
-        try {
-          const { finalPayload, isPayloadEncrypted, detachedSignatureText } = await getPayloadForDrop(drop, initialFile);
-
-          dc.send(JSON.stringify({
-            type: 'header',
-            name: drop.name,
-            size: drop.size,
-            isFile: drop.isFile,
-            isGpgSigned: drop.gpgSign,
-            isGpgEncrypted: drop.gpgEncrypt,
-            signature: detachedSignatureText || drop.signature,
-            isAesEncrypted: !isPayloadEncrypted,
-          }));
-
-          const bytesToSend = typeof finalPayload === 'string' 
-            ? new TextEncoder().encode(finalPayload) 
-            : new Uint8Array(finalPayload);
-          
-          const chunkSize = 16384;
-          let offset = 0;
-
-          while (offset < bytesToSend.byteLength) {
-            const chunk = bytesToSend.slice(offset, offset + chunkSize);
-            dc.send(chunk);
-            offset += chunkSize;
-
-            const progress = Math.min(100, Math.round((offset / bytesToSend.byteLength) * 100));
-            setActiveDrops(prev => prev.map(d => d.sessionId === sessionId ? { ...d, progress } : d));
-
-            if (dc.bufferedAmount > 1024 * 1024) {
-              await new Promise(resolve => setTimeout(resolve, 50));
-            }
-          }
-
-          dc.send(JSON.stringify({ type: 'eof' }));
-          
-          setActiveDrops(prev => {
-            const currentDrop = prev.find(d => d.sessionId === sessionId);
-            if (!currentDrop) return prev;
-
-            const nextAccessCount = (currentDrop.accessCount || 0) + 1;
-            const isFullyConsumed = nextAccessCount >= (currentDrop.maxAccess || 1);
-
-            const updated = prev.map(d => {
-              if (d.sessionId === sessionId) {
-                return {
-                  ...d,
-                  accessCount: nextAccessCount,
-                  status: isFullyConsumed ? ('consumed' as const) : ('pending' as const),
-                  progress: 100,
-                  consumedAt: isFullyConsumed ? Date.now() : d.consumedAt,
-                };
-              }
-              return d;
-            });
-             saveDropsToConfig(updated);
- 
-             if (isFullyConsumed) {
-               // Close EventSource immediately to stop listening to any new signaling events
-               const conn = connectionsRef.current.get(sessionId);
-               if (conn) {
-                 conn.es?.close();
-               }
-               // Delete session from Firebase immediately
-               fetch(`https://${host}/sessions/${sessionId}.json`, { method: 'DELETE' })
-                 .catch(err => console.error('Failed to delete session:', err));
-             }
- 
-             // Clean up connection after a brief delay to allow remaining packets to flush
-             setTimeout(() => {
-               pc.close();
-               const conn = connectionsRef.current.get(sessionId);
-               if (conn) {
-                 if (!isFullyConsumed) {
-                   conn.es?.close();
-                 }
-                 connectionsRef.current.delete(sessionId);
-               }
- 
-               if (!isFullyConsumed) {
-                 // Prepare for next connection: clear answer and receiver candidates
-                 fetch(`https://${host}/sessions/${sessionId}/answer.json`, { method: 'DELETE' })
-                   .catch(err => console.error('Failed to clear answer:', err));
-                 fetch(`https://${host}/sessions/${sessionId}/candidates/receiver.json`, { method: 'DELETE' })
-                   .catch(err => console.error('Failed to clear candidates:', err));
- 
-                 // Re-start connection engine for the next peer
-                 const updatedDrop = updated.find(d => d.sessionId === sessionId);
-                 if (updatedDrop) {
-                   setTimeout(() => {
-                     startConnection(updatedDrop, initialFile);
-                   }, 1000);
-                 }
-               }
-             }, 3000);
- 
-             return updated;
-           });
-
-        } catch (err) {
-          console.error('Data channel streaming error:', err);
-          setActiveDrops(prev => {
-            const updated = prev.map(d => d.sessionId === sessionId ? { ...d, status: 'failed' as const } : d);
-            saveDropsToConfig(updated);
-            return updated;
-          });
-        }
-      };
-
-      dc.onclose = () => {
-        console.log('Data channel closed for session', sessionId);
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          fetch(`https://${host}/sessions/${sessionId}/candidates/sender.json`, {
-            method: 'POST',
-            body: JSON.stringify(event.candidate)
-          }).catch(err => console.error('Failed to post ICE candidate to Firebase:', err));
-        }
-      };
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      await fetch(`https://${host}/sessions/${sessionId}.json`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          offer: { sdp: offer.sdp, type: offer.type },
-          metadata: { createdAt: Date.now(), expiresAt: drop.expiresAt, maxAccess: drop.maxAccess || 1 }
-        })
-      });
-
-      let eventSource: EventSource | null = null;
-
-       const handleAnswer = async (answer: any) => {
-        if (!answer) return;
-        try {
-          let shouldAbort = false;
-          setActiveDrops(prev => {
-            const currentDrop = prev.find(d => d.sessionId === sessionId);
-            if (currentDrop && (currentDrop.status === 'consumed' || currentDrop.status === 'failed')) {
-              shouldAbort = true;
-              return prev;
-            }
-            const updated = prev.map(d => d.sessionId === sessionId ? { ...d, status: 'connecting' as const } : d);
-            saveDropsToConfig(updated);
-            return updated;
-          });
-          if (shouldAbort) {
-            console.log(`Aborted handleAnswer for session ${sessionId} because it is already consumed or failed.`);
-            return;
-          }
-          await pc.setRemoteDescription(new RTCSessionDescription(answer));
-        } catch (err) {
-          console.error('Failed to set remote description on sender:', err);
-        }
-      };
- 
-      const handleReceiverCandidates = async (candidatesData: any) => {
-        if (!candidatesData) return;
-        
-        let shouldAbort = false;
-        setActiveDrops(prev => {
-          const currentDrop = prev.find(d => d.sessionId === sessionId);
-          if (currentDrop && (currentDrop.status === 'consumed' || currentDrop.status === 'failed')) {
-            shouldAbort = true;
-          }
-          return prev;
-        });
-        if (shouldAbort) return;
-
-        const list = (typeof candidatesData === 'object' && candidatesData.candidate)
-          ? [candidatesData]
-          : Object.values(candidatesData);
- 
-        for (const cand of list) {
-          if (cand && (cand as any).candidate) {
-            try {
-              await pc.addIceCandidate(new RTCIceCandidate(cand as any));
-            } catch (err) {
-              console.error('Error adding receiver ICE candidate:', err);
-            }
-          }
-        }
-      };
-
-      const setupEventSource = () => {
-        if (eventSource) {
-          eventSource.close();
-        }
-
-        const es = new EventSource(`https://${host}/sessions/${sessionId}.json`);
-        eventSource = es;
-
-        const currentConn = connectionsRef.current.get(sessionId);
-        if (currentConn) {
-          currentConn.es = es;
-        }
-
-        es.onerror = (err) => {
-          console.error(`EventSource error for session ${sessionId}:`, err);
-          if (es.readyState === EventSource.CLOSED) {
-            console.log(`EventSource closed for session ${sessionId}. Re-scheduling in 5s...`);
-            setTimeout(() => {
-              setActiveDrops(prev => {
-                const currentDrop = prev.find(d => d.sessionId === sessionId);
-                if (currentDrop && currentDrop.status !== 'consumed' && currentDrop.status !== 'failed' && Date.now() < currentDrop.expiresAt) {
-                  setupEventSource();
-                }
-                return prev;
-              });
-            }, 5000);
-          }
-        };
-
-        es.addEventListener('put', async (e: any) => {
-          const payload = JSON.parse(e.data);
-          if (!payload) return;
-          const path = payload.path;
-          const data = payload.data;
-
-          if (path === '/') {
-            if (data) {
-              if (data.answer) {
-                await handleAnswer(data.answer);
-              }
-              if (data.candidates && data.candidates.receiver) {
-                await handleReceiverCandidates(data.candidates.receiver);
-              }
-            }
-          } else if (path === '/answer' && data) {
-            await handleAnswer(data);
-          } else if (path.startsWith('/candidates/receiver') && data) {
-            await handleReceiverCandidates(data);
-          }
-        });
-
-        es.addEventListener('patch', async (e: any) => {
-          const payload = JSON.parse(e.data);
-          if (!payload) return;
-          const data = payload.data;
-
-          if (data) {
-            if (data.answer) {
-              await handleAnswer(data.answer);
-            }
-            if (data.candidates && data.candidates.receiver) {
-              await handleReceiverCandidates(data.candidates.receiver);
-            }
-          }
-        });
-      };
-
-      setupEventSource();
-
-    } catch (err) {
-      console.error('Connection setup failed:', err);
-      setActiveDrops(prev => {
-        const updated = prev.map(d => d.sessionId === sessionId ? { ...d, status: 'failed' as const } : d);
-        saveDropsToConfig(updated);
-        return updated;
-      });
-    }
-  };
-
-  // Mount Effect: Restore drops from config and re-initialize connections if active & non-expired
-  useEffect(() => {
-    const persisted = config.void_drops || [];
-    const restored: ActiveDrop[] = [];
-
-    persisted.forEach(d => {
       const isExpired = Date.now() > d.expiresAt;
-      const status: ActiveDrop['status'] = isExpired && d.status !== 'consumed' ? 'failed' : d.status;
+      const status: ActiveDrop['status'] =
+        isExpired && d.status !== 'consumed' ? 'failed' : d.status;
+      const lastError =
+        isExpired && d.status !== 'consumed'
+          ? d.lastError || 'Drop link expired.'
+          : d.lastError;
 
-      const restoredDrop: ActiveDrop = {
-        ...d,
-        status,
-      };
-
-      restored.push(restoredDrop);
+      const item: ActiveDrop = { ...d, status, lastError };
+      toAdd.push(item);
 
       if (!isExpired && d.status !== 'consumed' && d.status !== 'failed') {
-        connectedSessionsRef.current.add(d.sessionId);
-        startConnection(restoredDrop);
+        toHost.push(item);
       }
-    });
+    }
 
-    setActiveDrops(restored);
-  }, []);
+    if (toAdd.length > 0) {
+      const existingIds = new Set(activeDropsRef.current.map((d) => d.sessionId));
+      const uniqueNew = toAdd.filter((d) => !existingIds.has(d.sessionId));
+      if (uniqueNew.length > 0) {
+        const next = [...uniqueNew, ...activeDropsRef.current];
+        activeDropsRef.current = next;
+        setActiveDrops(next);
+      }
+      for (const drop of toHost) {
+        if (typeof fetch === 'function') {
+          manager.hostDrop(drop).catch((err) => {
+            console.error('[VoidDrop] Failed hosting persisted drop:', err);
+          });
+        }
+      }
+    }
+  }, [config.void_drops, getOrCreateManager]);
 
-  // Tick effect: Updates countdown timer every second and terminates newly expired drops
+  // Countdown tick & automatic expiry cleanup
   const [, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => {
-      setTick(t => t + 1);
-      
-      setActiveDrops(prev => {
-        let changed = false;
-        const updated = prev.map(d => {
-          if (d.status !== 'consumed' && d.status !== 'failed' && Date.now() > d.expiresAt) {
-            changed = true;
-            const conn = connectionsRef.current.get(d.sessionId);
-            if (conn) {
-              conn.pc?.close();
-              conn.es?.close();
-              connectionsRef.current.delete(d.sessionId);
-            }
-            
-            // Delete session from Firebase since it's expired
-            const dbUrl = config.developer?.signaling_database_url || 'https://void-52b64-default-rtdb.firebaseio.com/';
-            const host = new URL(dbUrl).host;
-            fetch(`https://${host}/sessions/${d.sessionId}.json`, { method: 'DELETE' })
-              .catch(err => console.error('Failed to delete expired session from Firebase:', err));
+      setTick((t) => t + 1);
+      const now = Date.now();
+      let changed = false;
+      const manager = managerRef.current;
 
-            return { ...d, status: 'failed' as const };
-          }
-          return d;
-        });
-        if (changed) {
-          saveDropsToConfig(updated);
+      const next = activeDropsRef.current.map((d) => {
+        if (d.status !== 'consumed' && d.status !== 'failed' && now > d.expiresAt) {
+          changed = true;
+          manager?.stopDrop(d.sessionId, true);
+          return { ...d, status: 'failed' as const, lastError: 'Drop link expired.' };
         }
-        return updated;
+        return d;
       });
+
+      if (changed) {
+        activeDropsRef.current = next;
+        setActiveDrops(next);
+        persistDrops(next);
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [config]);
+  }, [persistDrops]);
 
-  // Cleanup active connections on unmount
+  // Auto-reconnect on network online & OS sleep/wake resume
+  useEffect(() => {
+    const triggerRecovery = () => {
+      const manager = managerRef.current;
+      if (!manager) return;
+      runHealthCheck().then((res) => {
+        if (res?.ok) {
+          manager.reconnectAll(activeDropsRef.current).catch(() => {});
+        }
+      });
+    };
+
+    window.addEventListener('online', triggerRecovery);
+    const unsubResume = window.windowControl?.onSystemResume?.(triggerRecovery);
+
+    return () => {
+      window.removeEventListener('online', triggerRecovery);
+      if (typeof unsubResume === 'function') {
+        unsubResume();
+      }
+    };
+  }, [runHealthCheck]);
+
+  // Cleanup all active peer connections & watchers on unmount
   useEffect(() => {
     return () => {
-      connectionsRef.current.forEach(conn => {
-        conn.pc?.close();
-        conn.es?.close();
-      });
-      connectionsRef.current.clear();
+      managerRef.current?.destroy();
     };
   }, []);
 
-  // Handle network status changes: re-initialize active connections when coming back online
-  useEffect(() => {
-    const handleOnline = () => {
-      console.log('Network status changed to online. Re-initializing active drops...');
-      setActiveDrops(prev => {
-        prev.forEach(d => {
-          const isExpired = Date.now() > d.expiresAt;
-          if (!isExpired && d.status !== 'consumed' && d.status !== 'failed') {
-            const conn = connectionsRef.current.get(d.sessionId);
-            if (conn) {
-              conn.pc?.close();
-              conn.es?.close();
-              connectionsRef.current.delete(d.sessionId);
-            }
-            startConnection(d);
-          }
-        });
-        return prev;
-      });
-    };
-
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
-  }, [config]);
-
-  // Drag and Drop Handlers
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -662,49 +463,125 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     }
   };
 
-  // Helper to force expire / dismiss a drop link
   const forceExpire = async (sessionId: string) => {
-    const drop = activeDrops.find(d => d.sessionId === sessionId);
-    if (drop) {
-      const conn = connectionsRef.current.get(sessionId);
-      if (conn) {
-        conn.pc?.close();
-        conn.es?.close();
-        connectionsRef.current.delete(sessionId);
-      }
-      
-      const dbUrl = config.developer?.signaling_database_url || 'https://void-52b64-default-rtdb.firebaseio.com/';
-      const host = new URL(dbUrl).host;
-      try {
-        await fetch(`https://${host}/sessions/${sessionId}.json`, { method: 'DELETE' });
-      } catch (err) {
-        console.error('Failed to clean up session in Firebase:', err);
-      }
-    }
-    setActiveDrops(prev => {
-      const updated = prev.filter(d => d.sessionId !== sessionId);
-      saveDropsToConfig(updated);
-      return updated;
-    });
+    managerRef.current?.stopDrop(sessionId, true);
+    const next = activeDropsRef.current.filter((d) => d.sessionId !== sessionId);
+    activeDropsRef.current = next;
+    setActiveDrops(next);
+    await persistDrops(next);
   };
 
-  // Generate drop link
+  const handleReconnectDrop = async (drop: ActiveDrop) => {
+    setFormError(null);
+    const manager = getOrCreateManager();
+    try {
+      await manager.reconnectDrop(drop);
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to reconnect drop.');
+    }
+  };
+
+  const handleReconnectAll = async () => {
+    setFormError(null);
+    const res = await runHealthCheck();
+    if (!res?.ok) {
+      setFormError(
+        res?.error?.actionableHint
+          ? `${res.error.message} ${res.error.actionableHint}`
+          : res?.error?.message || 'Signaling server is unreachable.'
+      );
+      return;
+    }
+    const manager = getOrCreateManager();
+    const eligible = activeDropsRef.current.filter(
+      (d) => d.status !== 'consumed' && Date.now() < d.expiresAt
+    );
+    await manager.reconnectAll(eligible);
+  };
+
+  const handleClearFinished = async () => {
+    const now = Date.now();
+    const keep = activeDropsRef.current.filter(
+      (d) => d.status !== 'consumed' && d.status !== 'failed' && now < d.expiresAt
+    );
+    activeDropsRef.current = keep;
+    setActiveDrops(keep);
+    await persistDrops(keep);
+  };
+
+  const handleRegenerateDrop = async (oldDrop: ActiveDrop) => {
+    setFormError(null);
+    const manager = getOrCreateManager();
+    const dbUrl = configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
+    const apiKey = configRef.current.developer?.signaling_api_key || '';
+    const newSessionId = generateSecureId(16);
+    const newAesKeyHex = generateAesKeyHex();
+    const now = Date.now();
+    const cachedFileBytes = manager.getCachedFileBytes(oldDrop.sessionId);
+
+    const cloned: ActiveDrop = {
+      ...oldDrop,
+      sessionId: newSessionId,
+      created: now,
+      expiresAt: now + lifetime,
+      url: buildVoidDropUrl(dbUrl, newSessionId, newAesKeyHex, apiKey),
+      status: 'pending',
+      aesKeyHex: newAesKeyHex,
+      accessCount: 0,
+      consumedAt: undefined,
+      lastError: undefined,
+      progress: undefined,
+    };
+
+    seenExternalIdsRef.current.add(newSessionId);
+    const next = [cloned, ...activeDropsRef.current];
+    activeDropsRef.current = next;
+    setActiveDrops(next);
+    await persistDrops(next);
+
+    try {
+      await manager.hostDrop(cloned, cachedFileBytes);
+      await window.clipboard?.writeText(cloned.url);
+      setCopiedId(cloned.sessionId);
+      setTimeout(() => setCopiedId((prev) => (prev === cloned.sessionId ? null : prev)), 1500);
+    } catch (err: any) {
+      setFormError(
+        err?.actionableHint
+          ? `${err.message} ${err.actionableHint}`
+          : err?.message || 'Failed to regenerate drop.'
+      );
+    }
+  };
+
   const generateDrop = async () => {
     if (mode === 'text' && !text.trim()) return;
     if (mode === 'file' && !file) return;
 
+    setFormError(null);
     setIsGenerating(true);
-    const dbUrl = config.developer?.signaling_database_url || 'https://void-52b64-default-rtdb.firebaseio.com/';
-    const host = new URL(dbUrl).host;
-    const sessionId = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
+
+    const dbUrl = configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
+    const apiKey = configRef.current.developer?.signaling_api_key || '';
+    const sessionId = generateSecureId(16);
     const isFile = mode === 'file';
     const payloadName = isFile ? file!.name : 'Note';
-    const payloadSize = isFile ? file!.size : text.length;
+    const payloadSize = isFile ? file!.size : new TextEncoder().encode(text).byteLength;
     const expiresAt = Date.now() + lifetime;
 
     try {
-      const rawAesKey = window.crypto.getRandomValues(new Uint8Array(32));
-      const aesKeyHex = Array.from(rawAesKey).map(b => b.toString(16).padStart(2, '0')).join('');
+      const aesKeyHex = generateAesKeyHex();
+      const fileBytes = isFile ? new Uint8Array(await file!.arrayBuffer()) : undefined;
+
+      // Pre-compute GPG artifacts ONCE before registering signaling session
+      const { preparedGpgPayload, signature } = await prepareGpgArtifacts({
+        isFile,
+        text: isFile ? undefined : text,
+        fileBytes,
+        gpgSign,
+        gpgEncrypt,
+        recipientKeyId: gpgEncrypt ? recipientKeyId : undefined,
+        gpgApi: window.gpg,
+      });
 
       const newDrop: ActiveDrop = {
         sessionId,
@@ -713,62 +590,114 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         size: payloadSize,
         created: Date.now(),
         expiresAt,
-        url: `https://duhruh.me/void/drop.html#${host}.${sessionId}.${aesKeyHex}`,
+        url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
         status: 'pending',
-        filePath: isFile ? file!.path : undefined,
+        filePath: isFile ? (file as any).path : undefined,
         text: isFile ? undefined : text,
         gpgSign,
         gpgEncrypt,
         recipientKeyId: gpgEncrypt ? recipientKeyId : undefined,
         aesKeyHex,
+        signature,
+        preparedGpgPayload,
         maxAccess,
         accessCount: 0,
       };
 
-      // Set signature block to save GPG signature calculation time if reconnected
-      if (gpgSign || gpgEncrypt) {
-        if (!window.gpg) throw new Error('GPG integration is not available.');
-        let base64Payload = '';
-        if (isFile) {
-          const arrayBuffer = await file!.arrayBuffer();
-          const bytes = new Uint8Array(arrayBuffer);
-          let binary = '';
-          for (let i = 0; i < bytes.byteLength; i++) {
-            binary += String.fromCharCode(bytes[i]);
-          }
-          base64Payload = btoa(binary);
-        } else {
-          base64Payload = btoa(unescape(encodeURIComponent(text)));
-        }
+      // Await signaling publish BEFORE claiming success or copying the link
+      const manager = getOrCreateManager();
+      seenExternalIdsRef.current.add(sessionId);
+      const next = [newDrop, ...activeDropsRef.current];
+      activeDropsRef.current = next;
+      setActiveDrops(next);
+      await persistDrops(next);
 
-        if (gpgEncrypt) {
-          const enc = await window.gpg.encrypt(base64Payload, recipientKeyId);
-          if (gpgSign) {
-            newDrop.signature = await window.gpg.signDetached(btoa(enc));
-          }
-        } else {
-          if (isFile) {
-            newDrop.signature = await window.gpg.signDetached(base64Payload);
-          }
-        }
+      await manager.hostDrop(newDrop, fileBytes);
+
+      if (window.clipboard?.writeText) {
+        await window.clipboard.writeText(newDrop.url);
       }
-
-      setActiveDrops(prev => {
-        const updated = [newDrop, ...prev];
-        saveDropsToConfig(updated);
-        return updated;
-      });
-
-      await startConnection(newDrop, file);
-
-      await window.clipboard.writeText(newDrop.url);
+      setCopiedId(newDrop.sessionId);
+      setTimeout(() => setCopiedId((prev) => (prev === newDrop.sessionId ? null : prev)), 2000);
       setText('');
       setFile(null);
     } catch (err: any) {
       console.error('Failed to generate drop link:', err);
-      alert(err.message || 'Failed to initialize drop connection.');
+      const hint = err?.actionableHint ? ` ${err.actionableHint}` : '';
+      setFormError(`${err?.message || 'Failed to initialize drop connection.'}${hint}`);
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const handleRunSelfTest = async () => {
+    setSelfTest({ running: true });
+    const manager = getOrCreateManager();
+
+    const [signalingRes, iceRes, gpgRes] = await Promise.all([
+      runHealthCheck(),
+      manager.testWebRtcIce(),
+      window.gpg?.check
+        ? window.gpg.check().catch((err: any) => ({
+            available: false,
+            secretKeyCount: 0,
+            publicKeyCount: 0,
+            error: err?.message || 'GPG check failed.',
+          }))
+        : Promise.resolve({
+            available: false,
+            secretKeyCount: 0,
+            publicKeyCount: 0,
+            error: 'GPG check API is not available.',
+          }),
+    ]);
+
+    setSelfTest({
+      running: false,
+      signaling: signalingRes || undefined,
+      ice: iceRes,
+      gpg: gpgRes,
+    });
+  };
+
+  const handleSaveSignalingConfig = async () => {
+    setDiagSaving(true);
+    setFormError(null);
+    try {
+      const updatedConfig: AppConfig = {
+        ...configRef.current,
+        developer: {
+          ...configRef.current.developer,
+          signaling_database_url: diagDbUrl.trim() || DEFAULT_SIGNALING_URL,
+          signaling_api_key: diagApiKey.trim(),
+        },
+      };
+      configRef.current = updatedConfig;
+      await window.config?.saveConfig(updatedConfig);
+      if (setConfig) {
+        setConfig(updatedConfig);
+      }
+
+      const client = new SignalingClient({
+        databaseUrl: updatedConfig.developer?.signaling_database_url,
+        apiKey: updatedConfig.developer?.signaling_api_key,
+      });
+      getOrCreateManager().updateConfig(client, updatedConfig.developer?.ice_servers);
+      await handleRunSelfTest();
+    } catch (err: any) {
+      setSelfTest((prev) => ({
+        ...prev,
+        running: false,
+        signaling: {
+          ok: false,
+          latencyMs: 0,
+          authMode: diagApiKey.trim() ? 'anonymous' : 'open',
+          host: diagDbUrl.trim(),
+          error: err,
+        },
+      }));
+    } finally {
+      setDiagSaving(false);
     }
   };
 
@@ -778,20 +707,19 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     const hours = Math.floor(diff / 3600000);
     const minutes = Math.floor((diff % 3600000) / 60000);
     const seconds = Math.floor((diff % 60000) / 1000);
-
-    if (hours > 0) {
-      return `${hours}h ${minutes}m left`;
-    }
-    if (minutes > 0) {
-      return `${minutes}m ${seconds}s left`;
-    }
+    if (hours > 0) return `${hours}h ${minutes}m left`;
+    if (minutes > 0) return `${minutes}m ${seconds}s left`;
     return `${seconds}s left`;
   };
 
   const formatTime = (ts: number) => {
     if (!ts) return '';
     const date = new Date(ts);
-    return date.toLocaleDateString() + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })}`;
   };
 
   const getDropSubtitle = (drop: ActiveDrop) => {
@@ -812,15 +740,26 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     const k = 1024;
     const sizes = ['Bytes', 'KB', 'MB', 'GB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
   };
+
+  const canRegenerate = (drop: ActiveDrop) => {
+    if (!drop.isFile) return typeof drop.text === 'string' && drop.text.length > 0;
+    return !!(
+      drop.filePath ||
+      drop.text ||
+      managerRef.current?.getCachedFileBytes(drop.sessionId)
+    );
+  };
+
+  const hasActiveOrFailedDrops = activeDrops.some((d) => d.status !== 'consumed');
 
   return (
     <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', height: '100%' }}>
       {/* LEFT PANE: Active Drops Monitor */}
       <Box
         sx={{
-          width: '320px',
+          width: '340px',
           borderRight: '1px solid var(--color-surface-variant)',
           display: 'flex',
           flexDirection: 'column',
@@ -828,13 +767,30 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           height: '100%',
         }}
       >
-        <Box sx={{ padding: '16px', borderBottom: '1px solid var(--color-surface-variant)' }}>
-          <Typography variant="h6" sx={{ fontWeight: 600, color: 'var(--color-on-surface)' }}>
-            Active Drops
-          </Typography>
-          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-            Links currently hosted in volatile memory
-          </Typography>
+        <Box
+          sx={{
+            padding: '16px',
+            borderBottom: '1px solid var(--color-surface-variant)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <Box>
+            <Typography variant="h6" sx={{ fontWeight: 600, color: 'var(--color-on-surface)' }}>
+              Active Drops
+            </Typography>
+            <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+              Links currently hosted in volatile memory
+            </Typography>
+          </Box>
+          {hasActiveOrFailedDrops && (
+            <Tooltip title="Reconnect all active drops">
+              <IconButton size="small" onClick={handleReconnectAll}>
+                <RefreshIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
         </Box>
 
         <Box sx={{ flex: 1, overflowY: 'auto' }}>
@@ -848,101 +804,161 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
             <List sx={{ p: 0 }}>
               {[...activeDrops]
                 .sort((a, b) => b.created - a.created)
-                .map((drop) => (
-                  <ListItem
-                    key={drop.sessionId}
-                    sx={{
-                      borderBottom: '1px solid rgba(255,255,255,0.05)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'stretch',
-                      p: 2,
-                      gap: 1,
-                    }}
-                  >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <Box sx={{ minWidth: 0, flex: 1 }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-all', color: 'var(--color-on-surface)' }}>
-                          {drop.name}
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block' }}>
-                          {getDropSubtitle(drop)}
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block', mt: 0.25, opacity: 0.85 }}>
-                          Created: {formatTime(drop.created)}
-                        </Typography>
+                .map((drop) => {
+                  const isExpired = Date.now() > drop.expiresAt;
+                  return (
+                    <ListItem
+                      key={drop.sessionId}
+                      sx={{
+                        borderBottom: '1px solid rgba(255,255,255,0.05)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'stretch',
+                        p: 2,
+                        gap: 0.75,
+                      }}
+                    >
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                            <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-all', color: 'var(--color-on-surface)' }}>
+                              {drop.name}
+                            </Typography>
+                            {drop.gpgSign && (
+                              <Chip label="Signed" size="small" sx={{ height: 18, fontSize: '10px' }} />
+                            )}
+                            {drop.gpgEncrypt && (
+                              <Chip label="GPG" size="small" color="secondary" sx={{ height: 18, fontSize: '10px' }} />
+                            )}
+                          </Box>
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block' }}>
+                            {getDropSubtitle(drop)}
+                          </Typography>
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block', mt: 0.25, opacity: 0.85 }}>
+                            Created: {formatTime(drop.created)}
+                          </Typography>
+                        </Box>
+                        <Tooltip title="Delete drop">
+                          <IconButton size="small" onClick={() => forceExpire(drop.sessionId)} sx={{ color: '#ba1a1a', ml: 1 }}>
+                            <DeleteIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
                       </Box>
-                    <IconButton size="small" onClick={() => forceExpire(drop.sessionId)} sx={{ color: '#ba1a1a', ml: 1 }}>
-                      <DeleteIcon fontSize="small" />
-                    </IconButton>
-                  </Box>
 
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5 }}>
-                    {drop.status === 'pending' && (
-                      <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                        Waiting for recipient...
-                      </Typography>
-                    )}
-                    {drop.status === 'connecting' && (
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <CircularProgress size={10} thickness={6} />
-                        <Typography variant="caption" sx={{ color: 'var(--color-primary)' }}>
-                          Connecting tunnel...
-                        </Typography>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.25 }}>
+                        {drop.status === 'pending' && (
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                            Waiting for recipient...
+                          </Typography>
+                        )}
+                        {drop.status === 'connecting' && (
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <CircularProgress size={10} thickness={6} />
+                            <Typography variant="caption" sx={{ color: 'var(--color-primary)' }}>
+                              Connecting tunnel...
+                            </Typography>
+                          </Box>
+                        )}
+                        {drop.status === 'sending' && (
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
+                            <CircularProgress variant="determinate" value={drop.progress || 0} size={10} thickness={6} />
+                            <Typography variant="caption" sx={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+                              Streaming: {drop.progress || 0}%
+                            </Typography>
+                          </Box>
+                        )}
+                        {(drop.status === 'completed' || drop.status === 'consumed') && (
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <CheckCircleIcon sx={{ color: '#4caf50', fontSize: '14px' }} />
+                            <Typography variant="caption" sx={{ color: '#4caf50', fontWeight: 600 }}>
+                              Spent (Delivered)
+                            </Typography>
+                          </Box>
+                        )}
+                        {drop.status === 'failed' && (
+                          <Typography variant="caption" sx={{ color: '#ffb4ab', fontWeight: 600 }}>
+                            {isExpired ? 'Expired' : 'Connection error'}
+                          </Typography>
+                        )}
                       </Box>
-                    )}
-                    {drop.status === 'sending' && (
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
-                        <CircularProgress variant="determinate" value={drop.progress} size={10} thickness={6} />
-                        <Typography variant="caption" sx={{ color: 'var(--color-primary)', fontWeight: 600 }}>
-                          Streaming: {drop.progress}%
-                        </Typography>
-                      </Box>
-                    )}
-                    {drop.status === 'completed' && (
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                        <CheckCircleIcon size={12} sx={{ color: '#4caf50', fontSize: '14px' }} />
-                        <Typography variant="caption" sx={{ color: '#4caf50', fontWeight: 600 }}>
-                          Delivered! Cleaned up.
-                        </Typography>
-                      </Box>
-                    )}
-                    {drop.status === 'consumed' && (
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                        <CheckCircleIcon size={12} sx={{ color: '#4caf50', fontSize: '14px' }} />
-                        <Typography variant="caption" sx={{ color: '#4caf50', fontWeight: 600 }}>
-                          Spent (Delivered)
-                        </Typography>
-                      </Box>
-                    )}
-                    {drop.status === 'failed' && (
-                      <Typography variant="caption" sx={{ color: '#ba1a1a', fontWeight: 600 }}>
-                        {Date.now() > drop.expiresAt ? 'Expired' : 'Connection lost'}
-                      </Typography>
-                    )}
-                  </Box>
 
-                  <Button
-                    variant="text"
-                    size="small"
-                    startIcon={<ContentCopyIcon sx={{ fontSize: '12px !important' }} />}
-                    onClick={async () => {
-                      await window.clipboard.writeText(drop.url);
-                    }}
-                    sx={{
-                      alignSelf: 'flex-start',
-                      fontSize: '11px',
-                      height: '24px',
-                      p: 0,
-                      mt: 0.5,
-                      textTransform: 'none',
-                      color: 'var(--color-primary)',
-                    }}
-                  >
-                    Copy Link
-                  </Button>
-                </ListItem>
-              ))}
+                      {drop.status === 'failed' && drop.lastError && (
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            color: '#ffb4ab',
+                            fontSize: '11px',
+                            lineHeight: 1.35,
+                            wordBreak: 'break-word',
+                            opacity: 0.9,
+                          }}
+                        >
+                          {drop.lastError}
+                        </Typography>
+                      )}
+
+                      <Box sx={{ display: 'flex', gap: 1.5, mt: 0.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <Button
+                          variant="text"
+                          size="small"
+                          startIcon={<ContentCopyIcon sx={{ fontSize: '12px !important' }} />}
+                          onClick={async () => {
+                            await window.clipboard?.writeText(drop.url);
+                            setCopiedId(drop.sessionId);
+                            setTimeout(() => setCopiedId((prev) => (prev === drop.sessionId ? null : prev)), 1500);
+                          }}
+                          sx={{
+                            fontSize: '11px',
+                            height: '24px',
+                            p: 0,
+                            minWidth: 'auto',
+                            textTransform: 'none',
+                            color: 'var(--color-primary)',
+                          }}
+                        >
+                          {copiedId === drop.sessionId ? 'Copied!' : 'Copy Link'}
+                        </Button>
+
+                        {drop.status !== 'consumed' && !isExpired && (
+                          <Button
+                            variant="text"
+                            size="small"
+                            startIcon={<RefreshIcon sx={{ fontSize: '12px !important' }} />}
+                            onClick={() => handleReconnectDrop(drop)}
+                            sx={{
+                              fontSize: '11px',
+                              height: '24px',
+                              p: 0,
+                              minWidth: 'auto',
+                              textTransform: 'none',
+                              color: 'var(--color-on-surface-variant)',
+                            }}
+                          >
+                            Reconnect
+                          </Button>
+                        )}
+
+                        {drop.status === 'failed' && canRegenerate(drop) && (
+                          <Button
+                            variant="text"
+                            size="small"
+                            onClick={() => handleRegenerateDrop(drop)}
+                            sx={{
+                              fontSize: '11px',
+                              height: '24px',
+                              p: 0,
+                              minWidth: 'auto',
+                              textTransform: 'none',
+                              color: 'var(--color-primary)',
+                            }}
+                          >
+                            Regenerate
+                          </Button>
+                        )}
+                      </Box>
+                    </ListItem>
+                  );
+                })}
             </List>
           )}
         </Box>
@@ -960,12 +976,88 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           overflowY: 'auto',
         }}
       >
-        <Typography variant="h5" sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600, mb: 0.5 }}>
-          Create Void Drop
-        </Typography>
-        <Typography variant="body2" sx={{ color: 'var(--color-outline)', mb: 3 }}>
-          Stream encrypted messages or files directly from your RAM. Nothing is stored on any server.
-        </Typography>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', maxWidth: '700px', gap: 2, mb: 2, flexWrap: 'wrap' }}>
+          <Box>
+            <Typography variant="h5" sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600, mb: 0.5 }}>
+              Create Void Drop
+            </Typography>
+            <Typography variant="body2" sx={{ color: 'var(--color-outline)' }}>
+              Stream encrypted messages or files directly from your RAM. Nothing is stored on any server.
+            </Typography>
+          </Box>
+
+          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+            <Chip
+              size="small"
+              icon={
+                signalingStatus.state === 'connected' ? (
+                  <CheckCircleIcon sx={{ fontSize: '15px !important' }} />
+                ) : signalingStatus.state === 'checking' ? (
+                  <CircularProgress size={12} color="inherit" />
+                ) : (
+                  <ErrorOutlineIcon sx={{ fontSize: '15px !important' }} />
+                )
+              }
+              label={
+                signalingStatus.state === 'connected'
+                  ? `Signaling Connected${signalingStatus.latencyMs ? ` (${signalingStatus.latencyMs}ms)` : ''}`
+                  : signalingStatus.state === 'checking'
+                    ? 'Checking Signaling...'
+                    : signalingStatus.state === 'auth_error'
+                      ? 'Signaling Auth Error (401)'
+                      : 'Signaling Unreachable'
+              }
+              color={
+                signalingStatus.state === 'connected'
+                  ? 'success'
+                  : signalingStatus.state === 'checking'
+                    ? 'default'
+                    : 'error'
+              }
+              variant="outlined"
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<BuildIcon sx={{ fontSize: '14px !important' }} />}
+              onClick={() => setDiagnosticsOpen(true)}
+              sx={{ py: 0.5, px: 1.75, fontSize: '12px' }}
+            >
+              Diagnostics & Recovery
+            </Button>
+          </Box>
+        </Box>
+
+        {(signalingStatus.state === 'auth_error' || signalingStatus.state === 'error') && (
+          <Alert
+            severity="error"
+            sx={{ maxWidth: '700px', mb: 2, borderRadius: '16px' }}
+            action={
+              <Button color="inherit" size="small" onClick={() => setDiagnosticsOpen(true)}>
+                Fix
+              </Button>
+            }
+          >
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              {signalingStatus.error?.message || 'Unable to connect to signaling database.'}
+            </Typography>
+            {signalingStatus.error?.actionableHint && (
+              <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
+                {signalingStatus.error.actionableHint}
+              </Typography>
+            )}
+          </Alert>
+        )}
+
+        {formError && (
+          <Alert
+            severity="error"
+            onClose={() => setFormError(null)}
+            sx={{ maxWidth: '700px', mb: 2, borderRadius: '16px' }}
+          >
+            {formError}
+          </Alert>
+        )}
 
         <Paper
           className="glass-panel"
@@ -1016,7 +1108,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                   fontFamily: '"JetBrains Mono", "IBM Plex Mono", monospace',
                   fontSize: '13px',
                   backgroundColor: 'var(--color-surface-variant)',
-                }
+                },
               }}
             />
           ) : (
@@ -1037,7 +1129,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                 '&:hover': {
                   backgroundColor: 'rgba(103, 80, 164, 0.02)',
                   borderColor: 'var(--color-primary)',
-                }
+                },
               }}
             >
               <input
@@ -1137,7 +1229,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                 <Box>
                   <Typography variant="body2" sx={{ fontWeight: 500 }}>Sign payload with GPG key</Typography>
                   <Typography variant="caption" sx={{ color: 'var(--color-outline)', display: 'block' }}>
-                    Proves authorship with GnuPG signature block
+                    Attaches verifiable detached armored GnuPG signature
                   </Typography>
                 </Box>
               }
@@ -1174,7 +1266,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                   {gpgKeys.length === 0 ? (
                     <MenuItem value="" disabled>No public keys found in GPG</MenuItem>
                   ) : (
-                    gpgKeys.map(key => (
+                    gpgKeys.map((key) => (
                       <MenuItem key={key.keyId} value={key.keyId}>
                         {key.uid} ({key.keyId.substring(8)})
                       </MenuItem>
@@ -1201,6 +1293,175 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           </Box>
         </Paper>
       </Box>
+
+      {/* Diagnostics & Recovery Dialog */}
+      <Dialog
+        open={diagnosticsOpen}
+        onClose={() => setDiagnosticsOpen(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
+          Void Drop Diagnostics & Recovery
+        </DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+          {/* Self-Test Section */}
+          <Box>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                System Self-Test
+              </Typography>
+              <Button
+                size="small"
+                variant="contained"
+                onClick={handleRunSelfTest}
+                disabled={selfTest.running}
+                startIcon={selfTest.running ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon />}
+              >
+                {selfTest.running ? 'Testing...' : 'Run Full Self-Test'}
+              </Button>
+            </Box>
+
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              {selfTest.signaling && (
+                <Alert severity={selfTest.signaling.ok ? 'success' : 'error'}>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    Signaling ({selfTest.signaling.authMode === 'anonymous' ? 'Anonymous Auth' : 'Open Capability Rules'})
+                    {selfTest.signaling.ok ? ` — OK (${selfTest.signaling.latencyMs}ms)` : ' — FAILED'}
+                  </Typography>
+                  {selfTest.signaling.error && (
+                    <Typography variant="caption" sx={{ display: 'block', mt: 0.25 }}>
+                      {selfTest.signaling.error.message} {selfTest.signaling.error.actionableHint || ''}
+                    </Typography>
+                  )}
+                </Alert>
+              )}
+
+              {selfTest.ice && (
+                <Alert severity={selfTest.ice.hasPublicCandidate ? 'success' : selfTest.ice.ok ? 'warning' : 'error'}>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    WebRTC STUN/ICE — {selfTest.ice.hasPublicCandidate ? 'Public Candidate Found' : selfTest.ice.ok ? 'Local Only (No STUN Reflexive)' : 'Failed'}
+                  </Typography>
+                  <Typography variant="caption" sx={{ display: 'block', mt: 0.25 }}>
+                    {selfTest.ice.error || `Candidate types: ${selfTest.ice.candidateTypes.join(', ') || 'none'}`}
+                  </Typography>
+                </Alert>
+              )}
+
+              {selfTest.gpg && (
+                <Alert severity={selfTest.gpg.available ? 'success' : 'warning'}>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    Local GPG CLI — {selfTest.gpg.available ? 'Available' : 'Unavailable'}
+                  </Typography>
+                  <Typography variant="caption" sx={{ display: 'block', mt: 0.25 }}>
+                    {selfTest.gpg.available
+                      ? `${selfTest.gpg.version || 'gpg'} • ${selfTest.gpg.secretKeyCount} secret key(s), ${selfTest.gpg.publicKeyCount} public key(s)`
+                      : selfTest.gpg.error || 'GPG binary not detected.'}
+                  </Typography>
+                </Alert>
+              )}
+            </Box>
+          </Box>
+
+          <Divider />
+
+          {/* Quick Signaling Configuration */}
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+              Signaling Configuration
+            </Typography>
+            <TextField
+              label="Signaling Database URL"
+              size="small"
+              fullWidth
+              value={diagDbUrl}
+              onChange={(e) => setDiagDbUrl(e.target.value)}
+              InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '12px' } }}
+            />
+            <TextField
+              label="Firebase Web API Key (Optional — Anonymous Auth)"
+              size="small"
+              fullWidth
+              placeholder="AIza..."
+              value={diagApiKey}
+              onChange={(e) => setDiagApiKey(e.target.value)}
+              helperText="If set, Void signs in anonymously with Firebase Auth and includes the key in drop link # fragments."
+              InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '12px' } }}
+            />
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button
+                variant="outlined"
+                size="small"
+                disabled={diagSaving}
+                onClick={handleSaveSignalingConfig}
+              >
+                {diagSaving ? 'Saving...' : 'Save & Re-Test'}
+              </Button>
+            </Box>
+          </Box>
+
+          <Divider />
+
+          {/* Recommended Firebase Rules */}
+          <Box>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                Recommended Firebase RTDB Rules
+              </Typography>
+              <Button
+                size="small"
+                startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
+                onClick={async () => {
+                  const textToCopy =
+                    rulesTab === 'auth'
+                      ? RECOMMENDED_FIREBASE_RULES_AUTH
+                      : RECOMMENDED_FIREBASE_RULES_OPEN;
+                  await window.clipboard?.writeText(textToCopy);
+                  setRulesCopied(true);
+                  setTimeout(() => setRulesCopied(false), 1500);
+                }}
+              >
+                {rulesCopied ? 'Copied!' : 'Copy Rules'}
+              </Button>
+            </Box>
+            <Tabs value={rulesTab} onChange={(_, v) => setRulesTab(v)} sx={{ minHeight: 32, mb: 1 }}>
+              <Tab value="auth" label="Anonymous Auth Rules" sx={{ minHeight: 32, py: 0.5, fontSize: '12px' }} />
+              <Tab value="open" label="Open Capability Rules" sx={{ minHeight: 32, py: 0.5, fontSize: '12px' }} />
+            </Tabs>
+            <Box
+              component="pre"
+              sx={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '11px',
+                p: 1.5,
+                borderRadius: '12px',
+                backgroundColor: 'rgba(0, 0, 0, 0.25)',
+                overflowX: 'auto',
+                m: 0,
+              }}
+            >
+              {rulesTab === 'auth'
+                ? RECOMMENDED_FIREBASE_RULES_AUTH
+                : RECOMMENDED_FIREBASE_RULES_OPEN}
+            </Box>
+          </Box>
+
+          <Divider />
+
+          {/* Recovery Actions */}
+          <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+            <Button variant="outlined" size="small" onClick={handleReconnectAll}>
+              Reconnect All Active Drops
+            </Button>
+            <Button variant="outlined" color="warning" size="small" onClick={handleClearFinished}>
+              Clear Finished & Expired
+            </Button>
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDiagnosticsOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

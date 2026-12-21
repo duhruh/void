@@ -2,6 +2,29 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 
+export interface VoidDropRecord {
+  sessionId: string;
+  name: string;
+  isFile: boolean;
+  size: number;
+  created: number;
+  expiresAt: number;
+  url: string;
+  status: 'pending' | 'connecting' | 'sending' | 'completed' | 'failed' | 'consumed';
+  filePath?: string;
+  text?: string;
+  gpgSign?: boolean;
+  gpgEncrypt?: boolean;
+  recipientKeyId?: string;
+  aesKeyHex?: string;
+  signature?: string;
+  preparedGpgPayload?: string;
+  maxAccess?: number;
+  accessCount?: number;
+  consumedAt?: number;
+  lastError?: string;
+}
+
 export interface AppConfig {
   $schema?: string;
   version: string;
@@ -50,23 +73,10 @@ export interface AppConfig {
     simulate_updates?: boolean;
     enable_screenshots?: boolean;
     signaling_database_url?: string;
+    signaling_api_key?: string;
+    ice_servers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
   };
-  void_drops?: Array<{
-    sessionId: string;
-    name: string;
-    isFile: boolean;
-    size: number;
-    created: number;
-    expiresAt: number;
-    url: string;
-    status: 'pending' | 'connecting' | 'sending' | 'completed' | 'failed' | 'consumed';
-    filePath?: string;
-    text?: string;
-    gpgSign?: boolean;
-    gpgEncrypt?: boolean;
-    recipientKeyId?: string;
-    aesKeyHex?: string;
-  }>;
+  void_drops?: VoidDropRecord[];
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -134,6 +144,7 @@ const DEFAULT_CONFIG: AppConfig = {
     simulate_updates: false,
     enable_screenshots: false,
     signaling_database_url: 'https://void-52b64-default-rtdb.firebaseio.com/',
+    signaling_api_key: '',
   },
   void_drops: [],
 };

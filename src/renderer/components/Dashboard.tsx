@@ -46,6 +46,8 @@ import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
 import VoidDrop from './VoidDrop';
+import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
+import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignaling';
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
 import { marked } from 'marked';
@@ -612,12 +614,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     if (!activeSecret || !selectedSecretPath) return;
 
     try {
-      const dbUrl = config.developer?.signaling_database_url || 'https://void-52b64-default-rtdb.firebaseio.com/';
-      const host = new URL(dbUrl).host;
-      const sessionId = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
-      
-      const rawAesKey = window.crypto.getRandomValues(new Uint8Array(32));
-      const aesKeyHex = Array.from(rawAesKey).map(b => b.toString(16).padStart(2, '0')).join('');
+      const dbUrl = config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
+      const apiKey = config.developer?.signaling_api_key || '';
+      const sessionId = generateSecureId(16);
+      const aesKeyHex = generateAesKeyHex();
 
       let payloadName = selectedSecretPath.split('/').pop() || 'Secret';
       const isFile = isFileSecret;
@@ -635,10 +635,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           payloadName = fileDetails.filename;
         }
       } else {
-        textPayload = activeSecret.rawBody 
+        textPayload = activeSecret.rawBody
           ? `${activeSecret.password}\n${activeSecret.rawBody}`
           : activeSecret.password;
-        size = textPayload.length;
+        size = new TextEncoder().encode(textPayload).byteLength;
       }
 
       const expiresAt = Date.now() + 3600000; // Default: 1 hour for vault shares
@@ -650,7 +650,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         size,
         created: Date.now(),
         expiresAt,
-        url: `https://duhruh.me/void/drop.html#${host}.${sessionId}.${aesKeyHex}`,
+        url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
         status: 'pending' as const,
         text: textPayload,
         aesKeyHex,
@@ -2986,6 +2986,31 @@ function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForU
                     }
                   }))
                 }
+                sx={{
+                  mt: 1.5,
+                  '& .MuiInputBase-input': {
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '13px',
+                  }
+                }}
+              />
+              <TextField
+                label="Firebase Web API Key (Anonymous Auth)"
+                variant="outlined"
+                fullWidth
+                size="small"
+                placeholder="AIza..."
+                value={localConfig.developer?.signaling_api_key || ''}
+                onChange={(e) =>
+                  setLocalConfig((prev) => ({
+                    ...prev,
+                    developer: {
+                      ...prev.developer,
+                      signaling_api_key: e.target.value
+                    }
+                  }))
+                }
+                helperText="Optional. When set, Void uses Firebase Anonymous Auth and embeds the Web API key in drop link # fragments."
                 sx={{
                   mt: 1.5,
                   '& .MuiInputBase-input': {

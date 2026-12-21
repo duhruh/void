@@ -107,6 +107,9 @@ vi.mock('electron', () => {
       shouldUseDarkColors: false,
       on: vi.fn(),
     },
+    powerMonitor: {
+      on: vi.fn(),
+    },
     Tray: vi.fn().mockImplementation(() => mockTray),
     Menu: {
       buildFromTemplate: vi.fn().mockReturnValue({}),
