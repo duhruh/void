@@ -754,6 +754,11 @@
       </div>
       <div class="features-grid">
         <div class="feature-card">
+          <div class="feature-icon">🔐</div>
+          <h3>Void Pinentry</h3>
+          <p>Bundled zero-dependency Go Assuan shim that replaces dated OS GPG prompts for <code>gopass</code>, <code>git</code>, and <code>gpg</code> with a matching MD3 popup, auto-launch, and smart fallback.</p>
+        </div>
+        <div class="feature-card">
           <div class="feature-icon">🔍</div>
           <h3>Quick Access Search</h3>
           <p>Toggle a floating panel at any time using a global shortcut to search and copy passwords, usernames, or TOTP codes without opening the full window.</p>
@@ -766,7 +771,12 @@
         <div class="feature-card">
           <div class="feature-icon">🌌</div>
           <h3>Void Drop (P2P Sharing)</h3>
-          <p>Stream volatile text or binary data directly from memory via end-to-end encrypted WebRTC channels. Set customizable download limits and time-to-live restrictions with zero server persistence.</p>
+          <p>Stream volatile text or binary data directly from memory via hardened WebRTC v2 E2E encrypted channels. Configure download limits, GPG signing/encryption, TTLs, and run built-in diagnostics.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🚀</div>
+          <h3>Atomic Delta Updates</h3>
+          <p>Powered by Velopack for atomic in-place updates and binary delta patches directly from GitHub Releases, paired with an animated startup splash showing live download progress.</p>
         </div>
         <div class="feature-card">
           <div class="feature-icon">🔒</div>
@@ -887,6 +897,50 @@
           </div>
         </div>
 
+        <div class="showcase-grid-two">
+          <!-- Void Pinentry Card -->
+          <div class="showcase-item">
+            <div class="window-frame compact-frame">
+              <div class="window-titlebar">
+                <div class="titlebar-dots">
+                  <div class="titlebar-dot" style="background:#ff5f56"></div>
+                  <div class="titlebar-dot" style="background:#ffbd2e"></div>
+                  <div class="titlebar-dot" style="background:#27c93f"></div>
+                </div>
+                <span class="window-title">Void Pinentry</span>
+              </div>
+              <div class="window-content">
+                <img src="assets/pinentry.png" alt="Void Pinentry GPG Passphrase Prompt" class="showcase-img">
+              </div>
+            </div>
+            <div class="showcase-details">
+              <h3>Void Pinentry (GPG Prompt)</h3>
+              <p>Replaces system pinentry prompts for <code>gopass</code>, <code>git</code>, and <code>gpg</code> with a secure, screen-capture-protected Material Design 3 popup—complete with ephemeral auto-launch, quality meter, and automatic fallback. <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Read the Pinentry docs →</a></p>
+            </div>
+          </div>
+
+          <!-- Animated Update Splash Card -->
+          <div class="showcase-item">
+            <div class="window-frame compact-frame" style="max-width: 340px;">
+              <div class="window-titlebar">
+                <div class="titlebar-dots">
+                  <div class="titlebar-dot" style="background:#ff5f56"></div>
+                  <div class="titlebar-dot" style="background:#ffbd2e"></div>
+                  <div class="titlebar-dot" style="background:#27c93f"></div>
+                </div>
+                <span class="window-title">Update Splash</span>
+              </div>
+              <div class="window-content">
+                <img src="assets/update-splash.png" alt="Void Animated Update Splash" class="showcase-img">
+              </div>
+            </div>
+            <div class="showcase-details">
+              <h3>Animated Update Splash</h3>
+              <p>Velopack checks, downloads compact binary delta patches, and swaps releases atomically on launch behind a fluid animated splash screen with live progress and rotating tips.</p>
+            </div>
+          </div>
+        </div>
+
       </div>
     </div>
   </section>
@@ -958,7 +1012,7 @@
           <div class="install-details">
             <div>
               <h3>Installing on Linux</h3>
-              <p style="margin-bottom: 20px;">Install gopass from your distribution packages, then fetch the AppImage or Debian package:</p>
+              <p style="margin-bottom: 20px;">Install gopass from your distribution packages, then fetch the self-updating AppImage:</p>
               <div class="terminal">
                 <div class="terminal-line"><span>$</span> sudo apt install gopass</div>
                 <div class="terminal-line"><span>$</span> chmod +x Void-linux.AppImage &amp;&amp; ./Void-linux.AppImage</div>
@@ -986,7 +1040,10 @@
         <p>Void wraps the standard <code>gopass</code> GPG-encrypted datastore located in <code>~/.local/share/gopass/stores</code> (or your custom directory). Any change you make inside Void translates directly into CLI actions on your disk store.</p>
         
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Configuring Git Auto-Sync</h4>
-        <p>If your gopass store is paired with a remote Git repository (e.g. GitHub or self-hosted GitLab), toggle <strong>Auto Git Sync on changes</strong> inside <strong>Help > Settings</strong>. Void will trigger git commits, pushes, and pulls automatically after insertions or deletions.</p>
+        <p>If your gopass store is paired with a remote Git repository (e.g. GitHub or self-hosted GitLab), toggle <strong>Auto Git Sync on changes</strong> inside <strong>File > Settings</strong>. Void will trigger git commits, pushes, and pulls automatically after insertions or deletions.</p>
+
+        <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Pinentry (GPG Prompt)</h4>
+        <p>Void automatically provisions <code>pinentry-void</code> into a stable per-user directory and configures <code>gpg-agent.conf</code> with rollback validation. Toggle auto-launch, check status, or test the prompt anytime under <strong>File > Settings > GPG Pinentry</strong>. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for architecture and fallback details.</p>
 
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Adding Custom Metadata</h4>
         <p>Void supports key-value metadata rows. In the secret details editor, click <strong>Add Row</strong>, type your key (e.g. <code>username</code>, <code>url</code>, <code>pin</code>), and fill in the value. These values are saved inline inside the encrypted secret file.</p>
@@ -1031,7 +1088,7 @@
           </tbody>
         </table>
         
-        <p style="margin-top: 24px; font-size: 0.9rem; color: var(--color-outline);">💡 Custom shortcuts can be customized dynamically using the interactive recorder button under <strong>Help > Settings > Keyboard Shortcuts</strong>.</p>
+        <p style="margin-top: 24px; font-size: 0.9rem; color: var(--color-outline);">💡 Custom shortcuts can be customized dynamically using the interactive recorder button under <strong>File > Settings > Keyboard Shortcuts</strong>.</p>
       </div>
     </div>
   </section>
@@ -1043,6 +1100,7 @@
       <p style="font-size: 0.8rem; color: var(--color-outline); margin-bottom: 24px;">Void is not affiliated with the official gopass development team, but wraps its secure CLI output.</p>
       <div class="footer-links">
         <a href="https://github.com/duhruh/void">GitHub Repository</a>
+        <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry</a>
         <a href="https://github.com/gopasspw/gopass">gopass Project</a>
         <a href="#features">Features</a>
         <a href="#install">Install</a>

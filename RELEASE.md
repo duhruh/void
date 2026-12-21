@@ -24,7 +24,7 @@ This document is the single source of truth for cutting, verifying, and publishi
 - **`npm version <patch|minor|major> --no-git-tag-version`**
   Bumps `package.json` and `package-lock.json` without creating a local tag or pushing directly to `main`. There is no manual version-sync script or `docs/update.json` anymore: the landing page (`docs/index.html`) uses stable `/releases/latest/download/` links, `README.md` uses a dynamic GitHub Release badge, and **Velopack** generates its own `releases.<channel>.json` manifests on each GitHub Release. The version bump goes through a release PR, and the `vX.Y.Z` tag is created on `main` after the PR is squash-merged.
 - **`node scripts/capture-screenshots.js`**
-  Playwright script that loads the built renderer (`dist/index.html`) with mocked IPC APIs to regenerate `docs/assets/{dashboard,void-drop,quick-access,pwgen}.png`. Run `npm run build` first whenever UI changes warrant refreshed screenshots.
+  Playwright script that loads the built renderer (`dist/index.html`) with mocked IPC APIs (and HiDPI dark-mode contexts) to regenerate all 9 screenshots in `docs/assets/`: `dashboard.png`, `void-drop.png`, `pinentry-settings.png`, `quick-access.png`, `pwgen.png`, `pinentry.png`, `pinentry-create.png`, `pinentry-confirm.png`, and `update-splash.png`. Run `npm run build` first whenever UI changes warrant refreshed screenshots.
 - **`.github/workflows/build-and-release.yml`**
   GitHub Actions workflow triggered automatically when a `v*` tag is pushed. Across four Velopack channels (`win`, `osx-arm64`, `osx-x64`, `linux`) on three OS runners (`windows-latest`, `macos-latest`, `ubuntu-latest`), it runs `npm run test`, builds the app (`npm run build`), packages an unpacked directory via `electron-builder --dir`, installs .NET 8 + `vpk`, pulls the previous release via `vpk download github` for binary delta patching, packs installers + `.nupkg` full/delta packages + `releases.<channel>.json` manifests via `vpk pack`, and publishes everything atomically to GitHub Releases via `softprops/action-gh-release`.
 
@@ -75,7 +75,7 @@ Skip this step if there are no visible UI changes. Otherwise, after `npm run bui
 node scripts/capture-screenshots.js
 ```
 
-Inspect the generated files in `docs/assets/` (`dashboard.png`, `void-drop.png`, `quick-access.png`, `pwgen.png`). If they look good, include them in the release PR commit in Step 3 (do not commit directly to `main`).
+Inspect the generated files in `docs/assets/` (`dashboard.png`, `void-drop.png`, `pinentry-settings.png`, `quick-access.png`, `pwgen.png`, `pinentry.png`, `pinentry-create.png`, `pinentry-confirm.png`, `update-splash.png`). If they look good, include them in the release PR commit in Step 3 (do not commit directly to `main`).
 
 ### 3. Bump Version & Open Release PR
 
