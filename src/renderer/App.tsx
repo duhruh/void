@@ -172,7 +172,7 @@ export default function App() {
     return (
       <ThemeProvider theme={muiTheme}>
         <CssBaseline />
-        <UpdateSplash isDarkMode={isDarkMode} />
+        <UpdateSplash isDarkMode={isDarkMode} config={config} />
       </ThemeProvider>
     );
   }
