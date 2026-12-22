@@ -53,6 +53,16 @@ export interface UpdateManagerLike {
   ): void;
 }
 
+export const DEFAULT_MIN_SPLASH_MS = 1600;
+const SPLASH_OUTRO_READY_MS = 350;
+const SPLASH_OUTRO_ERROR_MS = 500;
+const SPLASH_OUTRO_DOWNLOAD_ERROR_MS = 600;
+
+export interface BootUpdateCheckOptions {
+  waitForSplashVisible?: () => Promise<void>;
+  minDisplayMs?: number;
+}
+
 export interface VoidUpdaterDeps {
   createManager?: (url: string, timeoutMs: number) => UpdateManagerLike | null;
   getAppVersion?: () => string;
@@ -63,6 +73,7 @@ export interface VoidUpdaterDeps {
   onBeforeQuit?: () => void;
   feedUrl?: string;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
 
 const defaultSleep = (ms: number) =>
@@ -253,6 +264,7 @@ export class VoidUpdater {
   private pendingAsset: VelopackAsset | null = null;
   private updateAppliedOnExit = false;
   private activeDownload: Promise<UpdateStatus> | null = null;
+  private bootCheckPromise: Promise<{ shouldRestart: boolean }> | null = null;
   private previewRunning = false;
   private readonly listeners = new Set<(status: UpdateStatus) => void>();
 
@@ -275,6 +287,7 @@ export class VoidUpdater {
         deps.feedUrl ??
         (process.env.VOID_UPDATE_URL || DEFAULT_UPDATE_FEED_URL),
       sleep: deps.sleep ?? defaultSleep,
+      now: deps.now ?? (() => Date.now()),
     };
 
     this.status = {
@@ -339,7 +352,36 @@ export class VoidUpdater {
     config?: AppConfig,
     options?: { autoDownload?: boolean; timeoutMs?: number }
   ): Promise<UpdateStatus> {
+    if (this.bootCheckPromise) {
+      await this.bootCheckPromise;
+      return this.getStatus();
+    }
+    return this.performCheckForUpdates(config, options);
+  }
+
+  private buildStatusSnapshot(partial: Partial<UpdateStatus>): UpdateStatus {
+    return {
+      ...this.status,
+      currentVersion: this.safeVersion(),
+      ...partial,
+    };
+  }
+
+  private async performCheckForUpdates(
+    config?: AppConfig,
+    options?: {
+      autoDownload?: boolean;
+      timeoutMs?: number;
+      checkingMessage?: string;
+      deferTerminalEmit?: boolean;
+    }
+  ): Promise<UpdateStatus> {
     const timeoutMs = options?.timeoutMs ?? 10000;
+    const checkingMessage = options?.checkingMessage ?? 'Checking for updates...';
+    const emitTerminal = (partial: Partial<UpdateStatus>): UpdateStatus =>
+      options?.deferTerminalEmit
+        ? this.buildStatusSnapshot(partial)
+        : this.emit(partial);
 
     if (this.isSimulationMode(config)) {
       this.emit({
@@ -348,7 +390,7 @@ export class VoidUpdater {
         error: undefined,
         isSimulated: true,
         isManagedInstall: true,
-        message: 'Checking for updates...',
+        message: checkingMessage,
       });
       await this.deps.sleep(450);
       this.pendingUpdate = null;
@@ -370,7 +412,7 @@ export class VoidUpdater {
 
     const manager = this.createActiveManager(timeoutMs);
     if (!manager) {
-      return this.emit({
+      return emitTerminal({
         phase: 'up-to-date',
         targetVersion: undefined,
         progress: undefined,
@@ -402,7 +444,7 @@ export class VoidUpdater {
       error: undefined,
       isSimulated: false,
       isManagedInstall: true,
-      message: 'Checking for updates...',
+      message: checkingMessage,
     });
 
     try {
@@ -415,7 +457,7 @@ export class VoidUpdater {
       if (!updateInfo) {
         this.pendingUpdate = null;
         this.pendingAsset = null;
-        return this.emit({
+        return emitTerminal({
           phase: 'up-to-date',
           targetVersion: undefined,
           progress: undefined,
@@ -447,7 +489,7 @@ export class VoidUpdater {
     } catch (err: any) {
       const errorMsg = err?.message || String(err);
       console.error('Update check failed:', errorMsg);
-      return this.emit({
+      return emitTerminal({
         phase: 'error',
         progress: undefined,
         error: errorMsg,
@@ -656,56 +698,122 @@ export class VoidUpdater {
    * Uses a short timeout so offline launches never stall.
    */
   async runBootUpdateCheck(
-    config: AppConfig
+    config: AppConfig,
+    options?: BootUpdateCheckOptions
   ): Promise<{ shouldRestart: boolean }> {
-    if (!this.isSimulationMode(config) && !this.deps.isPackaged() && !process.env.VOID_UPDATE_URL) {
-      this.emit({
-        phase: 'up-to-date',
-        isManagedInstall: false,
-        message: 'Opening your vault...',
+    if (this.bootCheckPromise) {
+      return this.bootCheckPromise;
+    }
+
+    this.bootCheckPromise = (async () => {
+      const minDisplayMs = options?.minDisplayMs ?? DEFAULT_MIN_SPLASH_MS;
+      let splashVisibleAt: number | null = null;
+      const recordSplashVisible = () => {
+        splashVisibleAt = this.deps.now();
+      };
+      const splashVisiblePromise = options?.waitForSplashVisible
+        ? options.waitForSplashVisible().then(recordSplashVisible, recordSplashVisible)
+        : (() => {
+            recordSplashVisible();
+            return Promise.resolve();
+          })();
+
+      const waitForMinimumLoading = async (outroMs: number) => {
+        await splashVisiblePromise;
+        const visibleSince = splashVisibleAt ?? this.deps.now();
+        const targetLoadingMs = Math.max(0, minDisplayMs - outroMs);
+        const remaining = Math.max(0, targetLoadingMs - (this.deps.now() - visibleSince));
+        if (remaining > 0) {
+          await this.deps.sleep(remaining);
+        }
+      };
+
+      if (!this.isSimulationMode(config) && !this.deps.isPackaged() && !process.env.VOID_UPDATE_URL) {
+        this.emit({
+          phase: 'checking',
+          targetVersion: undefined,
+          progress: undefined,
+          error: undefined,
+          isSimulated: false,
+          isManagedInstall: false,
+          message: 'Loading Void...',
+        });
+        await waitForMinimumLoading(SPLASH_OUTRO_READY_MS);
+        this.emit({
+          phase: 'up-to-date',
+          targetVersion: undefined,
+          progress: undefined,
+          error: undefined,
+          isSimulated: false,
+          isManagedInstall: false,
+          message: 'Opening your vault...',
+        });
+        await this.deps.sleep(SPLASH_OUTRO_READY_MS);
+        return { shouldRestart: false };
+      }
+
+      const checkResult = await this.performCheckForUpdates(config, {
+        timeoutMs: 6000,
+        checkingMessage: 'Loading Void...',
+        deferTerminalEmit: true,
       });
-      await this.deps.sleep(450);
-      return { shouldRestart: false };
-    }
 
-    const checkResult = await this.checkForUpdates(config, { timeoutMs: 6000 });
-
-    if (checkResult.phase === 'ready') {
-      await this.applyUpdateAndRestart(config);
-      return { shouldRestart: true };
-    }
-
-    if (checkResult.phase === 'available') {
-      const downloadResult = await this.downloadUpdate(config);
-      if (downloadResult.phase === 'ready') {
+      if (checkResult.phase === 'ready') {
         await this.applyUpdateAndRestart(config);
         return { shouldRestart: true };
       }
-      this.emit({
-        phase: 'error',
-        error: downloadResult.error,
-        message: 'Could not update — opening your vault...',
-      });
-      await this.deps.sleep(600);
-      return { shouldRestart: false };
-    }
 
-    if (checkResult.phase === 'error') {
-      this.emit({
-        phase: 'error',
-        error: checkResult.error,
-        message: 'Offline — opening your vault...',
-      });
-      await this.deps.sleep(500);
-      return { shouldRestart: false };
-    }
+      if (checkResult.phase === 'available') {
+        const downloadResult = await this.downloadUpdate(config);
+        if (downloadResult.phase === 'ready') {
+          await this.applyUpdateAndRestart(config);
+          return { shouldRestart: true };
+        }
+        this.emit({
+          phase: 'error',
+          error: downloadResult.error,
+          isSimulated: downloadResult.isSimulated,
+          isManagedInstall: downloadResult.isManagedInstall,
+          message: 'Could not update — opening your vault...',
+        });
+        await this.deps.sleep(SPLASH_OUTRO_DOWNLOAD_ERROR_MS);
+        return { shouldRestart: false };
+      }
 
-    this.emit({
-      phase: 'up-to-date',
-      message: 'Opening your vault...',
-    });
-    await this.deps.sleep(350);
-    return { shouldRestart: false };
+      if (checkResult.phase === 'error') {
+        await waitForMinimumLoading(SPLASH_OUTRO_ERROR_MS);
+        this.emit({
+          phase: 'error',
+          targetVersion: undefined,
+          progress: undefined,
+          error: checkResult.error,
+          isSimulated: checkResult.isSimulated,
+          isManagedInstall: checkResult.isManagedInstall,
+          message: 'Offline — opening your vault...',
+        });
+        await this.deps.sleep(SPLASH_OUTRO_ERROR_MS);
+        return { shouldRestart: false };
+      }
+
+      await waitForMinimumLoading(SPLASH_OUTRO_READY_MS);
+      this.emit({
+        phase: 'up-to-date',
+        targetVersion: undefined,
+        progress: undefined,
+        error: undefined,
+        isSimulated: checkResult.isSimulated,
+        isManagedInstall: checkResult.isManagedInstall,
+        message: 'Opening your vault...',
+      });
+      await this.deps.sleep(SPLASH_OUTRO_READY_MS);
+      return { shouldRestart: false };
+    })();
+
+    try {
+      return await this.bootCheckPromise;
+    } finally {
+      this.bootCheckPromise = null;
+    }
   }
 
   /**

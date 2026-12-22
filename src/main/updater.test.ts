@@ -250,6 +250,186 @@ describe('VoidUpdater', () => {
     expect(quit).not.toHaveBeenCalled();
   });
 
+  it('holds splash for minimum visible duration after ready-to-show when up to date', async () => {
+    let clock = 0;
+    const sleeps: number[] = [];
+    const emitted: Array<{ phase: string; message: string; at: number }> = [];
+    let resolveVisible!: () => void;
+    const visiblePromise = new Promise<void>((resolve) => {
+      resolveVisible = resolve;
+    });
+
+    const manager = makeFakeManager({
+      checkForUpdatesAsync: vi.fn().mockImplementation(async () => {
+        clock += 200; // Fast network response before splash even finishes loading
+        resolveVisible();
+        return null;
+      }),
+    });
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.1.6',
+      createManager: () => manager,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+    });
+
+    updater.onStatusChange((s) => emitted.push({ phase: s.phase, message: s.message, at: clock }));
+
+    const result = await updater.runBootUpdateCheck(makeConfig(false), {
+      waitForSplashVisible: () => visiblePromise,
+      minDisplayMs: 1600,
+    });
+
+    expect(result.shouldRestart).toBe(false);
+    expect(emitted).toEqual([
+      { phase: 'checking', message: 'Loading Void...', at: 0 },
+      { phase: 'up-to-date', message: 'Opening your vault...', at: 1450 },
+    ]);
+    // 1600 - 350 outro = 1250 loading wait, then 350 outro
+    expect(sleeps).toEqual([1250, 350]);
+  });
+
+  it('adds no extra loading delay when update check already exceeded minimum loading window', async () => {
+    let clock = 0;
+    const sleeps: number[] = [];
+    let resolveVisible!: () => void;
+    const visiblePromise = new Promise<void>((resolve) => {
+      resolveVisible = resolve;
+    });
+    const manager = makeFakeManager({
+      checkForUpdatesAsync: vi.fn().mockImplementation(async () => {
+        resolveVisible();
+        await visiblePromise; // Runs after updater's visibility listener records t = 0
+        clock += 2000;
+        return null;
+      }),
+    });
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.1.6',
+      createManager: () => manager,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+    });
+
+    const result = await updater.runBootUpdateCheck(makeConfig(false), {
+      waitForSplashVisible: () => visiblePromise,
+      minDisplayMs: 1600,
+    });
+
+    expect(result.shouldRestart).toBe(false);
+    expect(sleeps).toEqual([350]);
+  });
+
+  it('skips minimum loading delay when an update is available on boot', async () => {
+    let clock = 0;
+    const sleeps: number[] = [];
+    const emitted: string[] = [];
+    const updateInfo = makeFakeUpdateInfo('2.0.0');
+    const manager = makeFakeManager({
+      checkForUpdatesAsync: vi.fn().mockResolvedValue(updateInfo),
+      downloadUpdateAsync: vi.fn().mockResolvedValue(undefined),
+    });
+    const quit = vi.fn();
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.1.6',
+      createManager: () => manager,
+      onBeforeQuit: vi.fn(),
+      quit,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+    });
+
+    updater.onStatusChange((s) => emitted.push(`${s.phase}:${s.message}`));
+
+    const result = await updater.runBootUpdateCheck(makeConfig(false), {
+      waitForSplashVisible: () => Promise.resolve(),
+      minDisplayMs: 1600,
+    });
+
+    expect(result.shouldRestart).toBe(true);
+    expect(sleeps).toEqual([]);
+    expect(emitted[0]).toBe('checking:Loading Void...');
+    expect(emitted).toContain('available:Update v2.0.0 available');
+    expect(quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows neutral loading cycle for minimum visible time in unmanaged dev mode', async () => {
+    let clock = 0;
+    const sleeps: number[] = [];
+    const emitted: Array<{ phase: string; message: string; at: number }> = [];
+
+    const updater = new VoidUpdater({
+      isPackaged: () => false,
+      getAppVersion: () => '1.1.6',
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+    });
+
+    updater.onStatusChange((s) => emitted.push({ phase: s.phase, message: s.message, at: clock }));
+
+    const result = await updater.runBootUpdateCheck(makeConfig(false), {
+      waitForSplashVisible: () => Promise.resolve(),
+      minDisplayMs: 1600,
+    });
+
+    expect(result.shouldRestart).toBe(false);
+    expect(emitted).toEqual([
+      { phase: 'checking', message: 'Loading Void...', at: 0 },
+      { phase: 'up-to-date', message: 'Opening your vault...', at: 1250 },
+    ]);
+    expect(sleeps).toEqual([1250, 350]);
+  });
+
+  it('reuses in-flight boot check when checkForUpdates is called concurrently', async () => {
+    let resolveCheck!: (val: null) => void;
+    const checkPromise = new Promise<null>((resolve) => {
+      resolveCheck = resolve;
+    });
+    const manager = makeFakeManager({
+      checkForUpdatesAsync: vi.fn().mockReturnValue(checkPromise),
+    });
+    const emittedMessages: string[] = [];
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.1.6',
+      createManager: () => manager,
+      sleep: noSleep,
+    });
+
+    updater.onStatusChange((s) => emittedMessages.push(s.message));
+
+    const bootPromise = updater.runBootUpdateCheck(makeConfig(false));
+    const concurrentCheck = updater.checkForUpdates(makeConfig(false));
+
+    resolveCheck(null);
+    const [bootResult, status] = await Promise.all([bootPromise, concurrentCheck]);
+
+    expect(bootResult.shouldRestart).toBe(false);
+    expect(status.phase).toBe('up-to-date');
+    expect(manager.checkForUpdatesAsync).toHaveBeenCalledTimes(1);
+    expect(emittedMessages).not.toContain('Checking for updates...');
+    expect(emittedMessages).toEqual(['Loading Void...', 'Opening your vault...']);
+  });
+
   it('supports developer simulation mode end-to-end', async () => {
     const relaunch = vi.fn();
     const exit = vi.fn();

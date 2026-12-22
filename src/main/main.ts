@@ -60,6 +60,7 @@ let pinentryServer: PinentryServer | null = null;
 let pendingPinentryResolve: ((res: PinentryResponse) => void) | null = null;
 let activePinentryRequest: PinentryRequest | null = null;
 let splashWindow: BrowserWindow | null = null;
+let splashReadyPromise: Promise<void> | null = null;
 let tray: Tray | null = null;
 let currentConfig: AppConfig;
 const voidUpdater = new VoidUpdater();
@@ -362,11 +363,14 @@ function createSplashWindow(useDevServer: boolean, isPreview = false): BrowserWi
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.show();
     splashWindow.focus();
+    if (!splashReadyPromise) {
+      splashReadyPromise = Promise.resolve();
+    }
     return splashWindow;
   }
 
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
-  splashWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 340,
     height: 380,
     frame: false,
@@ -386,27 +390,51 @@ function createSplashWindow(useDevServer: boolean, isPreview = false): BrowserWi
       nodeIntegration: false,
     },
   });
+  splashWindow = win;
+
+  let resolveReady!: () => void;
+  let readySettled = false;
+  let safetyTimer: NodeJS.Timeout | null = null;
+  const markSplashReady = () => {
+    if (readySettled) return;
+    readySettled = true;
+    if (safetyTimer) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    resolveReady();
+  };
+
+  splashReadyPromise = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  safetyTimer = setTimeout(markSplashReady, 2000);
 
   const devServerUrl = 'http://localhost:5173/#/splash';
   const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}#/splash`;
 
   if (useDevServer && !app.isPackaged) {
-    splashWindow.loadURL(devServerUrl);
+    win.loadURL(devServerUrl);
   } else {
-    splashWindow.loadURL(localFilePath);
+    win.loadURL(localFilePath);
   }
 
-  splashWindow.once('ready-to-show', () => {
-    if (splashWindow && !splashWindow.isDestroyed()) {
-      splashWindow.show();
+  win.once('ready-to-show', () => {
+    if (splashWindow === win && !win.isDestroyed()) {
+      win.show();
     }
+    markSplashReady();
   });
 
-  splashWindow.on('closed', () => {
-    splashWindow = null;
+  win.on('closed', () => {
+    if (splashWindow === win) {
+      splashWindow = null;
+      splashReadyPromise = null;
+    }
+    markSplashReady();
   });
 
-  return splashWindow;
+  return win;
 }
 
 function closeSplashWindow() {
@@ -414,6 +442,7 @@ function closeSplashWindow() {
     splashWindow.close();
   }
   splashWindow = null;
+  splashReadyPromise = null;
 }
 
 function createPwgenWindow(useDevServer: boolean) {
@@ -1319,7 +1348,9 @@ app.whenReady().then(async () => {
   }
 
   if (showSplash) {
-    const bootResult = await voidUpdater.runBootUpdateCheck(currentConfig);
+    const bootResult = await voidUpdater.runBootUpdateCheck(currentConfig, {
+      waitForSplashVisible: () => splashReadyPromise ?? Promise.resolve(),
+    });
     if (bootResult.shouldRestart) {
       return;
     }
