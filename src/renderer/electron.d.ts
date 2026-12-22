@@ -2,6 +2,7 @@ import type { SecretData } from '../main/gopass';
 import type { AppConfig } from '../main/config';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
+import type { SecurityPostureReport } from '../main/securityPosture';
 import type { UpdateStatus } from '../main/updater';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 
@@ -85,6 +86,9 @@ declare global {
       respond(response: PinentryResponse): Promise<void>;
       getStatus(): Promise<PinentryStatus>;
       testPrompt(): Promise<{ ok: boolean; error?: string }>;
+    };
+    security?: {
+      getPostureAudit(): Promise<SecurityPostureReport>;
     };
   }
 }
