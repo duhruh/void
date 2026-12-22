@@ -5,7 +5,7 @@
 <h1 align="center">Void</h1>
 
 <p align="center">
-  <strong>A premium, secure, Material Design 3 cross-platform GUI wrapper for the <a href="https://github.com/gopasspw/gopass">gopass</a> CLI.</strong>
+  <strong>A premium, secure, elegant cross-platform GUI wrapper for the <a href="https://github.com/gopasspw/gopass">gopass</a> CLI.</strong>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 
 ---
 
-Void is a beautiful, secure, frameless desktop client for `gopass`. Written in Electron, React, and TypeScript (with a zero-dependency Go pinentry companion), it is designed from the ground up to follow modern **Material Design 3** aesthetics, featuring dynamic HSL-based color themes, glassmorphism panel overlays, and smooth micro-animations.
+Void is a beautiful, secure, frameless desktop client for `gopass`. Written in Electron, React, and TypeScript (with a zero-dependency Go pinentry companion), it is designed from the ground up with a refined, modern aesthetic—featuring dynamic HSL-based color themes, glassmorphism panel overlays, and smooth micro-animations.
 
 Void prioritizes security—enforcing screen-capture and recording protection out of the box—while delivering a frictionless workflow with global search hotkeys, a custom password generator overlay, a Void-themed GPG pinentry prompt, atomic Velopack delta updates, and automatic background Git synchronization.
 
@@ -26,7 +26,7 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
 
 ## ✨ Features
 
-- **🔐 Void Pinentry (`pinentry-void`)**: Bundled, zero-dependency Go Assuan pinentry shim that replaces outdated OS GPG prompts for `gopass`, `git`, and `gpg` with a matching glassmorphic MD3 popup—featuring auto-provisioning with `gpg-agent --gpgconf-test` rollback, ephemeral `--pinentry-only` auto-launch, smart OS/headless fallback, hardened localhost token IPC, Caps Lock warnings, and a live passphrase quality meter. See the dedicated **[Void Pinentry README](pinentry/README.md)** for full details and architecture diagrams.
+- **🔐 Void Pinentry (`pinentry-void`)**: Bundled, zero-dependency Go Assuan pinentry shim that replaces outdated OS GPG prompts for `gopass`, `git`, and `gpg` with a matching glassmorphic popup—featuring auto-provisioning with `gpg-agent --gpgconf-test` rollback, ephemeral `--pinentry-only` auto-launch, smart OS/headless fallback, hardened localhost token IPC, Caps Lock warnings, and a live passphrase quality meter. See the dedicated **[Void Pinentry README](pinentry/README.md)** for full details and architecture diagrams.
 - **🔍 Quick Access Search Overlay**: Toggle a Raycast/Alfred-like floating bar using `Ctrl+Shift+P` (`Cmd+Shift+P`) to fuzzy-search and copy passwords, usernames, and TOTP codes instantly.
 - **⚡ Fast & Instant Secret Creation**:
   - **Quick Create Popup** (`Ctrl+N` / `Ctrl+Shift+N` in-app): A persistent, draggable floating popup that stays open when clicking back to your browser, with side-by-side domain & username fields matching `gopass new` defaults (`websites/` & `pins/` prefixes handled automatically), 24-char passwords with one-click Special characters / Passphrase / PIN toggles, duplicate warnings, Full Editor handoff, and automatic sync.
@@ -41,7 +41,7 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
 - **⚡ Fully Custom Shortcuts**: Record key combinations directly under **File > Settings** to customize all global and inside-Quick-Access hotkeys.
 - **🔁 Auto Git Sync**: Triggers automated Git push/pull syncs with remote repositories on write operations.
 - **🔒 Screen-Capture Protection**: Enforces OS-level content protection policies preventing screen recorders, video calls, or screenshots from capturing secret details or passphrase prompts.
-- **🎨 Dynamic MD3 Theming & Onboarding**: Light, Dark, and System theme modes with customizable HSL seed accents, plus controls to show/hide the Dashboard on launch and start Void at login.
+- **🎨 Dynamic Theming & Onboarding**: Light, Dark, and System theme modes with customizable HSL seed accents, plus controls to show/hide the Dashboard on launch and start Void at login.
 
 ---
 

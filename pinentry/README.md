@@ -5,7 +5,7 @@
 <h1 align="center">Void Pinentry (<code>pinentry-void</code>)</h1>
 
 <p align="center">
-  <strong>A secure, zero-dependency Go Assuan pinentry shim that brings Material Design 3 passphrase prompts to <code>gopass</code>, <code>git</code>, and GnuPG.</strong>
+  <strong>A secure, zero-dependency Go Assuan pinentry shim that brings elegant passphrase prompts to <code>gopass</code>, <code>git</code>, and GnuPG.</strong>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 ---
 
-**Void Pinentry** (`pinentry-void`) is a lightweight, static Go binary bundled with [Void Desktop](../README.md). It implements the standard GnuPG Assuan pinentry protocol over `stdin`/`stdout` and relays interactive prompts (`GETPIN`, `CONFIRM`, `MESSAGE`) to Void's frameless, glassmorphic Material Design 3 popup window—giving every `gopass`, `git commit -S`, and `gpg` command the same polished, secure experience as the desktop app.
+**Void Pinentry** (`pinentry-void`) is a lightweight, static Go binary bundled with [Void Desktop](../README.md). It implements the standard GnuPG Assuan pinentry protocol over `stdin`/`stdout` and relays interactive prompts (`GETPIN`, `CONFIRM`, `MESSAGE`) to Void's frameless, glassmorphic popup window—giving every `gopass`, `git commit -S`, and `gpg` command the same polished, secure experience as the desktop app.
 
 No more dated modal dialogs or broken terminal prompts when signing commits, decrypting secrets, or managing GPG keys.
 
@@ -27,7 +27,7 @@ No more dated modal dialogs or broken terminal prompts when signing commits, dec
 
 ## ✨ Features & Security Highlights
 
-- **🎨 Unified Material Design 3 UI**: Glassmorphism prompt card that inherits your Void theme mode (Light / Dark / System) and dynamic accent colors, centered automatically on whichever monitor holds your cursor.
+- **🎨 Unified Void UI**: Glassmorphism prompt card that inherits your Void theme mode (Light / Dark / System) and dynamic accent colors, centered automatically on whichever monitor holds your cursor.
 - **🔒 OS Screen-Capture Protection**: Uses Electron's `setContentProtection` so screen recorders, video calls, and screenshot tools cannot capture your passphrase prompt.
 - **⚡ Zero-Config Auto-Provisioning**: Void installs `pinentry-void` to a stable per-user path, records your previous `pinentry-program`, updates `gpg-agent.conf`, and verifies the config with `gpg-agent --gpgconf-test`—rolling back immediately if validation fails.
 - **🚀 Ephemeral Auto-Launch (`--pinentry-only`)**: When Void isn't running in the tray, `pinentry-void` spawns a minimal, temporary Void instance just for the prompt, reuses it across commands in the same Assuan session, and shuts it down cleanly on `BYE` (with a 5-minute idle safeguard).
@@ -37,7 +37,7 @@ No more dated modal dialogs or broken terminal prompts when signing commits, dec
   - Per-launch 256-bit random hex token (`crypto.randomBytes(32)`) saved in `pinentry-runtime.json` with `0600` permissions and checked using constant-time comparison (`crypto.timingSafeEqual`).
   - 64 KB maximum message size and serialized prompt queue so concurrent `gpg` invocations never clobber one another.
   - Raw and percent-encoded passphrase byte slices are explicitly zeroed in Go memory immediately after writing to `gpg-agent`.
-- **⌨️ Thoughtful UX Details**: Passphrase visibility toggle, live Caps Lock warning chip, inline Assuan error banners with shake feedback, repeat-passphrase mismatch validation, live MD3 quality meter (`SETQUALITYBAR`), mnemonic-stripped custom button labels, and full `Enter` / `Escape` keyboard support.
+- **⌨️ Thoughtful UX Details**: Passphrase visibility toggle, live Caps Lock warning chip, inline Assuan error banners with shake feedback, repeat-passphrase mismatch validation, live quality meter (`SETQUALITYBAR`), mnemonic-stripped custom button labels, and full `Enter` / `Escape` keyboard support.
 - **🧹 Clean Uninstall Restoration**: `pinentry-void --cleanup-uninstall` removes Void's managed entry from `gpg-agent.conf`, restores your previous `pinentry-program` if it still exists, and reloads `gpg-agent` (wired automatically into Velopack's Windows uninstall hook).
 - **🪶 Pure Go, Zero Dependencies**: Standard library only (`CGO_ENABLED=0`), producing a fast, self-contained binary with `-trimpath -ldflags="-s -w"` (and `-H=windowsgui` on Windows so no console window flashes).
 
@@ -75,7 +75,7 @@ flowchart LR
     Agent <-->|Assuan over stdin/stdout| Shim["pinentry-void (Go)"]
     Shim -->|"Headless Linux?"| Fallback["System Fallback Pinentry"]
     Shim <-->|"127.0.0.1 TCP + 256-bit token"| Server["Void PinentryServer"]
-    Server <-->|"Electron IPC"| Popup["PinentryPopup (MD3 UI)"]
+    Server <-->|"Electron IPC"| Popup["PinentryPopup (Void UI)"]
     Shim -.->|"If closed & autoLaunch=true"| Spawn["Void --pinentry-only"]
     Spawn -.-> Server
 ```
@@ -140,7 +140,7 @@ If Void cannot display a GUI prompt, `pinentry-void` checks your saved `previous
 | `SETTITLE`, `SETDESC`, `SETPROMPT`, `SETERROR` | Percent-decoded UTF-8 strings; `SETERROR` is automatically cleared after `GETPIN` / `CONFIRM` / `MESSAGE` |
 | `SETOK`, `SETCANCEL`, `SETNOTOK` | Custom button labels (GTK/Qt `_` mnemonics automatically stripped in the UI) |
 | `SETREPEAT`, `SETREPEATERROR` | Second passphrase input with live mismatch validation |
-| `SETQUALITYBAR`, `SETQUALITYBAR_TT` | Renders the Material Design 3 passphrase strength meter |
+| `SETQUALITYBAR`, `SETQUALITYBAR_TT` | Renders the passphrase strength meter |
 | `SETKEYINFO` | Passed through to the prompt request and buffered for fallback replay |
 | `GETINFO` | Supports `pid`, `version`, `flavor` (`void`), and `ttyinfo` |
 | `GETPIN`, `CONFIRM`, `MESSAGE` | Dispatched to Void's `PinentryPopup` (or fallback) with proper Assuan `ERR` codes (`83886179`, `83886357`) |

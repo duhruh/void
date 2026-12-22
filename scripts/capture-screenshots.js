@@ -101,7 +101,7 @@ async function capture() {
             url: 'https://github.com/duhruh/void',
             created: '2026-12-21',
           },
-          rawBody: `## Secure Notes\nThis is a secure note for **${secretPath}**.\n- Markdown notes render right inside the inspector.\n- Custom Material Design 3 accents apply automatically.`,
+          rawBody: `## Secure Notes\nThis is a secure note for **${secretPath}**.\n- Markdown notes render right inside the inspector.\n- Custom dynamic theme accents apply automatically.`,
         }),
         insertSecret: () => Promise.resolve(),
         quickCreateSecret: () => Promise.resolve(),

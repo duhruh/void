@@ -1273,7 +1273,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       {/* Rest of the Dashboard layout */}
       <Box className="window-content" sx={{ display: 'flex', flex: 1, overflow: 'hidden', backgroundColor: 'var(--color-surface-variant)' }}>
         
-        {/* Navigation Rail (M3 Sidebar) */}
+        {/* Navigation Rail (Sidebar) */}
         <Box
           sx={{
             width: '56px',
@@ -2440,7 +2440,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           <Typography variant="h6" sx={{ fontWeight: 600 }}>Void</Typography>
           <Typography variant="body2" sx={{ color: 'var(--color-outline)' }}>Version {config.version}</Typography>
           <Typography variant="body2" align="center">
-            A beautiful, secure, Material Design 3 cross-platform GUI wrapper for the gopass CLI.
+            A beautiful, secure, cross-platform GUI wrapper for the gopass CLI.
           </Typography>
         </DialogContent>
         <DialogActions sx={{ padding: '16px' }}>
