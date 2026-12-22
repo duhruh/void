@@ -4,6 +4,7 @@ import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
 import type { SecurityPostureReport } from '../main/securityPosture';
 import type { UpdateStatus } from '../main/updater';
+import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 import type { SecretField } from '../main/clipboardSecurity';
 
@@ -82,7 +83,11 @@ declare global {
       sign(payload: string): Promise<string>;
       signDetached(payloadBase64: string): Promise<string>;
       encrypt(payloadBase64: string, recipientKeyId: string): Promise<string>;
-      readFileBase64(filePath: string): Promise<string>;
+    };
+    fileTokens: {
+      selectFile(): Promise<FileTokenInfo | null>;
+      readBase64(token: string): Promise<string>;
+      release(token: string): Promise<void>;
     };
     pinentry: {
       onPrompt(callback: (req: PinentryRequest) => void): () => void;

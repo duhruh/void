@@ -36,7 +36,9 @@ import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import BuildIcon from '@mui/icons-material/BuildOutlined';
 import SendIcon from '@mui/icons-material/SwapHorizOutlined';
 import { AppConfig, VoidDropRecord } from '../../main/config';
+import type { FileTokenInfo } from '../../main/fileTokenStore';
 import {
+  base64ToBytes,
   generateAesKeyHex,
   generateSecureId,
   prepareGpgArtifacts,
@@ -74,6 +76,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const [mode, setMode] = useState<'text' | 'file'>('text');
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [selectedFileToken, setSelectedFileToken] = useState<FileTokenInfo | null>(null);
   const [gpgSign, setGpgSign] = useState(false);
   const [gpgEncrypt, setGpgEncrypt] = useState(false);
   const [gpgKeys, setGpgKeys] = useState<Array<{ keyId: string; uid: string }>>([]);
@@ -144,7 +147,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           expiresAt: d.expiresAt,
           url: d.url,
           status: d.status,
-          filePath: d.filePath,
+          fileToken: isConsumed ? undefined : d.fileToken,
           // Purge sensitive text/prepared payloads once consumed
           text: isConsumed ? undefined : d.text,
           preparedGpgPayload: isConsumed ? undefined : d.preparedGpgPayload,
@@ -199,6 +202,14 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     [persistDrops]
   );
 
+  const releaseUnusedToken = useCallback((token: string | undefined, remaining: ActiveDrop[]) => {
+    if (!token) return;
+    const stillUsed = remaining.some((d) => d.fileToken === token && d.status !== 'consumed');
+    if (!stillUsed) {
+      window.fileTokens?.release(token).catch(() => {});
+    }
+  }, []);
+
   const handleDropDelivered = useCallback(
     (sessionId: string) => {
       const current = activeDropsRef.current.find((d) => d.sessionId === sessionId);
@@ -215,6 +226,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           progress: consumed ? 100 : undefined,
           consumedAt: consumed ? Date.now() : d.consumedAt,
           lastError: undefined,
+          fileToken: consumed ? undefined : d.fileToken,
           text: consumed ? undefined : d.text,
           preparedGpgPayload: consumed ? undefined : d.preparedGpgPayload,
         };
@@ -223,9 +235,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       setActiveDrops(next);
       persistDrops(next);
 
+      if (consumed && current?.fileToken) {
+        releaseUnusedToken(current.fileToken, next);
+      }
+
       return { accessCount: nextCount, maxAccess: max, consumed };
     },
-    [persistDrops]
+    [persistDrops, releaseUnusedToken]
   );
 
   const getOrCreateManager = useCallback(() => {
@@ -248,7 +264,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           onSignalingStatus: (status) => {
             setSignalingStatus(status);
           },
-          readFileBase64: (filePath) => window.gpg.readFileBase64(filePath),
+          readFileByToken: (fileToken) => window.fileTokens.readBase64(fileToken),
         },
       });
     }
@@ -501,15 +517,52 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     e.stopPropagation();
     setDragActive(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      if (selectedFileToken) {
+        window.fileTokens?.release(selectedFileToken.token).catch(() => {});
+        setSelectedFileToken(null);
+      }
       setFile(e.dataTransfer.files[0]);
     }
   };
 
+  const handleBrowseFile = async () => {
+    if (window.fileTokens?.selectFile) {
+      setFormError(null);
+      try {
+        const picked = await window.fileTokens.selectFile();
+        if (picked) {
+          if (selectedFileToken && selectedFileToken.token !== picked.token) {
+            window.fileTokens.release(selectedFileToken.token).catch(() => {});
+          }
+          setFile(null);
+          setSelectedFileToken(picked);
+        }
+      } catch (err: any) {
+        setFormError(err?.message || 'Failed to select file.');
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleRemoveSelectedFile = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (selectedFileToken) {
+      window.fileTokens?.release(selectedFileToken.token).catch(() => {});
+      setSelectedFileToken(null);
+    }
+    setFile(null);
+  };
+
   const forceExpire = async (sessionId: string) => {
+    const removed = activeDropsRef.current.find((d) => d.sessionId === sessionId);
     managerRef.current?.stopDrop(sessionId, true);
     const next = activeDropsRef.current.filter((d) => d.sessionId !== sessionId);
     activeDropsRef.current = next;
     setActiveDrops(next);
+    if (removed?.fileToken) {
+      releaseUnusedToken(removed.fileToken, next);
+    }
     await persistDrops(next);
   };
 
@@ -557,6 +610,11 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     );
     activeDropsRef.current = keep;
     setActiveDrops(keep);
+    for (const d of toRemove) {
+      if (d.fileToken) {
+        releaseUnusedToken(d.fileToken, keep);
+      }
+    }
     await persistDrops(keep);
   };
 
@@ -606,7 +664,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
   const generateDrop = async () => {
     if (mode === 'text' && !text.trim()) return;
-    if (mode === 'file' && !file) return;
+    if (mode === 'file' && !file && !selectedFileToken) return;
 
     setFormError(null);
     setIsGenerating(true);
@@ -615,12 +673,23 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     const apiKey = configRef.current.developer?.signaling_api_key || '';
     const sessionId = generateSecureId(16);
     const isFile = mode === 'file';
-    const payloadName = isFile ? file!.name : 'Note';
-    const payloadSize = isFile ? file!.size : new TextEncoder().encode(text).byteLength;
+    const activeFileToken = isFile ? selectedFileToken : null;
+    const payloadName = isFile ? (activeFileToken?.name ?? file!.name) : 'Note';
+    const payloadSize = isFile
+      ? (activeFileToken?.size ?? file!.size)
+      : new TextEncoder().encode(text).byteLength;
 
     try {
       const aesKeyHex = generateAesKeyHex();
-      const fileBytes = isFile ? new Uint8Array(await file!.arrayBuffer()) : undefined;
+      let fileBytes: Uint8Array | undefined;
+      if (isFile) {
+        if (activeFileToken) {
+          const b64 = await window.fileTokens.readBase64(activeFileToken.token);
+          fileBytes = base64ToBytes(b64);
+        } else if (file) {
+          fileBytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
 
       // Pre-compute GPG artifacts ONCE before registering signaling session
       const { preparedGpgPayload, signature } = await prepareGpgArtifacts({
@@ -645,7 +714,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         expiresAt,
         url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
         status: 'pending',
-        filePath: isFile ? (file as any).path : undefined,
+        fileToken: activeFileToken?.token,
         text: isFile ? undefined : text,
         gpgSign,
         gpgEncrypt,
@@ -674,6 +743,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       setTimeout(() => setCopiedId((prev) => (prev === newDrop.sessionId ? null : prev)), 2000);
       setText('');
       setFile(null);
+      setSelectedFileToken(null);
     } catch (err: any) {
       console.error('Failed to generate drop link:', err);
       const hint = err?.actionableHint ? ` ${err.actionableHint}` : '';
@@ -799,7 +869,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const canRegenerate = (drop: ActiveDrop) => {
     if (!drop.isFile) return typeof drop.text === 'string' && drop.text.length > 0;
     return !!(
-      drop.filePath ||
+      drop.fileToken ||
       drop.text ||
       managerRef.current?.getCachedFileBytes(drop.sessionId)
     );
@@ -1170,7 +1240,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               onDragOver={handleDrag}
               onDragLeave={handleDrag}
               onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={handleBrowseFile}
               sx={{
                 border: `2px dashed ${dragActive ? 'var(--color-primary)' : 'var(--color-outline)'}`,
                 borderRadius: '24px',
@@ -1189,25 +1259,31 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                 type="file"
                 ref={fileInputRef}
                 style={{ display: 'none' }}
-                onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])}
+                onChange={(e) => {
+                  const nextFile = e.target.files?.[0];
+                  if (nextFile) {
+                    if (selectedFileToken) {
+                      window.fileTokens?.release(selectedFileToken.token).catch(() => {});
+                      setSelectedFileToken(null);
+                    }
+                    setFile(nextFile);
+                  }
+                }}
               />
-              {file ? (
+              {selectedFileToken || file ? (
                 <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 }}>
                   <FilePresentIcon sx={{ fontSize: '48px', color: 'var(--color-primary)' }} />
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    {file.name}
+                    {selectedFileToken ? selectedFileToken.name : file!.name}
                   </Typography>
                   <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
-                    {formatSize(file.size)}
+                    {formatSize(selectedFileToken ? selectedFileToken.size : file!.size)}
                   </Typography>
                   <Button
                     variant="text"
                     color="error"
                     size="small"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setFile(null);
-                    }}
+                    onClick={handleRemoveSelectedFile}
                     sx={{ mt: 1, textTransform: 'none' }}
                   >
                     Remove File
@@ -1336,7 +1412,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
             <Button
               variant="contained"
-              disabled={isGenerating || (mode === 'text' ? !text.trim() : !file)}
+              disabled={isGenerating || (mode === 'text' ? !text.trim() : (!file && !selectedFileToken))}
               onClick={generateDrop}
               startIcon={isGenerating ? <CircularProgress size={16} color="inherit" /> : <SendIcon />}
               sx={{ px: 4, height: '40px' }}

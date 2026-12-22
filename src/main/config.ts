@@ -11,7 +11,9 @@ export interface VoidDropRecord {
   expiresAt: number;
   url: string;
   status: 'pending' | 'connecting' | 'sending' | 'completed' | 'failed' | 'consumed';
+  /** @deprecated Use opaque `fileToken` issued by main-process FileTokenStore. */
   filePath?: string;
+  fileToken?: string;
   text?: string;
   gpgSign?: boolean;
   gpgEncrypt?: boolean;

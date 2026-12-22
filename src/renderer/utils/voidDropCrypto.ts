@@ -219,7 +219,7 @@ export async function prepareGpgArtifacts(
 export async function buildEncryptedWirePayload(
   drop: VoidDropRecord,
   rawFileBytes?: Uint8Array,
-  readFileBase64?: (filePath: string) => Promise<string>
+  readFileByToken?: (fileToken: string) => Promise<string>
 ): Promise<{ encryptedBytes: Uint8Array; sha256: string }> {
   if (!drop.aesKeyHex) {
     throw new Error('Missing AES key for Void Drop.');
@@ -236,11 +236,11 @@ export async function buildEncryptedWirePayload(
       wireBytes = rawFileBytes;
     } else if (drop.text) {
       wireBytes = base64ToBytes(drop.text);
-    } else if (drop.filePath) {
-      if (!readFileBase64) {
-        throw new Error('File reader is unavailable for persisted file drop.');
+    } else if (drop.fileToken) {
+      if (!readFileByToken) {
+        throw new Error('File token reader is unavailable for this file drop.');
       }
-      const b64 = await readFileBase64(drop.filePath);
+      const b64 = await readFileByToken(drop.fileToken);
       wireBytes = base64ToBytes(b64);
     } else {
       throw new Error('File data is missing for this drop.');

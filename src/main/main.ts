@@ -1,6 +1,5 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell } from 'electron';
 import * as path from 'path';
-import * as fs from 'fs';
 import {
   attachWindowNavigationGuards,
   installCspHeaderHandler,
@@ -19,6 +18,7 @@ import {
 initVelopackApp();
 
 import { loadConfig, saveConfig, AppConfig } from './config';
+import { FileTokenStore } from './fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import { PinentryServer, PinentryRequest, PinentryResponse } from './pinentryServer';
 import {
@@ -71,6 +71,8 @@ let splashReadyPromise: Promise<void> | null = null;
 let tray: Tray | null = null;
 let currentConfig: AppConfig;
 const voidUpdater = new VoidUpdater();
+const fileTokenStore = new FileTokenStore();
+const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 
 function broadcastUpdateStatus(status: UpdateStatus) {
   const targets = [splashWindow, dashboardWindow];
@@ -1028,23 +1030,22 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:binary:read', async (_, secretPath: string) => {
-    const tempDir = app.getPath('temp');
-    const tempFilePath = path.join(tempDir, `void_temp_${Date.now()}_${path.basename(secretPath)}`);
+    let buffer: Buffer | null = null;
     try {
-      await executeGopassBinary(['fscopy', secretPath, tempFilePath]);
-      if (fs.existsSync(tempFilePath)) {
-        const buffer = fs.readFileSync(tempFilePath);
-        const base64Data = buffer.toString('base64');
-        fs.unlinkSync(tempFilePath);
-        return base64Data;
+      buffer = await executeGopassBinary(['cat', secretPath]);
+      if (buffer.length > MAX_BINARY_SECRET_SIZE_BYTES) {
+        throw new Error(
+          `Binary secret exceeds maximum allowed size (${MAX_BINARY_SECRET_SIZE_BYTES} bytes).`
+        );
       }
-      throw new Error('Temp file was not written');
+      return buffer.toString('base64');
     } catch (err) {
-      if (fs.existsSync(tempFilePath)) {
-        fs.unlinkSync(tempFilePath);
-      }
       console.error('Binary read failed:', err);
       throw err;
+    } finally {
+      if (buffer) {
+        buffer.fill(0);
+      }
     }
   });
 
@@ -1377,9 +1378,22 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('gpg:read-file-base64', async (_, filePath: string) => {
-    const fs = require('fs');
-    return fs.readFileSync(filePath, 'base64');
+  ipcMain.handle('file-token:select', async (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return null;
+    const result = await dialog.showOpenDialog(window, {
+      properties: ['openFile'],
+    });
+    if (result.canceled || !result.filePaths?.[0]) return null;
+    return fileTokenStore.registerFile(result.filePaths[0]);
+  });
+
+  ipcMain.handle('file-token:read-base64', async (_, token: string) => {
+    return fileTokenStore.readBase64(token);
+  });
+
+  ipcMain.handle('file-token:release', async (_, token: string) => {
+    fileTokenStore.release(token);
   });
 }
 
@@ -1545,6 +1559,7 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   clipboardSecurity.purgeIfOwned();
+  fileTokenStore.clear();
   if (pinentryIdleTimer) {
     clearTimeout(pinentryIdleTimer);
     pinentryIdleTimer = null;

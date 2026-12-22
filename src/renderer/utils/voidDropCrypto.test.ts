@@ -67,7 +67,6 @@ describe('voidDropCrypto', () => {
     sign: vi.fn().mockResolvedValue('-----BEGIN PGP SIGNED MESSAGE-----'),
     signDetached: vi.fn().mockResolvedValue('-----BEGIN PGP SIGNATURE-----\nMOCKSIG\n-----END PGP SIGNATURE-----'),
     encrypt: vi.fn().mockResolvedValue('-----BEGIN PGP MESSAGE-----\nMOCKENC\n-----END PGP MESSAGE-----'),
-    readFileBase64: vi.fn().mockResolvedValue(btoa('file-bytes')),
   });
 
   const makeDrop = (overrides: Partial<VoidDropRecord>): VoidDropRecord => ({
@@ -183,5 +182,36 @@ describe('voidDropCrypto', () => {
       const decrypted = await decryptAesGcm(encryptedBytes, drop.aesKeyHex!);
       expect(new TextDecoder().decode(decrypted)).toBe(c.expectedDecrypted);
     }
+  });
+
+  it('reads file payloads via readFileByToken and ignores legacy filePath', async () => {
+    const readFileByToken = vi.fn().mockResolvedValue(btoa('tokenized-file'));
+    const dropWithToken = makeDrop({
+      isFile: true,
+      fileToken: 'abc123token',
+      filePath: '/should/not/be/used',
+    });
+
+    const { encryptedBytes, sha256 } = await buildEncryptedWirePayload(
+      dropWithToken,
+      undefined,
+      readFileByToken
+    );
+    expect(readFileByToken).toHaveBeenCalledWith('abc123token');
+    expect(await sha256Hex(encryptedBytes)).toBe(sha256);
+    const decrypted = await decryptAesGcm(encryptedBytes, dropWithToken.aesKeyHex!);
+    expect(new TextDecoder().decode(decrypted)).toBe('tokenized-file');
+
+    // Missing reader callback rejects tokenized drop
+    await expect(buildEncryptedWirePayload(dropWithToken)).rejects.toThrow(/token reader/i);
+
+    // Legacy filePath without fileToken is never read
+    const legacyDrop = makeDrop({
+      isFile: true,
+      filePath: '/etc/passwd',
+    });
+    await expect(
+      buildEncryptedWirePayload(legacyDrop, undefined, readFileByToken)
+    ).rejects.toThrow(/File data is missing/i);
   });
 });

@@ -27,7 +27,7 @@ export interface VoidDropManagerCallbacks {
   onDropUpdate: (sessionId: string, patch: Partial<VoidDropRecord>) => void;
   onDropDelivered: (sessionId: string) => { accessCount: number; maxAccess: number; consumed: boolean };
   onSignalingStatus?: (status: SignalingStatusInfo) => void;
-  readFileBase64?: (filePath: string) => Promise<string>;
+  readFileByToken?: (fileToken: string) => Promise<string>;
 }
 
 export interface VoidDropManagerOptions {
@@ -570,7 +570,7 @@ export class VoidDropManager {
     const { encryptedBytes, sha256 } = await buildEncryptedWirePayload(
       drop,
       cachedFile,
-      this.callbacks.readFileBase64
+      this.callbacks.readFileByToken
     );
 
     if (entry.closed || peer.failed || dc.readyState !== 'open') {
