@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 export const DEFAULT_MAX_FILE_TOKEN_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
-export const DEFAULT_FILE_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+export const DEFAULT_FILE_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (matches max Void Drop lifetime)
 
 export interface FileTokenInfo {
   token: string;

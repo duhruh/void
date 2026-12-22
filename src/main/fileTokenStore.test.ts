@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { FileTokenStore } from './fileTokenStore';
+import { DEFAULT_FILE_TOKEN_TTL_MS, FileTokenStore } from './fileTokenStore';
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
@@ -41,6 +41,21 @@ describe('FileTokenStore', () => {
     expect(info.expiresAt).toBe(6000);
     expect(info).not.toHaveProperty('filePath');
     expect(JSON.stringify(info)).not.toContain(tempDir);
+  });
+
+  it('defaults token TTL to 24 hours to match max Void Drop lifetime', () => {
+    let clock = 1000;
+    const store = new FileTokenStore({ now: () => clock });
+    expect(DEFAULT_FILE_TOKEN_TTL_MS).toBe(24 * 60 * 60 * 1000);
+
+    const info = store.registerFile(sampleFile);
+    expect(info.expiresAt).toBe(clock + 24 * 60 * 60 * 1000);
+
+    clock += 23 * 60 * 60 * 1000;
+    expect(store.readBase64(info.token)).toBe(sampleContent.toString('base64'));
+
+    clock += 60 * 60 * 1000;
+    expect(() => store.readBase64(info.token)).toThrow(/Invalid or expired file token/i);
   });
 
   it('reads base64 content for a valid token and zeroizes the buffer afterward', () => {
