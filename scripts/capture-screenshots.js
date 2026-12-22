@@ -330,16 +330,12 @@ async function capture() {
 
     if (shouldCapture('pinentry-settings')) {
       try {
-        await page.click('text="File"');
-        await page.waitForTimeout(250);
-        await page.click('[role="menuitem"]:has-text("Settings")');
-        await page.waitForTimeout(500);
-        const pinentryHeading = page.locator('text="GPG Pinentry"');
-        await pinentryHeading.scrollIntoViewIfNeeded();
+        await page.click('button[aria-label="Settings"]');
         await page.waitForTimeout(400);
+        await page.click('text="GPG Pinentry"');
+        await page.waitForTimeout(500);
         await assertNoSeasonalEffects(page, 'pinentry-settings.png');
-        const dialogPaper = page.locator('.MuiDialog-paper');
-        await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'pinentry-settings.png') });
+        await page.screenshot({ path: path.join(docsAssetsDir, 'pinentry-settings.png') });
         console.log('Captured pinentry-settings.png');
       } catch (err) {
         console.error('Error capturing pinentry-settings.png:', err);
