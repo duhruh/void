@@ -186,6 +186,9 @@ describe('Preload Bridge', () => {
     await pinentryExposed.getActivePrompt();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:get-active');
 
+    await pinentryExposed.resize(440);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:resize', 440);
+
     await pinentryExposed.respond({ ok: true, pin: 'abc' });
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:respond', { ok: true, pin: 'abc' });
 

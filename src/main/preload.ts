@@ -149,6 +149,7 @@ contextBridge.exposeInMainWorld('pinentry', {
     };
   },
   getActivePrompt: (): Promise<PinentryRequest | null> => ipcRenderer.invoke('pinentry:get-active'),
+  resize: (height: number): Promise<void> => ipcRenderer.invoke('pinentry:resize', height),
   respond: (response: PinentryResponse): Promise<void> => ipcRenderer.invoke('pinentry:respond', response),
   getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('pinentry:status'),
   testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('pinentry:test'),

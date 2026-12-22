@@ -31,11 +31,13 @@ describe('PinentryPopup Component', () => {
 
   let promptHandler: ((req: PinentryRequest) => void) | null = null;
   let respondMock: ReturnType<typeof vi.fn>;
+  let resizeMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     promptHandler = null;
     respondMock = vi.fn().mockResolvedValue(undefined);
+    resizeMock = vi.fn().mockResolvedValue(undefined);
     window.pinentry = {
       onPrompt: vi.fn((cb) => {
         promptHandler = cb;
@@ -44,6 +46,7 @@ describe('PinentryPopup Component', () => {
         };
       }),
       getActivePrompt: vi.fn().mockResolvedValue(null),
+      resize: resizeMock,
       respond: respondMock,
       getStatus: vi.fn(),
       testPrompt: vi.fn(),
@@ -159,5 +162,60 @@ describe('PinentryPopup Component', () => {
       fireEvent.click(screen.getByRole('button', { name: /OK/i }));
     });
     expect(respondMock).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it('renders multi-line smartcard description without scrollbar constraints', async () => {
+    render(<PinentryPopup config={mockConfig} />);
+    await emitPrompt({
+      desc: 'Please unlock the card\nNumber: D2760001240103040006123456780000\nHolder: David Rivera\nCounter: 3',
+    });
+
+    expect(screen.getByText('Please unlock the card')).toBeInTheDocument();
+    expect(screen.getByText('Number: D2760001240103040006123456780000')).toBeInTheDocument();
+    expect(screen.getByText('Holder: David Rivera')).toBeInTheDocument();
+    expect(screen.getByText('Counter: 3')).toBeInTheDocument();
+
+    const descEl = screen.getByTestId('pinentry-description');
+    const style = window.getComputedStyle(descEl);
+    expect(['', 'none']).toContain(style.maxHeight);
+    expect(style.overflowY).not.toBe('auto');
+    expect(style.overflowY).not.toBe('scroll');
+  });
+
+  it('resizes native pinentry window to measured card height including after SETERROR remount', async () => {
+    let measuredHeight = 412;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 440,
+        bottom: measuredHeight,
+        width: 440,
+        height: measuredHeight,
+        toJSON: () => ({}),
+      }));
+
+    try {
+      render(<PinentryPopup config={mockConfig} />);
+      await emitPrompt({
+        desc: 'Please unlock the card\nNumber: D2760001240103040006123456780000\nHolder: David Rivera\nCounter: 3',
+      });
+
+      expect(resizeMock).toHaveBeenCalledWith(432);
+
+      resizeMock.mockClear();
+      measuredHeight = 468;
+      await emitPrompt({
+        desc: 'Please unlock the card\nNumber: D2760001240103040006123456780000\nHolder: David Rivera\nCounter: 2',
+        error: 'Bad PIN (2 tries remaining)',
+      });
+
+      expect(resizeMock).toHaveBeenCalledWith(488);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -71,8 +71,11 @@ export default function PinentryPopup({ config }: PinentryPopupProps) {
   const [shakeKey, setShakeKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const lastRequestedHeightRef = useRef(0);
 
   const applyNewPrompt = (nextReq: PinentryRequest | null) => {
+    lastRequestedHeightRef.current = 0;
     setReq(nextReq);
     setPin('');
     setRepeatPin('');
@@ -178,11 +181,33 @@ export default function PinentryPopup({ config }: PinentryPopupProps) {
   const notOkButtonText = req?.notOkLabel ? stripMnemonic(req.notOkLabel) : '';
   const displayedError = localError || req?.error || '';
 
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+
+    const notifyResize = () => {
+      const rectHeight = el.getBoundingClientRect().height;
+      if (rectHeight > 0) {
+        const targetHeight = Math.ceil(rectHeight) + 20;
+        if (targetHeight !== lastRequestedHeightRef.current && window.pinentry?.resize) {
+          lastRequestedHeightRef.current = targetHeight;
+          window.pinentry.resize(targetHeight);
+        }
+      }
+    };
+
+    notifyResize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(notifyResize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shakeKey, req, displayedError, capsLock]);
+
   return (
     <Box
       sx={{
         width: '100vw',
-        height: '100vh',
+        minHeight: '100vh',
         padding: '10px',
         display: 'flex',
         flexDirection: 'column',
@@ -193,12 +218,14 @@ export default function PinentryPopup({ config }: PinentryPopupProps) {
       }}
     >
       <Paper
+        ref={cardRef}
         key={shakeKey}
         className={`glass-panel animate-fade-in${displayedError ? ' animate-shake' : ''}`}
         elevation={3}
         sx={{
           width: '100%',
-          maxHeight: '100%',
+          height: 'auto',
+          flexShrink: 0,
           borderRadius: '20px',
           display: 'flex',
           flexDirection: 'column',
@@ -255,7 +282,10 @@ export default function PinentryPopup({ config }: PinentryPopupProps) {
 
         {/* Description / Key Info */}
         {descLines.length > 0 ? (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, overflowY: 'auto', maxHeight: '96px' }}>
+          <Box
+            data-testid="pinentry-description"
+            sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}
+          >
             {descLines.map((line, idx) =>
               line.isMono ? (
                 <Typography
@@ -283,6 +313,7 @@ export default function PinentryPopup({ config }: PinentryPopupProps) {
                     color: 'var(--color-on-surface)',
                     fontSize: '0.88rem',
                     lineHeight: 1.4,
+                    overflowWrap: 'break-word',
                     userSelect: 'text',
                   }}
                 >

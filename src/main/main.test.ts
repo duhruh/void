@@ -78,6 +78,9 @@ vi.mock('electron', () => {
     moveTop: vi.fn(),
     focus: vi.fn(),
     center: vi.fn(),
+    getBounds: vi.fn().mockReturnValue({ x: 730, y: 360, width: 460, height: 360 }),
+    setBounds: vi.fn(),
+    setResizable: vi.fn(),
     webContents: {
       send: vi.fn(),
     },
@@ -143,6 +146,9 @@ vi.mock('electron', () => {
       getDisplayNearestPoint: vi.fn().mockReturnValue({
         workArea: { x: 0, y: 0, width: 1920, height: 1080 },
       }),
+      getDisplayMatching: vi.fn().mockReturnValue({
+        workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+      }),
     },
   };
 });
@@ -205,6 +211,7 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:pwgen', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('win:hide-pwgen', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:get-active', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:resize', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:respond', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:status', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:test', expect.any(Function));
@@ -213,5 +220,74 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:download', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:apply', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:preview-splash', expect.any(Function));
+  });
+
+  it('should resize and clamp the pinentry window via pinentry:resize IPC handler', async () => {
+    let whenReadyCallback: (() => void) | null = null;
+    vi.mocked(app.whenReady).mockImplementation(() => {
+      return {
+        then: (cb: () => void) => {
+          whenReadyCallback = cb;
+          return Promise.resolve();
+        }
+      } as any;
+    });
+
+    await import('./main');
+    if (whenReadyCallback) {
+      await (whenReadyCallback as () => Promise<void>)();
+    }
+
+    const resizeCall = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === 'pinentry:resize');
+    expect(resizeCall).toBeDefined();
+    const resizeHandler = resizeCall![1];
+
+    const pinentryWinInstance = vi.mocked(BrowserWindow).mock.results[4].value;
+
+    // Resizes from 360 to 440, staying vertically centered
+    pinentryWinInstance.getBounds.mockReturnValue({ x: 730, y: 360, width: 460, height: 360 });
+    await resizeHandler({} as any, 440);
+    expect(pinentryWinInstance.setResizable).toHaveBeenNthCalledWith(1, true);
+    expect(pinentryWinInstance.setBounds).toHaveBeenCalledWith({
+      x: 730,
+      y: 320,
+      width: 460,
+      height: 440,
+    });
+    expect(pinentryWinInstance.setResizable).toHaveBeenNthCalledWith(2, false);
+
+    // Clamps below minimum to 180
+    pinentryWinInstance.setBounds.mockClear();
+    pinentryWinInstance.setResizable.mockClear();
+    pinentryWinInstance.getBounds.mockReturnValue({ x: 730, y: 360, width: 460, height: 360 });
+    await resizeHandler({} as any, 100);
+    expect(pinentryWinInstance.setBounds).toHaveBeenCalledWith({
+      x: 730,
+      y: 450,
+      width: 460,
+      height: 180,
+    });
+
+    // Clamps above display workArea height - 40 (1040) and keeps y inside workArea
+    pinentryWinInstance.setBounds.mockClear();
+    pinentryWinInstance.getBounds.mockReturnValue({ x: 730, y: 360, width: 460, height: 360 });
+    await resizeHandler({} as any, 1500);
+    expect(pinentryWinInstance.setBounds).toHaveBeenCalledWith({
+      x: 730,
+      y: 20,
+      width: 460,
+      height: 1040,
+    });
+
+    // Ignores non-finite heights
+    pinentryWinInstance.setBounds.mockClear();
+    await resizeHandler({} as any, Number.NaN);
+    expect(pinentryWinInstance.setBounds).not.toHaveBeenCalled();
+
+    // Skips setBounds when height already matches
+    pinentryWinInstance.setBounds.mockClear();
+    pinentryWinInstance.getBounds.mockReturnValue({ x: 730, y: 360, width: 460, height: 360 });
+    await resizeHandler({} as any, 360);
+    expect(pinentryWinInstance.setBounds).not.toHaveBeenCalled();
   });
 });

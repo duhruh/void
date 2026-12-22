@@ -177,6 +177,7 @@ async function capture() {
       window.pinentry = {
         getActivePrompt: () => Promise.resolve(pinentryPrompt || null),
         onPrompt: () => () => {},
+        resize: () => Promise.resolve(),
         respond: () => Promise.resolve(),
         getStatus: () => Promise.resolve({
           enabled: true,
