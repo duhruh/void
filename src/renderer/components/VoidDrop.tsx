@@ -485,7 +485,23 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         cleanupRemoteDrops(toCleanup);
       }
       for (const drop of toHost) {
-        if (typeof fetch === 'function') {
+        if (typeof fetch !== 'function') continue;
+        if (
+          drop.isFile &&
+          !drop.text &&
+          !manager.getCachedFileBytes(drop.sessionId) &&
+          window.voidDrop?.getFileBytesBase64
+        ) {
+          window.voidDrop
+            .getFileBytesBase64(drop.sessionId)
+            .then((b64) => {
+              const fileBytes = b64 ? base64ToBytes(b64) : undefined;
+              return manager.hostDrop(drop, fileBytes);
+            })
+            .catch((err) => {
+              console.error('[VoidDrop] Failed hosting restarted file drop:', err);
+            });
+        } else {
           manager.hostDrop(drop).catch((err) => {
             console.error('[VoidDrop] Failed hosting RAM drop:', err);
           });

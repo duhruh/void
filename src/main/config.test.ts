@@ -70,6 +70,10 @@ describe('Config Manager', () => {
       expect(config.version).toBe('1.0.0');
       expect(config.application.clipboard_purge_delay_seconds).toBe(30);
       expect(config.gopass_core.executable_path).toBe('gopass');
+      expect(config.void_drop_security).toEqual({
+        strict_ram_only: false,
+        purge_on_lock_or_suspend: false,
+      });
     });
 
     it('should merge loaded config with default config', () => {
@@ -119,6 +123,7 @@ describe('Config Manager', () => {
         url: 'https://duhruh.me/void/drop.html#host.legacy-1.deadbeef',
         status: 'pending',
         filePath: '/tmp/secret.txt',
+        fileToken: 'opaque-token',
         text: 'plaintext-secret',
         aesKeyHex: 'aa'.repeat(32),
         signature: 'PGP-SIG',
@@ -161,9 +166,26 @@ describe('Config Manager', () => {
       );
       const rewritten = JSON.parse(vi.mocked(fs.writeFileSync).mock.calls[0][1] as string);
       const rewrittenDrop = rewritten.void_drops[0];
-      for (const secretField of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath']) {
+      for (const secretField of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath', 'fileToken']) {
         expect(rewrittenDrop).not.toHaveProperty(secretField);
       }
+    });
+
+    it('should merge void_drop_security flags with defaults', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          void_drop_security: {
+            strict_ram_only: true,
+          },
+        })
+      );
+
+      const config = loadConfig('/mock/dir/config.json');
+      expect(config.void_drop_security).toEqual({
+        strict_ram_only: true,
+        purge_on_lock_or_suspend: false,
+      });
     });
 
     it('should not rewrite config.json when void_drops already contain only metadata', () => {
@@ -289,6 +311,7 @@ describe('Config Manager', () => {
         url: 'https://duhruh.me/void/drop.html#host.sess-disk-check.secretkey',
         status: 'pending',
         filePath: 'C:\\secret\\file.pdf',
+        fileToken: 'opaque-disk-token',
         text: 'plaintext-or-base64',
         aesKeyHex: 'ff'.repeat(32),
         signature: 'PGP-SIG',
@@ -347,7 +370,7 @@ describe('Config Manager', () => {
       expect(savedDrop.name).toBe('Top Secret');
       expect(savedDrop.maxAccess).toBe(2);
       expect(savedDrop.accessCount).toBe(1);
-      for (const secretField of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath']) {
+      for (const secretField of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath', 'fileToken']) {
         expect(savedDrop).not.toHaveProperty(secretField);
       }
       expect(writtenJson).not.toContain('plaintext-or-base64');

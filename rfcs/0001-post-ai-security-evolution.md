@@ -85,7 +85,7 @@ A direct audit of the current Void v1 codebase identified six high-priority secu
 | **Add** | Guided GPG → Age PQ migration wizard | Re-encrypts entries into a fresh PQ repo (avoiding classical history retention) with recovery key checks. |
 | **Deprecate / Drop** | Mandatory `gpg` / `gopass` runtime dependency | Demoted to optional legacy backend adapter. |
 | **Deprecate / Drop** | `gpg:read-file-base64` arbitrary path IPC | Replaced with main-process opaque file-selection tokens. |
-| **Deprecate / Drop** | Plaintext `void_drops` persistence in `config.json` | Dropped; active drops live strictly in volatile Main Process RAM. |
+| **Deprecate / Drop** | Plaintext `void_drops` persistence in `config.json` | Dropped; zero secret fields written to `config.json`. Active drops use OS-keychain-encrypted `void-drops.enc` (`safeStorage` + AES-256-GCM) by default so they survive restarts, with opt-in Strict RAM-Only and Lock/Suspend Purge toggles. |
 | **Deprecate / Drop** | Unsanitized `marked.parse` HTML injection | Dropped; replaced with sanitized rendering + strict CSP + Electron sandbox. |
 | **Deprecate / Drop** | Silent background decrypts when Gatekeeper is enforced | Dropped in favor of explicit consent/touch policies. |
 
@@ -347,7 +347,7 @@ A common misconception is that adopting `age` breaks checksums or digests. Let's
 | Layer | Mechanism | Details |
 |---|---|---|
 | **1. Transport & Integrity** *(always on)* | WebRTC E2EE + `AES-256-GCM` + `SHA-256` (optional `BLAKE3`) manifest digest | Upgrades ephemeral key negotiation toward hybrid PQ; verified automatically in `docs/drop.html` before presenting payload. |
-| **2. Memory Safety** *(always on)* | Volatile Main Process RAM only | Zero plaintext or `aesKeyHex` written to `config.json`. Buffers zeroed on consumption, expiration, cancellation, or app lock/quit. |
+| **2. Memory & At-Rest Safety** *(always on)* | Main Process RAM + OS-keychain-encrypted `void-drops.enc` (optional Strict RAM-Only) | Zero plaintext, `aesKeyHex`, `url`, or prepared payloads written to `config.json`. Active drops persist across restarts in `void-drops.enc` (`safeStorage` + AES-256-GCM, deleted when empty); users can opt into Strict RAM-Only and Lock/Suspend Purge in Settings. Buffers zeroed on consumption, expiration, cancellation, or shutdown. |
 | **3. Recipient Encryption** *(pluggable)* | Ephemeral URL-fragment key (default), optional **`age` / `age1pq1...`**, optional legacy OpenPGP | Lets recipients decrypt with their own PQ `age` identity even after transfer. |
 | **4. Sender Signatures** *(decoupled from `age`)* | Primary: **Ed25519 / SSH-Sig (`SSHSIG`)**; Future: **ML-DSA (FIPS 204)**; Legacy: optional OpenPGP `.asc` | Ed25519 signatures verify natively in modern browsers (`docs/drop.html`) via WebCrypto `crypto.subtle.verify('Ed25519', ...)` with zero external binaries, backed by YubiKey PIV/FIDO2 or local signing key. |
 
@@ -366,7 +366,7 @@ A common misconception is that adopting `age` breaks checksums or digests. Let's
 | **P0** | Sanitize Markdown (`marked` + DOMPurify / strict allowlist), enforce strict Electron CSP, enable `sandbox: true` on all `BrowserWindow`s | M1 | XSS payload in secret notes does not execute; CSP blocks inline scripts/external origins; all windows run sandboxed with `contextIsolation: true`. |
 | **P0** | Remove arbitrary `gpg:read-file-base64` IPC; replace with main-process opaque file-selection tokens | M1 | Renderer cannot read arbitrary filesystem paths via IPC; file drops accept only dialog-selected tokens. |
 | **P0** | Stream binary attachments strictly in RAM (eliminate `%TEMP%` `fscopy`) | M1 | Reading a binary secret writes zero bytes to OS temp directories and handles cleanup on error. |
-| **P1** | Stop persisting unconsumed Void Drop secrets (`text`, `aesKeyHex`, `url`, `preparedGpgPayload`) to `config.json` | M1 | `config.json` contains no plaintext secret text, AES keys, or prepared payloads; active drops exist only in Main Process RAM. |
+| **P1** | Stop persisting unconsumed Void Drop secrets (`text`, `aesKeyHex`, `url`, `preparedGpgPayload`, `signature`, `filePath`, `fileToken`) to `config.json` | M1 | `config.json` contains no secret fields (legacy secrets scrubbed atomically on startup). Active drops persist separately in OS-keychain-encrypted `void-drops.enc` (`safeStorage` + AES-256-GCM, zero-overwritten & deleted when empty), buffers are zeroized on consume/expire/remove/shutdown, and Settings exposes opt-in Strict RAM-Only & Lock/Suspend Purge toggles. |
 | **P1** | Concealed OS clipboard flags + auto-purge + main-process copy | M1 | Copied passwords set Windows/macOS clipboard history exclusion flags, auto-clear after delay, and never linger in renderer state unnecessarily. |
 | **P1** | Lock / suspend / sleep sensitive state purge | M1 | `powerMonitor` lock-screen/suspend clears active Quick Access state, volatile caches, and optional clipboard immediately. |
 | **P1** | Built-in YubiKey & GPG security posture audit | M1 | Settings displays OpenPGP touch policy (`UIF`), `gpg-agent` cache TTL, recipient redundancy check, and actionable hardening commands. |

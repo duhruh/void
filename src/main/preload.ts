@@ -201,6 +201,8 @@ contextBridge.exposeInMainWorld('voidDrop', {
     ipcRenderer.invoke('void-drop:consume', sessionId),
   remove: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('void-drop:remove', sessionId),
   clear: (): Promise<number> => ipcRenderer.invoke('void-drop:clear'),
+  getFileBytesBase64: (sessionId: string): Promise<string | null> =>
+    ipcRenderer.invoke('void-drop:get-file-bytes', sessionId),
   onChanged: (callback: (drops: VoidDropRecord[]) => void) => {
     const listener = (_event: any, drops: VoidDropRecord[]) => callback(drops);
     ipcRenderer.on('void-drop:changed', listener);

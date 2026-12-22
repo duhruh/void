@@ -3214,6 +3214,59 @@ function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForU
         {/* YubiKey & GPG Security Posture Audit */}
         <SecurityPostureCard open={open} />
 
+        {/* Void Drop Security Settings */}
+        <Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Void Drop Security</Typography>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+            <Box>
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    checked={Boolean(localConfig.void_drop_security?.strict_ram_only)}
+                    onChange={(e) =>
+                      setLocalConfig((prev) => ({
+                        ...prev,
+                        void_drop_security: {
+                          ...prev.void_drop_security,
+                          strict_ram_only: e.target.checked,
+                        },
+                      }))
+                    }
+                  />
+                }
+                label={<Typography variant="body2">Strict RAM-only Void Drops (do not survive app restarts)</Typography>}
+              />
+              <Typography variant="caption" sx={{ display: 'block', color: 'var(--color-on-surface-variant)', pl: 4.5, mt: -0.5 }}>
+                When off, active drops are stored in OS-keychain-encrypted <code>void-drops.enc</code> (never in <code>config.json</code>) so they survive restarts.
+              </Typography>
+            </Box>
+            <Box>
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    checked={Boolean(localConfig.void_drop_security?.purge_on_lock_or_suspend)}
+                    onChange={(e) =>
+                      setLocalConfig((prev) => ({
+                        ...prev,
+                        void_drop_security: {
+                          ...prev.void_drop_security,
+                          purge_on_lock_or_suspend: e.target.checked,
+                        },
+                      }))
+                    }
+                  />
+                }
+                label={<Typography variant="body2">Purge active Void Drops on screen lock or sleep</Typography>}
+              />
+              <Typography variant="caption" sx={{ display: 'block', color: 'var(--color-on-surface-variant)', pl: 4.5, mt: -0.5 }}>
+                When enabled, locking your screen or suspending your device immediately wipes active drops and closes tunnels.
+              </Typography>
+            </Box>
+          </Box>
+        </Box>
+
         {/* Clipboard Timeout Settings */}
         <Box>
           <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Clipboard</Typography>

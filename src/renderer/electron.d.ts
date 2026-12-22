@@ -108,6 +108,7 @@ declare global {
       consume(sessionId: string): Promise<VoidDropConsumeResult | null>;
       remove(sessionId: string): Promise<boolean>;
       clear(): Promise<number>;
+      getFileBytesBase64?(sessionId: string): Promise<string | null>;
       onChanged(callback: (drops: VoidDropRecord[]) => void): () => void;
     };
   }

@@ -113,6 +113,10 @@ export interface AppConfig {
     ice_servers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
   };
   void_drops?: VoidDropRecord[];
+  void_drop_security?: {
+    strict_ram_only?: boolean;
+    purge_on_lock_or_suspend?: boolean;
+  };
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -185,6 +189,10 @@ const DEFAULT_CONFIG: AppConfig = {
     signaling_api_key: '',
   },
   void_drops: [],
+  void_drop_security: {
+    strict_ram_only: false,
+    purge_on_lock_or_suspend: false,
+  },
 };
 
 export function getConfigPath(): string {
@@ -234,6 +242,10 @@ export function loadConfig(configFilePath?: string): AppConfig {
           preview_holiday: 'auto',
         },
         void_drops: sanitizeVoidDropsForDisk(loaded.void_drops),
+        void_drop_security: {
+          ...DEFAULT_CONFIG.void_drop_security,
+          ...(loaded.void_drop_security || {}),
+        },
       };
 
       // Immediately scrub legacy plaintext Void Drop secrets from disk on startup

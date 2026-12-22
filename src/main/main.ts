@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell, safeStorage } from 'electron';
 import * as path from 'path';
 import {
   attachWindowNavigationGuards,
@@ -906,6 +906,7 @@ function setupIpcHandlers() {
       setGopassPath(sanitizedConfig.gopass_core.executable_path);
     }
     saveConfig(sanitizedConfig);
+    voidDropRamStore.setStrictRamOnly(!!sanitizedConfig.void_drop_security?.strict_ram_only);
     registerGlobalShortcut();
     updateAppIcons();
     updateContentProtection();
@@ -984,6 +985,10 @@ function setupIpcHandlers() {
     const cleared = voidDropRamStore.clearAll();
     broadcastVoidDropsChanged();
     return cleared;
+  });
+
+  ipcMain.handle('void-drop:get-file-bytes', async (_, sessionId: string) => {
+    return voidDropRamStore.getFileBytesBase64(sessionId);
   });
 
   ipcMain.handle('pinentry:get-active', async () => {
@@ -1467,6 +1472,15 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
 
+  if (!isPinentryOnly) {
+    voidDropRamStore.configurePersistence({
+      persistenceFilePath: path.join(app.getPath('userData'), 'void-drops.enc'),
+      safeStorage,
+      strictRamOnly: !!currentConfig.void_drop_security?.strict_ram_only,
+    });
+    voidDropRamStore.hydrateFromDisk();
+  }
+
   const useDevServer = await checkDevServer();
 
   installCspHeaderHandler(session?.defaultSession, {
@@ -1566,6 +1580,7 @@ app.whenReady().then(async () => {
 
   // Notify renderer on OS wake/resume so Void Drop can re-establish signaling,
   // and purge sensitive clipboard/volatile state on lock-screen or suspend.
+  // Only purge active Void Drops on lock/suspend when the user opts into purge_on_lock_or_suspend.
   if (powerMonitor && typeof powerMonitor.on === 'function') {
     powerMonitor.on('resume', () => {
       if (dashboardWindow && !dashboardWindow.isDestroyed()) {
@@ -1627,12 +1642,12 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
-  voidDropRamStore.clearAll();
+  voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
 });
 
 app.on('will-quit', () => {
-  voidDropRamStore.clearAll();
+  voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
   clipboardSecurity.purgeIfOwned();
   fileTokenStore.clear();

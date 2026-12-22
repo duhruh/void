@@ -84,6 +84,7 @@ describe('VoidDrop Component', () => {
       consume: vi.fn().mockResolvedValue(null),
       remove: vi.fn().mockResolvedValue(true),
       clear: vi.fn().mockResolvedValue(0),
+      getFileBytesBase64: vi.fn().mockResolvedValue(null),
       onChanged: vi.fn().mockReturnValue(vi.fn()),
     };
   });
@@ -313,13 +314,20 @@ describe('VoidDrop Component', () => {
 
     await waitFor(() => {
       expect(window.fileTokens.readBase64).toHaveBeenCalledWith('tok-abc-123');
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'report.pdf',
+          isFile: true,
+          fileToken: 'tok-abc-123',
+        }),
+        expect.any(String)
+      );
       expect(window.config.saveConfig).toHaveBeenCalledWith(
         expect.objectContaining({
           void_drops: expect.arrayContaining([
             expect.objectContaining({
               name: 'report.pdf',
               isFile: true,
-              fileToken: 'tok-abc-123',
             }),
           ]),
         })
@@ -328,6 +336,7 @@ describe('VoidDrop Component', () => {
 
     const savedDrop = vi.mocked(window.config.saveConfig).mock.calls[0][0].void_drops![0];
     expect(savedDrop.filePath).toBeUndefined();
+    expect(savedDrop.fileToken).toBeUndefined();
 
     // Deleting the drop releases its opaque token
     const deleteBtn = screen.getByRole('button', { name: /Delete drop/i });
@@ -397,5 +406,33 @@ describe('VoidDrop Component', () => {
     const savedDrop = vi.mocked(window.config.saveConfig).mock.calls[0][0].void_drops![0];
     expect(savedDrop.filePath).toBeUndefined();
     expect(savedDrop.fileToken).toBeUndefined();
+  });
+
+  it('fetches file bytes via getFileBytesBase64 when re-hosting an active file drop after restart', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const fileDrop = {
+      sessionId: 'restarted-file-1',
+      name: 'backup.zip',
+      isFile: true,
+      size: 12,
+      created: Date.now(),
+      expiresAt: Date.now() + 3600000,
+      url: 'https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.restarted-file-1.abc',
+      status: 'pending' as const,
+      aesKeyHex: 'c'.repeat(64),
+      maxAccess: 1,
+      accessCount: 0,
+    };
+
+    (window as any).voidDrop.list = vi.fn().mockResolvedValue([fileDrop]);
+    (window as any).voidDrop.getFileBytesBase64 = vi.fn().mockResolvedValue(btoa('hello-binary'));
+
+    render(<VoidDrop config={baseConfig} />);
+    expect(await screen.findByText('backup.zip')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.voidDrop?.getFileBytesBase64).toHaveBeenCalledWith('restarted-file-1');
+    });
   });
 });

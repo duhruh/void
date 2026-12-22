@@ -1,6 +1,19 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { VoidDropRamStore, stripDropSecrets, zeroizeBuffer } from './voidDropStore';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { VoidDropRamStore, stripDropSecrets, zeroizeBuffer, type SafeStorageLike } from './voidDropStore';
 import type { VoidDropRecord } from './config';
+
+function makeMockSafeStorage(available = true): SafeStorageLike {
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: (plainText: string) =>
+      Buffer.from(Buffer.from(plainText, 'utf-8').toString('base64').split('').reverse().join(''), 'utf-8'),
+    decryptString: (encrypted: Buffer) =>
+      Buffer.from(encrypted.toString('utf-8').split('').reverse().join(''), 'base64').toString('utf-8'),
+  };
+}
 
 function makeDrop(overrides: Partial<VoidDropRecord> = {}): VoidDropRecord {
   const now = Date.now();
@@ -14,6 +27,7 @@ function makeDrop(overrides: Partial<VoidDropRecord> = {}): VoidDropRecord {
     url: 'https://duhruh.me/void/drop.html#host.sess-1234.deadbeef',
     status: 'pending',
     filePath: '/tmp/secret.txt',
+    fileToken: 'opaque-token-123',
     text: 'super-secret-plaintext',
     gpgSign: true,
     gpgEncrypt: true,
@@ -66,7 +80,7 @@ describe('voidDropStore', () => {
       remoteCleaned: true,
     });
 
-    for (const field of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath']) {
+    for (const field of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath', 'fileToken']) {
       expect(meta).not.toHaveProperty(field);
     }
   });
@@ -128,6 +142,7 @@ describe('voidDropStore', () => {
     expect(result?.record.preparedGpgPayload).toBeUndefined();
     expect(result?.record.signature).toBeUndefined();
     expect(result?.record.filePath).toBeUndefined();
+    expect(result?.record.fileToken).toBeUndefined();
   });
 
   it('preserves payload until maxAccess is reached, then zeroizes on final consume', () => {
@@ -207,5 +222,152 @@ describe('voidDropStore', () => {
     expect(b1.every((b) => b === 0)).toBe(true);
     expect(b2.every((b) => b === 0)).toBe(true);
     expect(store.list()).toHaveLength(0);
+  });
+
+  describe('encrypted ephemeral persistence (void-drops.enc)', () => {
+    let tmpDir: string;
+    let encPath: string;
+
+    beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'void-drop-store-test-'));
+      encPath = path.join(tmpDir, 'void-drops.enc');
+    });
+
+    afterEach(() => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it('round-trips active text and file drops across restart without storing plaintext', () => {
+      const safeStorage = makeMockSafeStorage(true);
+      const now = Date.now();
+      const textDrop = makeDrop({
+        sessionId: 'text-restart',
+        name: 'API Token',
+        isFile: false,
+        text: 'sk-live-super-secret',
+        expiresAt: now + 60_000,
+      });
+      const fileDrop = makeDrop({
+        sessionId: 'file-restart',
+        name: 'cert.pem',
+        isFile: true,
+        text: undefined,
+        expiresAt: now + 60_000,
+      });
+      const fileBytes = Buffer.from('-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----');
+
+      const writer = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage,
+        strictRamOnly: false,
+      });
+      writer.upsert(textDrop);
+      writer.upsert(fileDrop, fileBytes.toString('base64'));
+      expect(fs.existsSync(encPath)).toBe(true);
+
+      const rawOnDisk = fs.readFileSync(encPath, 'utf-8');
+      expect(rawOnDisk).not.toContain('sk-live-super-secret');
+      expect(rawOnDisk).not.toContain(textDrop.aesKeyHex!);
+      expect(rawOnDisk).not.toContain(textDrop.url!);
+      expect(rawOnDisk).not.toContain('PRIVATE KEY');
+
+      const parsedEnvelope = JSON.parse(rawOnDisk);
+      expect(parsedEnvelope.v).toBe(1);
+      expect(typeof parsedEnvelope.wrappedKey).toBe('string');
+      expect(typeof parsedEnvelope.iv).toBe('string');
+      expect(typeof parsedEnvelope.tag).toBe('string');
+      expect(typeof parsedEnvelope.ciphertext).toBe('string');
+
+      // Simulate idempotent shutdown (before-quit + will-quit): must keep void-drops.enc intact
+      const internalBuf = writer.getFileBytes('file-restart')!;
+      writer.shutdown();
+      writer.shutdown();
+      expect(internalBuf.every((b) => b === 0)).toBe(true);
+      expect(writer.list()).toHaveLength(0);
+      expect(fs.existsSync(encPath)).toBe(true);
+
+      // Simulate fresh process restart
+      const reader = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage,
+        strictRamOnly: false,
+      });
+      expect(reader.hydrateFromDisk(now)).toBe(2);
+      expect(reader.get('text-restart')?.text).toBe('sk-live-super-secret');
+      expect(reader.get('file-restart')?.name).toBe('cert.pem');
+      expect(reader.getFileBytesBase64('file-restart')).toBe(fileBytes.toString('base64'));
+    });
+
+    it('drops expired entries during hydrateFromDisk and deletes file when none remain', () => {
+      const safeStorage = makeMockSafeStorage(true);
+      const now = Date.now();
+      const writer = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage,
+        strictRamOnly: false,
+      });
+      writer.upsert(makeDrop({ sessionId: 'exp-only', expiresAt: now + 5000 }));
+      expect(fs.existsSync(encPath)).toBe(true);
+
+      const reader = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage,
+        strictRamOnly: false,
+      });
+      expect(reader.hydrateFromDisk(now + 10_000)).toBe(0);
+      expect(reader.list()).toHaveLength(0);
+      expect(fs.existsSync(encPath)).toBe(false);
+    });
+
+    it('deletes void-drops.enc when last drop is consumed/removed, cleared, or strictRamOnly enabled', () => {
+      const safeStorage = makeMockSafeStorage(true);
+      const s = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage,
+        strictRamOnly: false,
+      });
+      s.upsert(makeDrop({ sessionId: 'd1' }), Buffer.from('abc').toString('base64'));
+      expect(fs.existsSync(encPath)).toBe(true);
+      expect(s.getFileBytesBase64('d1')).toBe(Buffer.from('abc').toString('base64'));
+
+      s.consume('d1');
+      expect(s.getFileBytesBase64('d1')).toBeNull();
+      expect(fs.existsSync(encPath)).toBe(false);
+
+      s.upsert(makeDrop({ sessionId: 'd2' }));
+      expect(fs.existsSync(encPath)).toBe(true);
+      s.setStrictRamOnly(true);
+      expect(fs.existsSync(encPath)).toBe(false);
+      // Drop remains alive in RAM until shutdown/clearAll
+      expect(s.get('d2')?.text).toBe('super-secret-plaintext');
+
+      s.shutdown();
+      expect(s.list()).toHaveLength(0);
+      expect(fs.existsSync(encPath)).toBe(false);
+    });
+
+    it('falls back to RAM-only without writing plaintext when safeStorage is unavailable', () => {
+      const unavailableStorage = makeMockSafeStorage(false);
+      const s = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage: unavailableStorage,
+        strictRamOnly: false,
+      });
+      s.upsert(makeDrop({ sessionId: 'no-keychain' }));
+      expect(s.get('no-keychain')?.text).toBe('super-secret-plaintext');
+      expect(fs.existsSync(encPath)).toBe(false);
+    });
+
+    it('handles corrupt void-drops.enc gracefully without crashing startup', () => {
+      const safeStorage = makeMockSafeStorage(true);
+      fs.writeFileSync(encPath, '{"v":1,"bad":"envelope"}', 'utf-8');
+      const s = new VoidDropRamStore({
+        persistenceFilePath: encPath,
+        safeStorage,
+        strictRamOnly: false,
+      });
+      expect(s.hydrateFromDisk()).toBe(0);
+      expect(fs.existsSync(encPath)).toBe(false);
+    });
   });
 });
