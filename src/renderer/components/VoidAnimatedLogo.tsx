@@ -7,6 +7,7 @@ interface VoidAnimatedLogoProps {
   mode?: VoidLogoMode;
   progress?: number; // 0..100
   isDarkMode?: boolean;
+  haloColors?: [string, string];
 }
 
 /**
@@ -19,6 +20,7 @@ export default function VoidAnimatedLogo({
   mode = 'indeterminate',
   progress = 0,
   isDarkMode = true,
+  haloColors,
 }: VoidAnimatedLogoProps) {
   const uid = useId().replace(/:/g, '');
   const ringGradId = `void-ring-grad-${uid}`;
@@ -86,6 +88,8 @@ export default function VoidAnimatedLogo({
               ? `radial-gradient(circle, ${palette.readyColor}33 0%, transparent 70%)`
               : mode === 'error'
               ? `radial-gradient(circle, ${palette.errorColor}26 0%, transparent 70%)`
+              : haloColors
+              ? `radial-gradient(circle, ${haloColors[0]}40 0%, ${haloColors[1]}1A 44%, transparent 72%)`
               : `radial-gradient(circle, ${palette.gradStart}38 0%, ${palette.gradEnd}14 42%, transparent 72%)`,
         }}
       />

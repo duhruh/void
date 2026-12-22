@@ -773,6 +773,9 @@ function setupIpcHandlers() {
     pwgenWindow?.webContents.send('config:changed', currentConfig);
     dashboardWindow?.webContents.send('config:changed', currentConfig);
     pinentryWindow?.webContents.send('config:changed', currentConfig);
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.webContents.send('config:changed', currentConfig);
+    }
   });
 
   ipcMain.handle('pinentry:get-active', async () => {
