@@ -1,6 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import {
+  VOID_DROP_SECRET_FIELDS,
+  stripDropSecrets,
+  type VoidDropMetadata,
+} from './voidDropStore';
+
+export type { VoidDropMetadata };
 
 export interface VoidDropRecord {
   sessionId: string;
@@ -9,7 +16,7 @@ export interface VoidDropRecord {
   size: number;
   created: number;
   expiresAt: number;
-  url: string;
+  url?: string;
   status: 'pending' | 'connecting' | 'sending' | 'completed' | 'failed' | 'consumed';
   /** @deprecated Use opaque `fileToken` issued by main-process FileTokenStore. */
   filePath?: string;
@@ -26,6 +33,28 @@ export interface VoidDropRecord {
   consumedAt?: number;
   lastError?: string;
   remoteCleaned?: boolean;
+}
+
+/**
+ * Check whether any persisted Void Drop entry contains legacy secret fields.
+ */
+export function hasLegacyDropSecrets(drops: unknown): boolean {
+  if (!Array.isArray(drops)) return false;
+  return drops.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const record = entry as Record<string, unknown>;
+    return VOID_DROP_SECRET_FIELDS.some(
+      (field) => Object.prototype.hasOwnProperty.call(record, field) && record[field] !== undefined
+    );
+  });
+}
+
+/**
+ * Strip all secret payload fields from Void Drop entries before writing to config.json.
+ */
+export function sanitizeVoidDropsForDisk(drops?: VoidDropRecord[]): VoidDropMetadata[] {
+  if (!Array.isArray(drops)) return [];
+  return drops.filter((d): d is VoidDropRecord => !!d && typeof d === 'object').map(stripDropSecrets);
 }
 
 export type SeasonalEffectsMode = 'full' | 'subtle' | 'off';
@@ -84,6 +113,10 @@ export interface AppConfig {
     ice_servers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
   };
   void_drops?: VoidDropRecord[];
+  void_drop_security?: {
+    strict_ram_only?: boolean;
+    purge_on_lock_or_suspend?: boolean;
+  };
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -156,6 +189,10 @@ const DEFAULT_CONFIG: AppConfig = {
     signaling_api_key: '',
   },
   void_drops: [],
+  void_drop_security: {
+    strict_ram_only: false,
+    purge_on_lock_or_suspend: false,
+  },
 };
 
 export function getConfigPath(): string {
@@ -183,8 +220,9 @@ export function loadConfig(configFilePath?: string): AppConfig {
     if (fs.existsSync(filePath)) {
       const data = fs.readFileSync(filePath, 'utf-8');
       const loaded = JSON.parse(data);
+      const hadLegacyDropSecrets = hasLegacyDropSecrets(loaded.void_drops);
       // Merge with defaults to ensure missing properties are filled
-      return {
+      const config: AppConfig = {
         ...DEFAULT_CONFIG,
         ...loaded,
         application: { ...DEFAULT_CONFIG.application, ...(loaded.application || {}) },
@@ -203,8 +241,23 @@ export function loadConfig(configFilePath?: string): AppConfig {
           ...(loaded.developer || {}),
           preview_holiday: 'auto',
         },
-        void_drops: loaded.void_drops || [],
+        void_drops: sanitizeVoidDropsForDisk(loaded.void_drops),
+        void_drop_security: {
+          ...DEFAULT_CONFIG.void_drop_security,
+          ...(loaded.void_drop_security || {}),
+        },
       };
+
+      // Immediately scrub legacy plaintext Void Drop secrets from disk on startup
+      if (hadLegacyDropSecrets) {
+        try {
+          saveConfig(config, filePath);
+        } catch (scrubErr) {
+          console.error('Failed to scrub legacy Void Drop secrets from config:', scrubErr);
+        }
+      }
+
+      return config;
     }
   } catch (err) {
     console.error('Error loading config, using default:', err);
@@ -225,15 +278,18 @@ export function saveConfig(config: AppConfig, configFilePath?: string): void {
     }
 
     const tempFile = `${filePath}.tmp`;
-    const configToPersist: AppConfig = config.developer
-      ? {
-          ...config,
-          developer: {
-            ...config.developer,
-            preview_holiday: 'auto',
-          },
-        }
-      : config;
+    const configToPersist: AppConfig = {
+      ...config,
+      ...(config.developer
+        ? {
+            developer: {
+              ...config.developer,
+              preview_holiday: 'auto',
+            },
+          }
+        : {}),
+      void_drops: sanitizeVoidDropsForDisk(config.void_drops),
+    };
     fs.writeFileSync(tempFile, JSON.stringify(configToPersist, null, 2), 'utf-8');
     fs.renameSync(tempFile, filePath);
   } catch (err) {

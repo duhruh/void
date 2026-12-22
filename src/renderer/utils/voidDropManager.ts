@@ -128,6 +128,23 @@ export class VoidDropManager {
     return this.cachedFiles.get(sessionId);
   }
 
+  private zeroizeCachedFile(sessionId: string): void {
+    const buf = this.cachedFiles.get(sessionId);
+    if (buf) {
+      buf.fill(0);
+      this.cachedFiles.delete(sessionId);
+    }
+  }
+
+  private clearDropSecrets(drop: VoidDropRecord): void {
+    drop.text = undefined;
+    drop.aesKeyHex = undefined;
+    drop.url = undefined;
+    drop.preparedGpgPayload = undefined;
+    drop.signature = undefined;
+    drop.filePath = undefined;
+  }
+
   async hostDrop(
     drop: VoidDropRecord,
     initialFileBytes?: Uint8Array,
@@ -135,6 +152,10 @@ export class VoidDropManager {
   ): Promise<void> {
     const { sessionId } = drop;
     if (initialFileBytes) {
+      const prev = this.cachedFiles.get(sessionId);
+      if (prev && prev !== initialFileBytes) {
+        prev.fill(0);
+      }
       this.cachedFiles.set(sessionId, initialFileBytes);
     }
 
@@ -715,11 +736,14 @@ export class VoidDropManager {
         }
       }
       entry.peers.clear();
+      if (deleteRemote) {
+        this.clearDropSecrets(entry.drop);
+      }
       this.hosted.delete(sessionId);
     }
 
     if (deleteRemote) {
-      this.cachedFiles.delete(sessionId);
+      this.zeroizeCachedFile(sessionId);
       return this.cleanupRemoteSession(sessionId);
     }
     return Promise.resolve(true);
@@ -810,6 +834,9 @@ export class VoidDropManager {
   destroy(): void {
     for (const sessionId of Array.from(this.hosted.keys())) {
       this.teardownHosted(sessionId, false);
+    }
+    for (const sessionId of Array.from(this.cachedFiles.keys())) {
+      this.zeroizeCachedFile(sessionId);
     }
     this.cachedFiles.clear();
   }

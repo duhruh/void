@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { SecretData } from './gopass';
-import type { AppConfig } from './config';
+import type { AppConfig, VoidDropRecord } from './config';
+import type { VoidDropConsumeResult } from './voidDropStore';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
 import type { SecurityPostureReport } from './securityPosture';
@@ -188,4 +189,25 @@ contextBridge.exposeInMainWorld('pinentry', {
 
 contextBridge.exposeInMainWorld('security', {
   getPostureAudit: (): Promise<SecurityPostureReport> => ipcRenderer.invoke('security:posture-audit'),
+});
+
+contextBridge.exposeInMainWorld('voidDrop', {
+  list: (): Promise<VoidDropRecord[]> => ipcRenderer.invoke('void-drop:list'),
+  upsert: (record: VoidDropRecord, fileBytesBase64?: string): Promise<VoidDropRecord> =>
+    ipcRenderer.invoke('void-drop:upsert', record, fileBytesBase64),
+  update: (sessionId: string, patch: Partial<VoidDropRecord>): Promise<VoidDropRecord | null> =>
+    ipcRenderer.invoke('void-drop:update', sessionId, patch),
+  consume: (sessionId: string): Promise<VoidDropConsumeResult | null> =>
+    ipcRenderer.invoke('void-drop:consume', sessionId),
+  remove: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('void-drop:remove', sessionId),
+  clear: (): Promise<number> => ipcRenderer.invoke('void-drop:clear'),
+  getFileBytesBase64: (sessionId: string): Promise<string | null> =>
+    ipcRenderer.invoke('void-drop:get-file-bytes', sessionId),
+  onChanged: (callback: (drops: VoidDropRecord[]) => void) => {
+    const listener = (_event: any, drops: VoidDropRecord[]) => callback(drops);
+    ipcRenderer.on('void-drop:changed', listener);
+    return () => {
+      ipcRenderer.removeListener('void-drop:changed', listener);
+    };
+  },
 });

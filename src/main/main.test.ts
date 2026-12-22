@@ -51,6 +51,7 @@ vi.mock('./config', () => {
       theme: { mode: 'system' }
     })),
     saveConfig: vi.fn(),
+    sanitizeVoidDropsForDisk: vi.fn((drops?: any[]) => drops || []),
   };
 });
 
@@ -115,6 +116,7 @@ vi.mock('electron', () => {
     getBounds: vi.fn().mockReturnValue({ x: 730, y: 360, width: 460, height: 360 }),
     setBounds: vi.fn(),
     setResizable: vi.fn(),
+    setIcon: vi.fn(),
     webContents: {
       send: vi.fn(),
       setWindowOpenHandler: vi.fn(),
@@ -125,6 +127,7 @@ vi.mock('electron', () => {
   const mockTray = {
     setToolTip: vi.fn(),
     setContextMenu: vi.fn(),
+    setImage: vi.fn(),
     on: vi.fn(),
   };
 
@@ -166,6 +169,11 @@ vi.mock('electron', () => {
       readText: vi.fn().mockReturnValue(''),
       clear: vi.fn(),
       writeBuffer: vi.fn(),
+    },
+    safeStorage: {
+      isEncryptionAvailable: vi.fn().mockReturnValue(false),
+      encryptString: vi.fn(),
+      decryptString: vi.fn(),
     },
     Tray: vi.fn().mockImplementation(() => mockTray),
     Menu: {
@@ -285,12 +293,23 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:copy-field', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('lock-screen', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('suspend', expect.any(Function));
+    expect(app.on).toHaveBeenCalledWith('before-quit', expect.any(Function));
+    expect(app.on).toHaveBeenCalledWith('will-quit', expect.any(Function));
 
     // Verify arbitrary file-read IPC is removed and opaque file-token IPCs are registered
     expect(ipcMain.handle).not.toHaveBeenCalledWith('gpg:read-file-base64', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('file-token:select', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('file-token:read-base64', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('file-token:release', expect.any(Function));
+
+    // Verify RAM-backed Void Drop IPCs are registered
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:list', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:upsert', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:update', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:consume', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:remove', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:clear', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:get-file-bytes', expect.any(Function));
 
     // Verify all created BrowserWindows enable sandbox, contextIsolation, and disable nodeIntegration
     const windowCalls = vi.mocked(BrowserWindow).mock.calls;
@@ -527,6 +546,41 @@ describe('Main Process Entry', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('preserves active Void Drops on lock-screen by default and purges when purge_on_lock_or_suspend is true', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+    const drop = {
+      sessionId: 'ram-sess-1',
+      name: 'RAM Secret',
+      isFile: true,
+      size: 6,
+      created: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      url: 'https://duhruh.me/void/drop.html#host.ram-sess-1.key',
+      status: 'pending',
+      aesKeyHex: 'ab'.repeat(32),
+    };
+    const fileB64 = Buffer.from('secret').toString('base64');
+    await handlers.get('void-drop:upsert')!({}, drop, fileB64);
+    expect(await handlers.get('void-drop:list')!({})).toHaveLength(1);
+    expect(await handlers.get('void-drop:get-file-bytes')!({}, 'ram-sess-1')).toBe(fileB64);
+
+    // By default (purge_on_lock_or_suspend: false), lock-screen MUST preserve active drops
+    const lockHandler = vi.mocked(powerMonitor.on).mock.calls.find(([evt]) => evt === 'lock-screen')?.[1];
+    expect(lockHandler).toBeDefined();
+    lockHandler!();
+    expect(await handlers.get('void-drop:list')!({})).toHaveLength(1);
+
+    // When user opts into purge_on_lock_or_suspend: true, lock-screen clears active drops
+    const baseCfg = loadConfig();
+    await handlers.get('config:save')!({}, {
+      ...baseCfg,
+      void_drop_security: { strict_ram_only: false, purge_on_lock_or_suspend: true },
+    });
+    lockHandler!();
+    expect(await handlers.get('void-drop:list')!({})).toHaveLength(0);
+    expect(await handlers.get('void-drop:get-file-bytes')!({}, 'ram-sess-1')).toBeNull();
   });
 
   it('should resize and clamp the pinentry window via pinentry:resize IPC handler', async () => {

@@ -35,6 +35,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('fileTokens', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('pinentry', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('security', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('voidDrop', expect.any(Object));
   });
 
   it('should route gopass methods to ipcRenderer.invoke', async () => {
@@ -249,5 +250,40 @@ describe('Preload Bridge', () => {
 
     await fileTokensExposed.release('tok123');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('file-token:release', 'tok123');
+  });
+
+  it('should route voidDrop methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const voidDropExposed = mockCalls.find(call => call[0] === 'voidDrop')?.[1] as any;
+    expect(voidDropExposed).toBeDefined();
+
+    await voidDropExposed.list();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:list');
+
+    const rec = { sessionId: 's1' };
+    await voidDropExposed.upsert(rec, 'YWJj');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:upsert', rec, 'YWJj');
+
+    await voidDropExposed.update('s1', { status: 'connecting' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:update', 's1', { status: 'connecting' });
+
+    await voidDropExposed.consume('s1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:consume', 's1');
+
+    await voidDropExposed.remove('s1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:remove', 's1');
+
+    await voidDropExposed.clear();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:clear');
+
+    await voidDropExposed.getFileBytesBase64('s1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:get-file-bytes', 's1');
+
+    const unsub = voidDropExposed.onChanged(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('void-drop:changed', expect.any(Function));
+    unsub();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('void-drop:changed', expect.any(Function));
   });
 });

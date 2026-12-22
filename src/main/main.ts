@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell, safeStorage } from 'electron';
 import * as path from 'path';
 import {
   attachWindowNavigationGuards,
@@ -17,8 +17,9 @@ import {
 // Must run before any other Electron startup logic so Velopack can intercept install/update hooks.
 initVelopackApp();
 
-import { loadConfig, saveConfig, AppConfig } from './config';
+import { loadConfig, saveConfig, sanitizeVoidDropsForDisk, AppConfig, VoidDropRecord } from './config';
 import { FileTokenStore } from './fileTokenStore';
+import { VoidDropRamStore } from './voidDropStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import { PinentryServer, PinentryRequest, PinentryResponse } from './pinentryServer';
 import {
@@ -73,6 +74,20 @@ let currentConfig: AppConfig;
 const voidUpdater = new VoidUpdater();
 const fileTokenStore = new FileTokenStore();
 const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
+const voidDropRamStore = new VoidDropRamStore();
+
+function broadcastVoidDropsChanged() {
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+    dashboardWindow.webContents.send('void-drop:changed', voidDropRamStore.list());
+  }
+}
+
+function purgeVolatileVoidDrops() {
+  const cleared = voidDropRamStore.clearAll();
+  if (cleared > 0) {
+    broadcastVoidDropsChanged();
+  }
+}
 
 function broadcastUpdateStatus(status: UpdateStatus) {
   const targets = [splashWindow, dashboardWindow];
@@ -882,19 +897,24 @@ function setupIpcHandlers() {
   ipcMain.handle('config:save', async (_, config: AppConfig) => {
     const prevPinentryEnabled = currentConfig?.pinentry?.enabled;
     const prevPinentryLaunch = currentConfig?.pinentry?.launch_when_closed;
-    currentConfig = config;
-    if (config.gopass_core.executable_path) {
-      setGopassPath(config.gopass_core.executable_path);
+    const sanitizedConfig: AppConfig = {
+      ...config,
+      void_drops: sanitizeVoidDropsForDisk(config.void_drops),
+    };
+    currentConfig = sanitizedConfig;
+    if (sanitizedConfig.gopass_core.executable_path) {
+      setGopassPath(sanitizedConfig.gopass_core.executable_path);
     }
-    saveConfig(config);
+    saveConfig(sanitizedConfig);
+    voidDropRamStore.setStrictRamOnly(!!sanitizedConfig.void_drop_security?.strict_ram_only);
     registerGlobalShortcut();
     updateAppIcons();
     updateContentProtection();
-    applyLoginSettings(config);
+    applyLoginSettings(sanitizedConfig);
 
     const pinentrySettingsChanged =
-      prevPinentryEnabled !== config.pinentry?.enabled ||
-      prevPinentryLaunch !== config.pinentry?.launch_when_closed;
+      prevPinentryEnabled !== sanitizedConfig.pinentry?.enabled ||
+      prevPinentryLaunch !== sanitizedConfig.pinentry?.launch_when_closed;
     if (pinentrySettingsChanged && !process.env.VITEST && process.env.E2E_TEST !== 'true') {
       try {
         const result = await reconcilePinentry(currentConfig, {
@@ -920,6 +940,55 @@ function setupIpcHandlers() {
     if (splashWindow && !splashWindow.isDestroyed()) {
       splashWindow.webContents.send('config:changed', currentConfig);
     }
+  });
+
+  // Volatile RAM-only Void Drop store IPC handlers
+  ipcMain.handle('void-drop:list', async () => {
+    const purged = voidDropRamStore.purgeExpired();
+    if (purged.length > 0) {
+      broadcastVoidDropsChanged();
+    }
+    return voidDropRamStore.list();
+  });
+
+  ipcMain.handle('void-drop:upsert', async (_, record: VoidDropRecord, fileBytesBase64?: string) => {
+    const stored = voidDropRamStore.upsert(record, fileBytesBase64);
+    broadcastVoidDropsChanged();
+    return stored;
+  });
+
+  ipcMain.handle('void-drop:update', async (_, sessionId: string, patch: Partial<VoidDropRecord>) => {
+    const updated = voidDropRamStore.update(sessionId, patch);
+    if (updated) {
+      broadcastVoidDropsChanged();
+    }
+    return updated ?? null;
+  });
+
+  ipcMain.handle('void-drop:consume', async (_, sessionId: string) => {
+    const result = voidDropRamStore.consume(sessionId);
+    if (result) {
+      broadcastVoidDropsChanged();
+    }
+    return result ?? null;
+  });
+
+  ipcMain.handle('void-drop:remove', async (_, sessionId: string) => {
+    const removed = voidDropRamStore.remove(sessionId);
+    if (removed) {
+      broadcastVoidDropsChanged();
+    }
+    return removed;
+  });
+
+  ipcMain.handle('void-drop:clear', async () => {
+    const cleared = voidDropRamStore.clearAll();
+    broadcastVoidDropsChanged();
+    return cleared;
+  });
+
+  ipcMain.handle('void-drop:get-file-bytes', async (_, sessionId: string) => {
+    return voidDropRamStore.getFileBytesBase64(sessionId);
   });
 
   ipcMain.handle('pinentry:get-active', async () => {
@@ -1403,6 +1472,15 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
 
+  if (!isPinentryOnly) {
+    voidDropRamStore.configurePersistence({
+      persistenceFilePath: path.join(app.getPath('userData'), 'void-drops.enc'),
+      safeStorage,
+      strictRamOnly: !!currentConfig.void_drop_security?.strict_ram_only,
+    });
+    voidDropRamStore.hydrateFromDisk();
+  }
+
   const useDevServer = await checkDevServer();
 
   installCspHeaderHandler(session?.defaultSession, {
@@ -1502,14 +1580,25 @@ app.whenReady().then(async () => {
 
   // Notify renderer on OS wake/resume so Void Drop can re-establish signaling,
   // and purge sensitive clipboard/volatile state on lock-screen or suspend.
+  // Only purge active Void Drops on lock/suspend when the user opts into purge_on_lock_or_suspend.
   if (powerMonitor && typeof powerMonitor.on === 'function') {
     powerMonitor.on('resume', () => {
       if (dashboardWindow && !dashboardWindow.isDestroyed()) {
         dashboardWindow.webContents.send('system:resume');
       }
     });
-    powerMonitor.on('lock-screen', handleSecurityLockOrSuspend);
-    powerMonitor.on('suspend', handleSecurityLockOrSuspend);
+    powerMonitor.on('lock-screen', () => {
+      handleSecurityLockOrSuspend();
+      if (currentConfig?.void_drop_security?.purge_on_lock_or_suspend === true) {
+        purgeVolatileVoidDrops();
+      }
+    });
+    powerMonitor.on('suspend', () => {
+      handleSecurityLockOrSuspend();
+      if (currentConfig?.void_drop_security?.purge_on_lock_or_suspend === true) {
+        purgeVolatileVoidDrops();
+      }
+    });
   }
 
   // Always surface the Dashboard after an update (even when show_dashboard_on_startup is false):
@@ -1553,10 +1642,12 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
+  voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
 });
 
 app.on('will-quit', () => {
+  voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
   clipboardSecurity.purgeIfOwned();
   fileTokenStore.clear();

@@ -1,5 +1,6 @@
 import type { SecretData } from '../main/gopass';
-import type { AppConfig } from '../main/config';
+import type { AppConfig, VoidDropRecord } from '../main/config';
+import type { VoidDropConsumeResult } from '../main/voidDropStore';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
 import type { SecurityPostureReport } from '../main/securityPosture';
@@ -99,6 +100,16 @@ declare global {
     };
     security?: {
       getPostureAudit(): Promise<SecurityPostureReport>;
+    };
+    voidDrop?: {
+      list(): Promise<VoidDropRecord[]>;
+      upsert(record: VoidDropRecord, fileBytesBase64?: string): Promise<VoidDropRecord>;
+      update(sessionId: string, patch: Partial<VoidDropRecord>): Promise<VoidDropRecord | null>;
+      consume(sessionId: string): Promise<VoidDropConsumeResult | null>;
+      remove(sessionId: string): Promise<boolean>;
+      clear(): Promise<number>;
+      getFileBytesBase64?(sessionId: string): Promise<string | null>;
+      onChanged(callback: (drops: VoidDropRecord[]) => void): () => void;
     };
   }
 }

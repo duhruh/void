@@ -39,6 +39,7 @@ import { AppConfig, VoidDropRecord } from '../../main/config';
 import type { FileTokenInfo } from '../../main/fileTokenStore';
 import {
   base64ToBytes,
+  bytesToBase64,
   generateAesKeyHex,
   generateSecureId,
   prepareGpgArtifacts,
@@ -63,6 +64,43 @@ interface VoidDropProps {
 
 interface ActiveDrop extends VoidDropRecord {
   progress?: number;
+}
+
+/**
+ * Strip all secret payload fields before writing metadata history to config.json.
+ */
+function stripDropSecretsForConfig(d: VoidDropRecord): VoidDropRecord {
+  const meta: VoidDropRecord = {
+    sessionId: d.sessionId,
+    name: d.name,
+    isFile: d.isFile,
+    size: d.size,
+    created: d.created,
+    expiresAt: d.expiresAt,
+    status: d.status,
+  };
+  if (d.gpgSign !== undefined) meta.gpgSign = d.gpgSign;
+  if (d.gpgEncrypt !== undefined) meta.gpgEncrypt = d.gpgEncrypt;
+  if (d.recipientKeyId !== undefined) meta.recipientKeyId = d.recipientKeyId;
+  if (d.maxAccess !== undefined) meta.maxAccess = d.maxAccess;
+  if (d.accessCount !== undefined) meta.accessCount = d.accessCount;
+  if (d.consumedAt !== undefined) meta.consumedAt = d.consumedAt;
+  if (d.lastError !== undefined) meta.lastError = d.lastError;
+  if (d.remoteCleaned !== undefined) meta.remoteCleaned = d.remoteCleaned;
+  return meta;
+}
+
+function clearDropSecretsInMemory(d: ActiveDrop): ActiveDrop {
+  return {
+    ...d,
+    text: undefined,
+    aesKeyHex: undefined,
+    url: undefined,
+    preparedGpgPayload: undefined,
+    signature: undefined,
+    filePath: undefined,
+    fileToken: undefined,
+  };
 }
 
 interface SelfTestState {
@@ -117,6 +155,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const seenExternalIdsRef = useRef<Set<string>>(new Set());
+  const ramDropIdsRef = useRef<Set<string>>(new Set());
   const cleanupInFlightRef = useRef<Set<string>>(new Set());
   const managerRef = useRef<VoidDropManager | null>(null);
 
@@ -133,36 +172,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     }
   }, [diagnosticsOpen]);
 
-  // Serialized config persistence that never spreads stale config or runs inside React updaters
+  // Serialized config persistence storing ONLY non-sensitive metadata (never secrets)
   const persistDrops = useCallback(
     (drops: ActiveDrop[]) => {
-      const sanitized: VoidDropRecord[] = drops.map((d) => {
-        const isConsumed = d.status === 'consumed';
-        return {
-          sessionId: d.sessionId,
-          name: d.name,
-          isFile: d.isFile,
-          size: d.size,
-          created: d.created,
-          expiresAt: d.expiresAt,
-          url: d.url,
-          status: d.status,
-          fileToken: isConsumed ? undefined : d.fileToken,
-          // Purge sensitive text/prepared payloads once consumed
-          text: isConsumed ? undefined : d.text,
-          preparedGpgPayload: isConsumed ? undefined : d.preparedGpgPayload,
-          gpgSign: d.gpgSign,
-          gpgEncrypt: d.gpgEncrypt,
-          recipientKeyId: d.recipientKeyId,
-          aesKeyHex: d.aesKeyHex,
-          signature: d.signature,
-          maxAccess: d.maxAccess,
-          accessCount: d.accessCount,
-          consumedAt: d.consumedAt,
-          lastError: d.lastError,
-          remoteCleaned: d.remoteCleaned,
-        };
-      });
+      const sanitized: VoidDropRecord[] = drops.map(stripDropSecretsForConfig);
 
       const nextConfig: AppConfig = {
         ...configRef.current,
@@ -196,6 +209,11 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       activeDropsRef.current = next;
       setActiveDrops(next);
       if (shouldPersist) {
+        if (window.voidDrop?.update && ramDropIdsRef.current.has(sessionId)) {
+          window.voidDrop.update(sessionId, patch).catch((err) => {
+            console.error('Failed to update Void Drop in RAM store:', err);
+          });
+        }
         persistDrops(next);
       }
     },
@@ -219,20 +237,24 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
       const next = activeDropsRef.current.map((d) => {
         if (d.sessionId !== sessionId) return d;
-        return {
+        const updated: ActiveDrop = {
           ...d,
           accessCount: nextCount,
           status: consumed ? ('consumed' as const) : ('pending' as const),
           progress: consumed ? 100 : undefined,
           consumedAt: consumed ? Date.now() : d.consumedAt,
           lastError: undefined,
-          fileToken: consumed ? undefined : d.fileToken,
-          text: consumed ? undefined : d.text,
-          preparedGpgPayload: consumed ? undefined : d.preparedGpgPayload,
         };
+        return consumed ? clearDropSecretsInMemory(updated) : updated;
       });
       activeDropsRef.current = next;
       setActiveDrops(next);
+
+      if (window.voidDrop?.consume && ramDropIdsRef.current.has(sessionId)) {
+        window.voidDrop.consume(sessionId).catch((err) => {
+          console.error('Failed to consume Void Drop in RAM store:', err);
+        });
+      }
       persistDrops(next);
 
       if (consumed && current?.fileToken) {
@@ -389,7 +411,137 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     [getOrCreateManager, updateDropState]
   );
 
-  // Hydrate persisted drops & watch for newly added external drops (e.g., Vault shares)
+  // Sync active RAM-only drops from Main Process (e.g., Vault shares, lock-screen purge)
+  const syncFromRamStore = useCallback(
+    (ramDrops: VoidDropRecord[]) => {
+      const manager = getOrCreateManager();
+      const incomingIds = new Set(ramDrops.map((d) => d.sessionId));
+      const toHost: ActiveDrop[] = [];
+      const toCleanup: ActiveDrop[] = [];
+
+      // Stop and wipe local caches for any RAM drops purged in Main Process
+      const removedRamIds = new Set<string>();
+      for (const prevId of Array.from(ramDropIdsRef.current)) {
+        if (!incomingIds.has(prevId)) {
+          removedRamIds.add(prevId);
+          ramDropIdsRef.current.delete(prevId);
+          manager.stopDrop(prevId, true).catch(() => {});
+        }
+      }
+
+      const existingMap = new Map(activeDropsRef.current.map((d) => [d.sessionId, d]));
+      let changed = removedRamIds.size > 0;
+      let nextList = activeDropsRef.current
+        .filter((d) => !removedRamIds.has(d.sessionId))
+        .map((d) => d);
+
+      for (const d of ramDrops) {
+        ramDropIdsRef.current.add(d.sessionId);
+        const isExpired = Date.now() > d.expiresAt;
+        const status: ActiveDrop['status'] =
+          isExpired && d.status !== 'consumed' ? 'failed' : d.status;
+        const lastError =
+          isExpired && d.status !== 'consumed'
+            ? d.lastError || 'Drop link expired.'
+            : d.lastError;
+        const existing = existingMap.get(d.sessionId);
+        const merged: ActiveDrop = {
+          ...d,
+          status,
+          lastError,
+          progress: existing?.progress,
+        };
+
+        if (!seenExternalIdsRef.current.has(d.sessionId)) {
+          seenExternalIdsRef.current.add(d.sessionId);
+          if ((isExpired || d.status === 'consumed') && !d.remoteCleaned) {
+            toCleanup.push(merged);
+          } else if (!isExpired && d.status !== 'consumed' && d.status !== 'failed' && d.aesKeyHex) {
+            toHost.push(merged);
+          }
+        }
+
+        const idx = nextList.findIndex((item) => item.sessionId === d.sessionId);
+        if (idx === -1) {
+          nextList = [merged, ...nextList];
+          changed = true;
+        } else if (
+          nextList[idx].status !== merged.status ||
+          nextList[idx].accessCount !== merged.accessCount ||
+          nextList[idx].remoteCleaned !== merged.remoteCleaned ||
+          nextList[idx].lastError !== merged.lastError ||
+          nextList[idx].url !== merged.url ||
+          nextList[idx].text !== merged.text
+        ) {
+          nextList[idx] = merged;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        activeDropsRef.current = nextList;
+        setActiveDrops(nextList);
+      }
+      if (toCleanup.length > 0) {
+        cleanupRemoteDrops(toCleanup);
+      }
+      for (const drop of toHost) {
+        if (typeof fetch !== 'function') continue;
+        if (
+          drop.isFile &&
+          !drop.text &&
+          !manager.getCachedFileBytes(drop.sessionId) &&
+          window.voidDrop?.getFileBytesBase64
+        ) {
+          window.voidDrop
+            .getFileBytesBase64(drop.sessionId)
+            .then((b64) => {
+              const fileBytes = b64 ? base64ToBytes(b64) : undefined;
+              return manager.hostDrop(drop, fileBytes);
+            })
+            .catch((err) => {
+              console.error('[VoidDrop] Failed hosting restarted file drop:', err);
+            });
+        } else {
+          manager.hostDrop(drop).catch((err) => {
+            console.error('[VoidDrop] Failed hosting RAM drop:', err);
+          });
+        }
+      }
+    },
+    [getOrCreateManager, cleanupRemoteDrops]
+  );
+
+  useEffect(() => {
+    if (!window.voidDrop?.list) return;
+    let active = true;
+
+    window.voidDrop
+      .list()
+      .then((drops) => {
+        if (active && Array.isArray(drops)) {
+          syncFromRamStore(drops);
+        }
+      })
+      .catch((err) => {
+        console.error('[VoidDrop] Failed to hydrate drops from RAM store:', err);
+      });
+
+    const unsub = window.voidDrop.onChanged?.((drops) => {
+      if (active && Array.isArray(drops)) {
+        syncFromRamStore(drops);
+      }
+    });
+
+    return () => {
+      active = false;
+      if (typeof unsub === 'function') {
+        unsub();
+      }
+    };
+  }, [syncFromRamStore]);
+
+  // Hydrate stripped metadata history from config.void_drops (legacy entries without secrets)
   useEffect(() => {
     const persisted = config.void_drops || [];
     const manager = getOrCreateManager();
@@ -414,7 +566,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
       if ((isExpired || d.status === 'consumed') && !d.remoteCleaned) {
         toCleanup.push(item);
-      } else if (!isExpired && d.status !== 'consumed' && d.status !== 'failed') {
+      } else if (!isExpired && d.status !== 'consumed' && d.status !== 'failed' && d.aesKeyHex) {
         toHost.push(item);
       }
     }
@@ -449,6 +601,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       let changed = false;
       const manager = managerRef.current;
 
+      const expiredTokens: string[] = [];
       const next = activeDropsRef.current.map((d) => {
         if (d.status !== 'consumed' && d.status !== 'failed' && now > d.expiresAt) {
           changed = true;
@@ -457,7 +610,18 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               updateDropState(d.sessionId, { remoteCleaned: true }, true);
             }
           });
-          return { ...d, status: 'failed' as const, lastError: 'Drop link expired.' };
+          if (window.voidDrop?.remove && ramDropIdsRef.current.has(d.sessionId)) {
+            ramDropIdsRef.current.delete(d.sessionId);
+            window.voidDrop.remove(d.sessionId).catch(() => {});
+          }
+          if (d.fileToken) {
+            expiredTokens.push(d.fileToken);
+          }
+          return clearDropSecretsInMemory({
+            ...d,
+            status: 'failed' as const,
+            lastError: 'Drop link expired.',
+          });
         }
         return d;
       });
@@ -465,6 +629,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       if (changed) {
         activeDropsRef.current = next;
         setActiveDrops(next);
+        for (const tok of expiredTokens) {
+          releaseUnusedToken(tok, next);
+        }
         persistDrops(next);
       }
     }, 1000);
@@ -557,6 +724,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const forceExpire = async (sessionId: string) => {
     const removed = activeDropsRef.current.find((d) => d.sessionId === sessionId);
     managerRef.current?.stopDrop(sessionId, true);
+    if (window.voidDrop?.remove && ramDropIdsRef.current.has(sessionId)) {
+      ramDropIdsRef.current.delete(sessionId);
+      window.voidDrop.remove(sessionId).catch(() => {});
+    }
     const next = activeDropsRef.current.filter((d) => d.sessionId !== sessionId);
     activeDropsRef.current = next;
     setActiveDrops(next);
@@ -604,6 +775,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       if (!d.remoteCleaned) {
         managerRef.current?.cleanupRemoteSession(d.sessionId).catch(() => {});
       }
+      if (window.voidDrop?.remove && ramDropIdsRef.current.has(d.sessionId)) {
+        ramDropIdsRef.current.delete(d.sessionId);
+        window.voidDrop.remove(d.sessionId).catch(() => {});
+      }
     }
     const keep = activeDropsRef.current.filter(
       (d) => d.status !== 'consumed' && d.status !== 'failed' && now < d.expiresAt
@@ -643,6 +818,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     };
 
     seenExternalIdsRef.current.add(newSessionId);
+    ramDropIdsRef.current.add(newSessionId);
+    if (window.voidDrop?.upsert) {
+      await window.voidDrop.upsert(
+        cloned,
+        cachedFileBytes ? bytesToBase64(cachedFileBytes) : undefined
+      );
+    }
     const next = [cloned, ...activeDropsRef.current];
     activeDropsRef.current = next;
     setActiveDrops(next);
@@ -650,7 +832,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
     try {
       await manager.hostDrop(cloned, cachedFileBytes);
-      await window.clipboard?.writeText(cloned.url);
+      if (cloned.url) {
+        await window.clipboard?.writeText(cloned.url);
+      }
       setCopiedId(cloned.sessionId);
       setTimeout(() => setCopiedId((prev) => (prev === cloned.sessionId ? null : prev)), 1500);
     } catch (err: any) {
@@ -729,6 +913,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       // Await signaling publish BEFORE claiming success or copying the link
       const manager = getOrCreateManager();
       seenExternalIdsRef.current.add(sessionId);
+      ramDropIdsRef.current.add(sessionId);
+      if (window.voidDrop?.upsert) {
+        await window.voidDrop.upsert(
+          newDrop,
+          fileBytes ? bytesToBase64(fileBytes) : undefined
+        );
+      }
       const next = [newDrop, ...activeDropsRef.current];
       activeDropsRef.current = next;
       setActiveDrops(next);
@@ -736,7 +927,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
       await manager.hostDrop(newDrop, fileBytes);
 
-      if (window.clipboard?.writeText) {
+      if (newDrop.url && window.clipboard?.writeText) {
         await window.clipboard.writeText(newDrop.url);
       }
       setCopiedId(newDrop.sessionId);
@@ -1024,8 +1215,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                         <Button
                           variant="text"
                           size="small"
+                          disabled={!drop.url}
                           startIcon={<ContentCopyIcon sx={{ fontSize: '12px !important' }} />}
                           onClick={async () => {
+                            if (!drop.url) return;
                             await window.clipboard?.writeText(drop.url);
                             setCopiedId(drop.sessionId);
                             setTimeout(() => setCopiedId((prev) => (prev === drop.sessionId ? null : prev)), 1500);

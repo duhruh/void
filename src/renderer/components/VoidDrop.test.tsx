@@ -77,6 +77,16 @@ describe('VoidDrop Component', () => {
     (window as any).windowControl = {
       onSystemResume: vi.fn().mockReturnValue(vi.fn()),
     };
+    (window as any).voidDrop = {
+      list: vi.fn().mockResolvedValue([]),
+      upsert: vi.fn().mockImplementation(async (record) => record),
+      update: vi.fn().mockResolvedValue(null),
+      consume: vi.fn().mockResolvedValue(null),
+      remove: vi.fn().mockResolvedValue(true),
+      clear: vi.fn().mockResolvedValue(0),
+      getFileBytesBase64: vi.fn().mockResolvedValue(null),
+      onChanged: vi.fn().mockReturnValue(vi.fn()),
+    };
   });
 
   afterEach(() => {
@@ -119,6 +129,29 @@ describe('VoidDrop Component', () => {
 
     expect(await screen.findByText('Note')).toBeInTheDocument();
     expect(screen.getByText('Signed')).toBeInTheDocument();
+
+    // Secret payload must go to RAM-only window.voidDrop.upsert, NEVER to window.config.saveConfig
+    expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'hello signed void drop',
+        aesKeyHex: expect.any(String),
+        url: expect.stringContaining('https://duhruh.me/void/drop.html#'),
+        signature: expect.stringContaining('PGP SIGNATURE'),
+      }),
+      undefined
+    );
+
+    expect(window.config.saveConfig).toHaveBeenCalled();
+    for (const [savedConfig] of vi.mocked(window.config.saveConfig).mock.calls) {
+      for (const savedDrop of savedConfig.void_drops || []) {
+        expect(savedDrop).not.toHaveProperty('text');
+        expect(savedDrop).not.toHaveProperty('aesKeyHex');
+        expect(savedDrop).not.toHaveProperty('url');
+        expect(savedDrop).not.toHaveProperty('preparedGpgPayload');
+        expect(savedDrop).not.toHaveProperty('signature');
+        expect(savedDrop).not.toHaveProperty('filePath');
+      }
+    }
   });
 
   it('opens Diagnostics & Recovery dialog, runs self-test, and shows Firebase rules', async () => {
@@ -213,6 +246,50 @@ describe('VoidDrop Component', () => {
         })
       );
     });
+
+    for (const [savedConfig] of vi.mocked(window.config.saveConfig).mock.calls) {
+      for (const savedDrop of savedConfig.void_drops || []) {
+        expect(savedDrop).not.toHaveProperty('text');
+        expect(savedDrop).not.toHaveProperty('aesKeyHex');
+        expect(savedDrop).not.toHaveProperty('url');
+      }
+    }
+  });
+
+  it('hydrates active drops from window.voidDrop and clears them when onChanged broadcasts empty', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    let onChangedCb: ((drops: any[]) => void) | null = null;
+    const ramDrop = {
+      sessionId: 'ram-drop-1234',
+      name: 'Vault Shared Secret',
+      isFile: false,
+      size: 10,
+      created: Date.now(),
+      expiresAt: Date.now() + 3600000,
+      url: 'https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.ram-drop-1234.abc',
+      status: 'pending' as const,
+      text: 'vault-secret',
+      aesKeyHex: 'b'.repeat(64),
+      maxAccess: 1,
+      accessCount: 0,
+    };
+
+    (window as any).voidDrop.list = vi.fn().mockResolvedValue([ramDrop]);
+    (window as any).voidDrop.onChanged = vi.fn((cb) => {
+      onChangedCb = cb;
+      return vi.fn();
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    expect(await screen.findByText('Vault Shared Secret')).toBeInTheDocument();
+
+    // Simulate lock-screen purge broadcasting empty list
+    onChangedCb?.([]);
+    await waitFor(() => {
+      expect(screen.queryByText('Vault Shared Secret')).not.toBeInTheDocument();
+    });
   });
 
   it('creates a file drop using opaque fileTokens and releases the token on delete', async () => {
@@ -237,13 +314,20 @@ describe('VoidDrop Component', () => {
 
     await waitFor(() => {
       expect(window.fileTokens.readBase64).toHaveBeenCalledWith('tok-abc-123');
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'report.pdf',
+          isFile: true,
+          fileToken: 'tok-abc-123',
+        }),
+        expect.any(String)
+      );
       expect(window.config.saveConfig).toHaveBeenCalledWith(
         expect.objectContaining({
           void_drops: expect.arrayContaining([
             expect.objectContaining({
               name: 'report.pdf',
               isFile: true,
-              fileToken: 'tok-abc-123',
             }),
           ]),
         })
@@ -252,6 +336,7 @@ describe('VoidDrop Component', () => {
 
     const savedDrop = vi.mocked(window.config.saveConfig).mock.calls[0][0].void_drops![0];
     expect(savedDrop.filePath).toBeUndefined();
+    expect(savedDrop.fileToken).toBeUndefined();
 
     // Deleting the drop releases its opaque token
     const deleteBtn = screen.getByRole('button', { name: /Delete drop/i });
@@ -321,5 +406,33 @@ describe('VoidDrop Component', () => {
     const savedDrop = vi.mocked(window.config.saveConfig).mock.calls[0][0].void_drops![0];
     expect(savedDrop.filePath).toBeUndefined();
     expect(savedDrop.fileToken).toBeUndefined();
+  });
+
+  it('fetches file bytes via getFileBytesBase64 when re-hosting an active file drop after restart', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const fileDrop = {
+      sessionId: 'restarted-file-1',
+      name: 'backup.zip',
+      isFile: true,
+      size: 12,
+      created: Date.now(),
+      expiresAt: Date.now() + 3600000,
+      url: 'https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.restarted-file-1.abc',
+      status: 'pending' as const,
+      aesKeyHex: 'c'.repeat(64),
+      maxAccess: 1,
+      accessCount: 0,
+    };
+
+    (window as any).voidDrop.list = vi.fn().mockResolvedValue([fileDrop]);
+    (window as any).voidDrop.getFileBytesBase64 = vi.fn().mockResolvedValue(btoa('hello-binary'));
+
+    render(<VoidDrop config={baseConfig} />);
+    expect(await screen.findByText('backup.zip')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.voidDrop?.getFileBytesBase64).toHaveBeenCalledWith('restarted-file-1');
+    });
   });
 });

@@ -2,7 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { getConfigPath, loadConfig, saveConfig, AppConfig } from './config';
+import {
+  getConfigPath,
+  loadConfig,
+  saveConfig,
+  hasLegacyDropSecrets,
+  sanitizeVoidDropsForDisk,
+  AppConfig,
+  VoidDropRecord,
+} from './config';
 
 vi.mock('fs', () => {
   return {
@@ -62,6 +70,10 @@ describe('Config Manager', () => {
       expect(config.version).toBe('1.0.0');
       expect(config.application.clipboard_purge_delay_seconds).toBe(30);
       expect(config.gopass_core.executable_path).toBe('gopass');
+      expect(config.void_drop_security).toEqual({
+        strict_ram_only: false,
+        purge_on_lock_or_suspend: false,
+      });
     });
 
     it('should merge loaded config with default config', () => {
@@ -97,6 +109,108 @@ describe('Config Manager', () => {
       expect(config.developer?.enabled).toBe(true);
       expect(config.developer?.simulate_updates).toBe(true);
       expect(config.developer?.preview_holiday).toBe('auto');
+    });
+
+    it('should detect legacy void_drops secrets, scrub them, and atomically rewrite config on disk', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      const legacyDrop: VoidDropRecord = {
+        sessionId: 'legacy-1',
+        name: 'Legacy Note',
+        isFile: false,
+        size: 11,
+        created: 1000,
+        expiresAt: 2000,
+        url: 'https://duhruh.me/void/drop.html#host.legacy-1.deadbeef',
+        status: 'pending',
+        filePath: '/tmp/secret.txt',
+        fileToken: 'opaque-token',
+        text: 'plaintext-secret',
+        aesKeyHex: 'aa'.repeat(32),
+        signature: 'PGP-SIG',
+        preparedGpgPayload: 'PGP-ENCRYPTED',
+        gpgSign: true,
+        gpgEncrypt: true,
+        recipientKeyId: 'KEY1',
+        maxAccess: 1,
+        accessCount: 0,
+        remoteCleaned: false,
+      };
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ void_drops: [legacyDrop] })
+      );
+
+      expect(hasLegacyDropSecrets([legacyDrop])).toBe(true);
+      expect(hasLegacyDropSecrets(sanitizeVoidDropsForDisk([legacyDrop]))).toBe(false);
+
+      const config = loadConfig('/mock/dir/config.json');
+      expect(config.void_drops).toHaveLength(1);
+      const loadedDrop = config.void_drops![0];
+      expect(loadedDrop.sessionId).toBe('legacy-1');
+      expect(loadedDrop.name).toBe('Legacy Note');
+      expect(loadedDrop.text).toBeUndefined();
+      expect(loadedDrop.aesKeyHex).toBeUndefined();
+      expect(loadedDrop.url).toBeUndefined();
+      expect(loadedDrop.preparedGpgPayload).toBeUndefined();
+      expect(loadedDrop.signature).toBeUndefined();
+      expect(loadedDrop.filePath).toBeUndefined();
+
+      // Must atomically rewrite scrubbed config.json immediately
+      expect(fs.writeFileSync).toHaveBeenCalledWith(
+        '/mock/dir/config.json.tmp',
+        expect.any(String),
+        'utf-8'
+      );
+      expect(fs.renameSync).toHaveBeenCalledWith(
+        '/mock/dir/config.json.tmp',
+        '/mock/dir/config.json'
+      );
+      const rewritten = JSON.parse(vi.mocked(fs.writeFileSync).mock.calls[0][1] as string);
+      const rewrittenDrop = rewritten.void_drops[0];
+      for (const secretField of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath', 'fileToken']) {
+        expect(rewrittenDrop).not.toHaveProperty(secretField);
+      }
+    });
+
+    it('should merge void_drop_security flags with defaults', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          void_drop_security: {
+            strict_ram_only: true,
+          },
+        })
+      );
+
+      const config = loadConfig('/mock/dir/config.json');
+      expect(config.void_drop_security).toEqual({
+        strict_ram_only: true,
+        purge_on_lock_or_suspend: false,
+      });
+    });
+
+    it('should not rewrite config.json when void_drops already contain only metadata', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          void_drops: [
+            {
+              sessionId: 'clean-1',
+              name: 'Clean Metadata',
+              isFile: false,
+              size: 10,
+              created: 1000,
+              expiresAt: 2000,
+              status: 'consumed',
+              consumedAt: 1500,
+              remoteCleaned: true,
+            },
+          ],
+        })
+      );
+
+      loadConfig('/mock/dir/config.json');
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      expect(fs.renameSync).not.toHaveBeenCalled();
     });
   });
 
@@ -182,6 +296,88 @@ describe('Config Manager', () => {
       expect(persisted.developer.enabled).toBe(true);
       expect(persisted.developer.simulate_updates).toBe(true);
       expect(persisted.developer.preview_holiday).toBe('auto');
+    });
+
+    it('should strip all Void Drop secret fields when saving to disk without mutating caller input', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+
+      const dropWithSecrets: VoidDropRecord = {
+        sessionId: 'sess-disk-check',
+        name: 'Top Secret',
+        isFile: true,
+        size: 64,
+        created: 1000,
+        expiresAt: 5000,
+        url: 'https://duhruh.me/void/drop.html#host.sess-disk-check.secretkey',
+        status: 'pending',
+        filePath: 'C:\\secret\\file.pdf',
+        fileToken: 'opaque-disk-token',
+        text: 'plaintext-or-base64',
+        aesKeyHex: 'ff'.repeat(32),
+        signature: 'PGP-SIG',
+        preparedGpgPayload: 'PGP-BODY',
+        gpgSign: true,
+        gpgEncrypt: true,
+        recipientKeyId: 'KEY2',
+        maxAccess: 2,
+        accessCount: 1,
+        remoteCleaned: false,
+      };
+
+      const testConfig: AppConfig = {
+        version: '1.0.0',
+        application: {
+          start_at_login: false,
+          hide_on_blur: false,
+          clipboard_purge_delay_seconds: 30,
+          global_hotkey: 'Ctrl+Shift+P',
+          show_dashboard_on_startup: true,
+          shortcut_copy_password: 'Control+C',
+          shortcut_copy_username: 'Alt+U',
+          shortcut_copy_totp: 'Alt+O',
+          shortcut_edit_secret: 'Alt+E',
+          global_pwgen_hotkey: 'CommandOrControl+Shift+G',
+          pwgen_arguments: '20',
+        },
+        gopass_core: {
+          executable_path: 'gopass',
+          auto_sync_on_write: false,
+          default_store: 'my-store',
+        },
+        theme: {
+          mode: 'light',
+          profile: 'default',
+          allow_dynamic_system_accent: false,
+          custom_profile_seed: {
+            light: { seed_color: '#000000', tokens: {} },
+            dark: { seed_color: '#ffffff', tokens: {} },
+          },
+        },
+        void_drops: [dropWithSecrets],
+      };
+
+      saveConfig(testConfig, '/mock/dir/config.json');
+
+      // Caller input must remain untouched
+      expect(dropWithSecrets.text).toBe('plaintext-or-base64');
+      expect(dropWithSecrets.aesKeyHex).toBe('ff'.repeat(32));
+
+      const writtenJson = vi.mocked(fs.writeFileSync).mock.calls[0][1] as string;
+      const persisted = JSON.parse(writtenJson);
+      expect(persisted.void_drops).toHaveLength(1);
+      const savedDrop = persisted.void_drops[0];
+      expect(savedDrop.sessionId).toBe('sess-disk-check');
+      expect(savedDrop.name).toBe('Top Secret');
+      expect(savedDrop.maxAccess).toBe(2);
+      expect(savedDrop.accessCount).toBe(1);
+      for (const secretField of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath', 'fileToken']) {
+        expect(savedDrop).not.toHaveProperty(secretField);
+      }
+      expect(writtenJson).not.toContain('plaintext-or-base64');
+      expect(writtenJson).not.toContain('ff'.repeat(32));
+      expect(writtenJson).not.toContain('PGP-BODY');
+      expect(writtenJson).not.toContain('PGP-SIG');
+      expect(writtenJson).not.toContain('secretkey');
     });
   });
 });
