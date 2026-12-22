@@ -125,4 +125,47 @@ describe('UpdateSplash Component', () => {
     });
     expect(screen.getByText('Offline — opening your vault...')).toBeInTheDocument();
   });
+
+  it('shows version transition and animated loading bar during installing and post-update messages', async () => {
+    await act(async () => {
+      render(<UpdateSplash isDarkMode={true} />);
+    });
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'installing',
+        currentVersion: '1.1.6',
+        targetVersion: '1.2.0',
+        progress: 100,
+        message: 'Applying update & restarting...',
+      });
+    });
+    expect(screen.getByText('v1.1.6 → v1.2.0')).toBeInTheDocument();
+    expect(screen.getByText('Applying update & restarting...')).toBeInTheDocument();
+    expect(screen.getByTestId('splash-progress-indeterminate')).toBeInTheDocument();
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'installing',
+        currentVersion: '1.2.0',
+        targetVersion: '1.2.0',
+        progress: 100,
+        message: 'Finalizing Void v1.2.0...',
+      });
+    });
+    expect(screen.getByText('v1.2.0')).toBeInTheDocument();
+    expect(screen.getByText('Finalizing Void v1.2.0...')).toBeInTheDocument();
+    expect(screen.getByTestId('splash-progress-indeterminate')).toBeInTheDocument();
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'up-to-date',
+        currentVersion: '1.2.0',
+        progress: 100,
+        message: 'Updated to Void v1.2.0!',
+      });
+    });
+    expect(screen.getByText('Updated to Void v1.2.0!')).toBeInTheDocument();
+    expect(screen.queryByTestId('splash-progress-indeterminate')).not.toBeInTheDocument();
+  });
 });

@@ -57,10 +57,16 @@ export const DEFAULT_MIN_SPLASH_MS = 1600;
 const SPLASH_OUTRO_READY_MS = 350;
 const SPLASH_OUTRO_ERROR_MS = 500;
 const SPLASH_OUTRO_DOWNLOAD_ERROR_MS = 600;
+const SPLASH_OUTRO_POST_UPDATE_MS = 500;
 
 export interface BootUpdateCheckOptions {
   waitForSplashVisible?: () => Promise<void>;
   minDisplayMs?: number;
+  isPostUpdate?: boolean;
+}
+
+export interface ApplyUpdateOptions {
+  beforeExit?: () => Promise<void>;
 }
 
 export interface VoidUpdaterDeps {
@@ -150,7 +156,8 @@ export function cleanupPinentryOnWindowsUninstall(localAppData = process.env.LOC
 
 /**
  * Runs Velopack's startup lifecycle hook as early as possible in the main process.
- * Handles install/update/uninstall fast callbacks and auto-applies staged updates.
+ * Handles install/update/uninstall fast callbacks. Staged updates are applied
+ * silently via runBootUpdateCheck() so users only see Void's custom splash UI.
  */
 export function initVelopackApp(): void {
   if (velopackInitialized) return;
@@ -166,7 +173,7 @@ export function initVelopackApp(): void {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { VelopackApp } = require('velopack');
     VelopackApp.build()
-      .setAutoApplyOnStartup(true)
+      .setAutoApplyOnStartup(false)
       .onBeforeUninstallFastCallback(() => {
         cleanupPinentryOnWindowsUninstall();
       })
@@ -620,11 +627,33 @@ export class VoidUpdater {
     }
   }
 
-  async applyUpdateAndRestart(config?: AppConfig): Promise<void> {
+  async applyUpdateAndRestart(
+    config?: AppConfig,
+    options?: ApplyUpdateOptions
+  ): Promise<void> {
     const simulated = this.isSimulationMode(config) || this.status.isSimulated;
     const version =
       this.status.targetVersion ||
       (this.pendingAsset ? this.pendingAsset.Version : undefined);
+
+    const target = simulated
+      ? null
+      : this.pendingAsset ?? this.pendingUpdate?.TargetFullRelease;
+    if (!simulated && !target) {
+      this.updateAppliedOnExit = false;
+      this.emit({
+        phase: 'error',
+        error: 'No downloaded update ready to apply',
+        message: 'No update ready to install',
+      });
+      throw new Error('No downloaded update ready to apply');
+    }
+
+    const manager = simulated ? null : this.createActiveManager(0);
+    if (!simulated && !manager) {
+      this.updateAppliedOnExit = false;
+      throw new Error('Velopack updater unavailable');
+    }
 
     this.updateAppliedOnExit = true;
     this.emit({
@@ -637,6 +666,10 @@ export class VoidUpdater {
       message: 'Applying update & restarting...',
     });
 
+    if (options?.beforeExit) {
+      await options.beforeExit();
+    }
+
     if (simulated) {
       await this.deps.sleep(1200);
       const args = process.argv.slice(1).filter((a) => a !== '--post-update');
@@ -646,24 +679,7 @@ export class VoidUpdater {
       return;
     }
 
-    const target = this.pendingAsset ?? this.pendingUpdate?.TargetFullRelease;
-    if (!target) {
-      this.updateAppliedOnExit = false;
-      this.emit({
-        phase: 'error',
-        error: 'No downloaded update ready to apply',
-        message: 'No update ready to install',
-      });
-      throw new Error('No downloaded update ready to apply');
-    }
-
-    const manager = this.createActiveManager(0);
-    if (!manager) {
-      this.updateAppliedOnExit = false;
-      throw new Error('Velopack updater unavailable');
-    }
-
-    manager.waitExitThenApplyUpdate(target, false, true, ['--post-update']);
+    manager!.waitExitThenApplyUpdate(target!, true, true, ['--post-update']);
     this.deps.onBeforeQuit();
     this.deps.quit();
   }
@@ -727,6 +743,33 @@ export class VoidUpdater {
           await this.deps.sleep(remaining);
         }
       };
+
+      if (options?.isPostUpdate) {
+        const version = this.safeVersion();
+        const isSimulated = this.isSimulationMode(config);
+        const isManagedInstall = this.deps.isPackaged() || isSimulated;
+        this.emit({
+          phase: 'installing',
+          targetVersion: version,
+          progress: 100,
+          error: undefined,
+          isSimulated,
+          isManagedInstall,
+          message: `Finalizing Void v${version}...`,
+        });
+        await waitForMinimumLoading(SPLASH_OUTRO_POST_UPDATE_MS);
+        this.emit({
+          phase: 'up-to-date',
+          targetVersion: undefined,
+          progress: 100,
+          error: undefined,
+          isSimulated,
+          isManagedInstall,
+          message: `Updated to Void v${version}!`,
+        });
+        await this.deps.sleep(SPLASH_OUTRO_POST_UPDATE_MS);
+        return { shouldRestart: false };
+      }
 
       if (!this.isSimulationMode(config) && !this.deps.isPackaged() && !process.env.VOID_UPDATE_URL) {
         this.emit({

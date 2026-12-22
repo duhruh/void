@@ -41,9 +41,9 @@ function getHeadline(status: UpdateStatus): string {
     case 'ready':
       return 'Update ready — preparing restart...';
     case 'installing':
-      return 'Applying update & restarting...';
+      return status.message || 'Applying update & restarting...';
     case 'up-to-date':
-      return 'Opening your vault...';
+      return status.message || 'Opening your vault...';
     case 'error':
       return status.message || 'Offline — opening your vault...';
     default:
@@ -123,7 +123,6 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
   const progress = Math.max(0, Math.min(100, Math.round(status.progress ?? 0)));
   const isDeterminate = status.phase === 'downloading';
   const isComplete = status.phase === 'ready' || status.phase === 'up-to-date';
-  const isInstalling = status.phase === 'installing';
 
   return (
     <Box
@@ -201,7 +200,14 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
               letterSpacing: '0.02em',
             }}
           >
-            {status.currentVersion ? `v${status.currentVersion}` : 'void'}
+            {status.phase === 'installing' &&
+            status.currentVersion &&
+            status.targetVersion &&
+            status.targetVersion !== status.currentVersion
+              ? `v${status.currentVersion} → v${status.targetVersion}`
+              : status.currentVersion
+                ? `v${status.currentVersion}`
+                : 'void'}
             {status.isSimulated ? ' · preview' : ''}
           </Typography>
         </Box>
@@ -319,15 +325,13 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
                   transition: 'width 200ms cubic-bezier(0.2, 0, 0, 1)',
                 }}
               />
-            ) : isComplete || isInstalling ? (
+            ) : isComplete ? (
               <Box
                 sx={{
                   height: '100%',
                   width: '100%',
                   borderRadius: '100px',
-                  backgroundColor: isInstalling
-                    ? 'var(--color-primary)'
-                    : 'var(--color-success)',
+                  backgroundColor: 'var(--color-success)',
                   transition: 'background-color 250ms ease',
                 }}
               />
@@ -344,6 +348,7 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
             ) : (
               <Box
                 className="void-splash-shimmer"
+                data-testid="splash-progress-indeterminate"
                 sx={{
                   height: '100%',
                   width: '42%',

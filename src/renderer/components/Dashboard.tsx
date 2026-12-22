@@ -1130,6 +1130,37 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 Developer
               </Button>
             )}
+            {config.developer?.enabled &&
+              config.developer?.preview_holiday &&
+              config.developer.preview_holiday !== 'auto' &&
+              (config.developer.preview_holiday === 'none' || isHolidayId(config.developer.preview_holiday)) && (
+                <Button
+                  size="small"
+                  data-testid="holiday-preview-indicator"
+                  onClick={() => setHolidayTesterOpen(true)}
+                  sx={{
+                    ml: 0.5,
+                    px: 1.25,
+                    py: 0.25,
+                    minWidth: 'auto',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    color: 'var(--color-primary)',
+                    backgroundColor: 'rgba(103, 80, 164, 0.12)',
+                    border: '1px solid rgba(103, 80, 164, 0.28)',
+                    borderRadius: '999px',
+                    height: '22px',
+                    textTransform: 'none',
+                    '&:hover': {
+                      backgroundColor: 'rgba(103, 80, 164, 0.2)',
+                    }
+                  }}
+                >
+                  {config.developer.preview_holiday === 'none'
+                    ? 'Holiday: Forced Off'
+                    : `Preview: ${SEASONAL_EVENTS_BY_ID[config.developer.preview_holiday].name}`}
+                </Button>
+              )}
           </Box>
         </Box>
         

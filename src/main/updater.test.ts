@@ -148,7 +148,7 @@ describe('VoidUpdater', () => {
     await updater.applyUpdateAndRestart(makeConfig(false));
     expect(manager.waitExitThenApplyUpdate).toHaveBeenCalledWith(
       updateInfo.TargetFullRelease,
-      false,
+      true,
       true,
       ['--post-update']
     );
@@ -452,6 +452,82 @@ describe('VoidUpdater', () => {
     await updater.applyUpdateAndRestart(makeConfig(true));
     expect(relaunch).toHaveBeenCalledWith(expect.arrayContaining(['--post-update']));
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('invokes beforeExit after emitting installing and skips it when no update is staged', async () => {
+    const events: string[] = [];
+    const updateInfo = makeFakeUpdateInfo('1.3.1');
+    const manager = makeFakeManager({
+      checkForUpdatesAsync: vi.fn().mockResolvedValue(updateInfo),
+      downloadUpdateAsync: vi.fn().mockResolvedValue(undefined),
+      waitExitThenApplyUpdate: vi.fn(() => {
+        events.push('waitExitThenApplyUpdate');
+      }),
+    });
+    const quit = vi.fn(() => {
+      events.push('quit');
+    });
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.3.0',
+      createManager: () => manager,
+      onBeforeQuit: vi.fn(),
+      quit,
+      sleep: noSleep,
+    });
+
+    const beforeExit = vi.fn(async () => {
+      events.push('beforeExit');
+    });
+
+    await expect(
+      updater.applyUpdateAndRestart(makeConfig(false), { beforeExit })
+    ).rejects.toThrow('No downloaded update ready to apply');
+    expect(beforeExit).not.toHaveBeenCalled();
+
+    updater.onStatusChange((s) => {
+      if (s.phase === 'installing') events.push('emit:installing');
+    });
+
+    await updater.checkForUpdates(makeConfig(false));
+    await updater.downloadUpdate(makeConfig(false));
+    await updater.applyUpdateAndRestart(makeConfig(false), { beforeExit });
+
+    expect(beforeExit).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      'emit:installing',
+      'beforeExit',
+      'waitExitThenApplyUpdate',
+      'quit',
+    ]);
+  });
+
+  it('plays post-update finalizing splash without re-checking network when isPostUpdate is true', async () => {
+    const manager = makeFakeManager();
+    const emitted: Array<{ phase: string; message: string }> = [];
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.3.1',
+      createManager: () => manager,
+      sleep: noSleep,
+    });
+
+    updater.onStatusChange((s) => emitted.push({ phase: s.phase, message: s.message }));
+
+    const result = await updater.runBootUpdateCheck(makeConfig(false), {
+      isPostUpdate: true,
+      waitForSplashVisible: () => Promise.resolve(),
+      minDisplayMs: 1600,
+    });
+
+    expect(result).toEqual({ shouldRestart: false });
+    expect(manager.checkForUpdatesAsync).not.toHaveBeenCalled();
+    expect(emitted).toEqual([
+      { phase: 'installing', message: 'Finalizing Void v1.3.1...' },
+      { phase: 'up-to-date', message: 'Updated to Void v1.3.1!' },
+    ]);
   });
 });
 

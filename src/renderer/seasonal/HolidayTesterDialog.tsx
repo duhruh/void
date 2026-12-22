@@ -221,8 +221,10 @@ export default function HolidayTesterDialog({
           </Box>
 
           <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-            Effects render live right on this dialog and across all 5 Void windows. To change default
-            runtimes permanently, edit <code>src/renderer/seasonal/seasonalSchedule.ts</code>.
+            Effects render live right on this dialog and across all 5 Void windows. Preview overrides
+            apply only to the current session and automatically reset to <code>Auto</code> when Void
+            restarts. To change default runtimes permanently, edit{' '}
+            <code>src/renderer/seasonal/seasonalSchedule.ts</code>.
           </Typography>
         </Box>
 

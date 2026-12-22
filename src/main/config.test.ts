@@ -81,6 +81,23 @@ describe('Config Manager', () => {
       expect(config.application.start_at_login).toBe(true); // default preserved
       expect(config.gopass_core.executable_path).toBe('/usr/bin/gopass'); // overridden
     });
+
+    it('should reset any persisted developer.preview_holiday to auto while preserving other developer flags', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      const mockFileContent = JSON.stringify({
+        developer: {
+          enabled: true,
+          simulate_updates: true,
+          preview_holiday: 'new-years',
+        },
+      });
+      vi.mocked(fs.readFileSync).mockReturnValue(mockFileContent);
+
+      const config = loadConfig('/some/path');
+      expect(config.developer?.enabled).toBe(true);
+      expect(config.developer?.simulate_updates).toBe(true);
+      expect(config.developer?.preview_holiday).toBe('auto');
+    });
   });
 
   describe('saveConfig', () => {
@@ -116,6 +133,55 @@ describe('Config Manager', () => {
       expect(fs.mkdirSync).toHaveBeenCalledWith('/mock/dir', { recursive: true });
       expect(fs.writeFileSync).toHaveBeenCalledWith('/mock/dir/config.json.tmp', expect.any(String), 'utf-8');
       expect(fs.renameSync).toHaveBeenCalledWith('/mock/dir/config.json.tmp', '/mock/dir/config.json');
+    });
+
+    it('should persist developer.preview_holiday as auto without mutating in-memory config', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+
+      const testConfig: AppConfig = {
+        version: '1.0.0',
+        application: {
+          start_at_login: false,
+          hide_on_blur: false,
+          clipboard_purge_delay_seconds: 30,
+          global_hotkey: 'Ctrl+Shift+P',
+          show_dashboard_on_startup: true,
+          shortcut_copy_password: 'Control+C',
+          shortcut_copy_username: 'Alt+U',
+          shortcut_copy_totp: 'Alt+O',
+          shortcut_edit_secret: 'Alt+E',
+          global_pwgen_hotkey: 'CommandOrControl+Shift+G',
+          pwgen_arguments: '20',
+        },
+        gopass_core: {
+          executable_path: 'gopass',
+          auto_sync_on_write: false,
+          default_store: 'my-store',
+        },
+        theme: {
+          mode: 'light',
+          profile: 'default',
+          allow_dynamic_system_accent: false,
+          custom_profile_seed: {
+            light: { seed_color: '#000000', tokens: {} },
+            dark: { seed_color: '#ffffff', tokens: {} },
+          },
+        },
+        developer: {
+          enabled: true,
+          simulate_updates: true,
+          preview_holiday: 'new-years',
+        },
+      };
+
+      saveConfig(testConfig, '/mock/dir/config.json');
+
+      expect(testConfig.developer?.preview_holiday).toBe('new-years');
+      const writtenJson = vi.mocked(fs.writeFileSync).mock.calls[0][1] as string;
+      const persisted = JSON.parse(writtenJson);
+      expect(persisted.developer.enabled).toBe(true);
+      expect(persisted.developer.simulate_updates).toBe(true);
+      expect(persisted.developer.preview_holiday).toBe('auto');
     });
   });
 });
