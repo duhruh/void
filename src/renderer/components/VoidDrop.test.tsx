@@ -127,13 +127,87 @@ describe('VoidDrop Component', () => {
     fireEvent.click(diagBtn);
 
     expect(await screen.findByText('Void Drop Diagnostics & Recovery')).toBeInTheDocument();
-    expect(screen.getByText('Anonymous Auth Rules')).toBeInTheDocument();
-    expect(screen.getByText('Open Capability Rules')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Open Capability Rules' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Anonymous Auth Rules' })).toHaveAttribute('aria-selected', 'false');
 
     const selfTestBtn = screen.getByRole('button', { name: /Run Full Self-Test/i });
     fireEvent.click(selfTestBtn);
 
     expect(await screen.findByText(/Local GPG CLI — Available/i)).toBeInTheDocument();
     expect(await screen.findByText(/Signaling \(Open Capability Rules\) — OK/i)).toBeInTheDocument();
+  });
+
+  it('defaults Diagnostics & Recovery rules tab to Anonymous Auth when signaling_api_key is set', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const authConfig: AppConfig = {
+      ...baseConfig,
+      developer: {
+        ...baseConfig.developer,
+        signaling_api_key: 'AIzaSyConfiguredKey',
+      },
+    };
+
+    render(<VoidDrop config={authConfig} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Diagnostics & Recovery/i }));
+    expect(await screen.findByText('Void Drop Diagnostics & Recovery')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Anonymous Auth Rules' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Open Capability Rules' })).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it('keeps expired persisted drops visible while deleting them remotely and marking remoteCleaned', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, null));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const expiredSessionId = '0123456789abcdef0123456789abcdef';
+    const expiredConfig: AppConfig = {
+      ...baseConfig,
+      void_drops: [
+        {
+          sessionId: expiredSessionId,
+          name: 'Old Expired Note',
+          isFile: false,
+          size: 12,
+          created: Date.now() - 7200000,
+          expiresAt: Date.now() - 3600000,
+          url: `https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.${expiredSessionId}.${'a'.repeat(64)}`,
+          status: 'pending',
+          text: 'stale note',
+          aesKeyHex: 'a'.repeat(64),
+          maxAccess: 1,
+          accessCount: 0,
+        },
+      ],
+    };
+
+    render(<VoidDrop config={expiredConfig} />);
+
+    expect(await screen.findByText('Old Expired Note')).toBeInTheDocument();
+    expect(screen.getByText('Expired')).toBeInTheDocument();
+
+    await waitFor(() => {
+      const deleteCall = fetchMock.mock.calls.find(
+        (c) =>
+          String(c[0]).includes(`/sessions/${expiredSessionId}.json`) &&
+          c[1]?.method === 'DELETE'
+      );
+      expect(deleteCall).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      expect(window.config.saveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          void_drops: expect.arrayContaining([
+            expect.objectContaining({
+              sessionId: expiredSessionId,
+              name: 'Old Expired Note',
+              remoteCleaned: true,
+            }),
+          ]),
+        })
+      );
+    });
   });
 });

@@ -706,6 +706,16 @@
       } catch (err) {
         console.error('Signaling preflight failed:', err);
         if (err && err.code === 'AUTH_ERROR') {
+          try {
+            const expiresAtVal = await rtdb.rtdbFetch('GET', `/sessions/${sessionId}/metadata/expiresAt.json`);
+            if (typeof expiresAtVal === 'number') {
+              rtdb.rtdbFetch('DELETE', `/sessions/${sessionId}.json`).catch(() => {});
+              showError('This Void Drop link has expired.', '', false);
+              return;
+            }
+          } catch {
+            // Fall through to standard 401 guidance
+          }
           showError(
             'Unable to reach Void Drop signaling server (401 Unauthorized).',
             'The sender’s Firebase Realtime Database rules rejected access. Ask the sender to open Void Drop → Diagnostics & Recovery to fix signaling rules or enable Anonymous Auth.',
@@ -727,6 +737,7 @@
       }
 
       if (sessionData.metadata && sessionData.metadata.expiresAt && Date.now() > sessionData.metadata.expiresAt) {
+        rtdb.rtdbFetch('DELETE', `/sessions/${sessionId}.json`).catch(() => {});
         showError('This Void Drop link has expired.', '', false);
         return;
       }
@@ -810,10 +821,14 @@
 
       pc.onicecandidate = (event) => {
         if (event.candidate && !disposed && !completed) {
-          const serialized = typeof event.candidate.toJSON === 'function'
+          const raw = typeof event.candidate.toJSON === 'function'
             ? event.candidate.toJSON()
             : event.candidate;
-          rtdb.rtdbFetch('POST', `/sessions/${sessionId}/peers/${peerId}/candidates/receiver.json`, serialized)
+          const sanitized = { candidate: raw.candidate };
+          if (typeof raw.sdpMid === 'string') sanitized.sdpMid = raw.sdpMid;
+          if (typeof raw.sdpMLineIndex === 'number') sanitized.sdpMLineIndex = raw.sdpMLineIndex;
+          if (typeof raw.usernameFragment === 'string') sanitized.usernameFragment = raw.usernameFragment;
+          rtdb.rtdbFetch('POST', `/sessions/${sessionId}/peers/${peerId}/candidates/receiver.json`, sanitized)
             .catch(err => console.error('Failed to post receiver ICE candidate:', err));
         }
       };

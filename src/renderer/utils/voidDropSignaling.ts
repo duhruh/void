@@ -3,43 +3,122 @@ import { generateSecureId } from './voidDropCrypto';
 export const DEFAULT_SIGNALING_URL = 'https://void-52b64-default-rtdb.firebaseio.com/';
 export const DEFAULT_DROP_PAGE_URL = 'https://duhruh.me/void/drop.html';
 
-export const RECOMMENDED_FIREBASE_RULES_AUTH = JSON.stringify(
-  {
-    rules: {
-      '.read': false,
-      '.write': false,
-      sessions: {
-        '.read': false,
-        '.write': false,
-        $sessionId: {
-          '.read': 'auth != null && $sessionId.length >= 16',
-          '.write': 'auth != null && $sessionId.length >= 16',
-        },
-      },
+function buildRecommendedFirebaseRules(requireAuth: boolean): string {
+  const idCheck = '$sessionId.length >= 16 && $sessionId.length <= 64';
+  const authPrefix = requireAuth ? 'auth != null && ' : '';
+  const candidateRule = {
+    '.validate': "newData.hasChildren(['candidate'])",
+    candidate: {
+      '.validate': 'newData.isString() && newData.val().length <= 1024',
     },
-  },
-  null,
-  2
-);
+    sdpMid: {
+      '.validate': 'newData.isString() && newData.val().length <= 64',
+    },
+    sdpMLineIndex: {
+      '.validate': 'newData.isNumber()',
+    },
+    usernameFragment: {
+      '.validate': 'newData.isString() && newData.val().length <= 128',
+    },
+    $other: {
+      '.validate': false,
+    },
+  };
 
-export const RECOMMENDED_FIREBASE_RULES_OPEN = JSON.stringify(
-  {
-    rules: {
-      '.read': false,
-      '.write': false,
-      sessions: {
+  return JSON.stringify(
+    {
+      rules: {
         '.read': false,
         '.write': false,
-        $sessionId: {
-          '.read': '$sessionId.length >= 16',
-          '.write': '$sessionId.length >= 16',
+        sessions: {
+          '.read': false,
+          '.write': false,
+          '.indexOn': ['metadata/expiresAt'],
+          $sessionId: {
+            '.read': `${authPrefix}${idCheck} && (!data.exists() || data.child('metadata/expiresAt').val() > now)`,
+            '.write': `${authPrefix}${idCheck} && (!data.exists() || !newData.exists() || data.child('metadata/expiresAt').val() > now)`,
+            '.validate': "newData.hasChildren(['metadata'])",
+            protocolVersion: {
+              '.validate': 'newData.isNumber() && newData.val() == 2',
+            },
+            metadata: {
+              '.validate':
+                "newData.hasChildren(['createdAt', 'expiresAt']) && newData.child('createdAt').isNumber() && newData.child('expiresAt').isNumber() && newData.child('expiresAt').val() > newData.child('createdAt').val() && (newData.child('expiresAt').val() - newData.child('createdAt').val()) <= 86400000 && newData.child('expiresAt').val() <= now + 86700000",
+              createdAt: {
+                '.validate': 'newData.isNumber()',
+              },
+              expiresAt: {
+                '.read': `${authPrefix}${idCheck}`,
+                '.validate': 'newData.isNumber()',
+              },
+              maxAccess: {
+                '.validate': 'newData.isNumber() && newData.val() >= 1 && newData.val() <= 10',
+              },
+              senderHeartbeat: {
+                '.validate': 'newData.isNumber()',
+              },
+              $other: {
+                '.validate': false,
+              },
+            },
+            peers: {
+              $peerId: {
+                '.validate': '$peerId.length >= 8 && $peerId.length <= 64',
+                offer: {
+                  '.validate': "newData.hasChildren(['type', 'sdp'])",
+                  type: {
+                    '.validate': "newData.isString() && newData.val() == 'offer'",
+                  },
+                  sdp: {
+                    '.validate': 'newData.isString() && newData.val().length <= 16384',
+                  },
+                  $other: {
+                    '.validate': false,
+                  },
+                },
+                answer: {
+                  '.validate': "newData.hasChildren(['type', 'sdp'])",
+                  type: {
+                    '.validate': "newData.isString() && newData.val() == 'answer'",
+                  },
+                  sdp: {
+                    '.validate': 'newData.isString() && newData.val().length <= 16384',
+                  },
+                  $other: {
+                    '.validate': false,
+                  },
+                },
+                candidates: {
+                  sender: {
+                    $candId: candidateRule,
+                  },
+                  receiver: {
+                    $candId: candidateRule,
+                  },
+                  $other: {
+                    '.validate': false,
+                  },
+                },
+                $other: {
+                  '.validate': false,
+                },
+              },
+            },
+            $other: {
+              '.validate': false,
+            },
+          },
         },
       },
     },
-  },
-  null,
-  2
-);
+    null,
+    2
+  );
+}
+
+export const RECOMMENDED_FIREBASE_RULES_AUTH = buildRecommendedFirebaseRules(true);
+
+export const RECOMMENDED_FIREBASE_RULES_OPEN = buildRecommendedFirebaseRules(false);
 
 export type SignalingErrorCode =
   | 'auth_error'
@@ -516,10 +595,22 @@ export class SignalingClient {
   async checkHealth(): Promise<SignalingHealthResult> {
     const start = Date.now();
     const probeId = `_health_${generateSecureId(12)}`;
+    let written = false;
+    let deleted = false;
     try {
-      await this.request('PUT', `/sessions/${probeId}.json`, { ping: start });
+      await this.request('PUT', `/sessions/${probeId}.json`, {
+        protocolVersion: 2,
+        metadata: {
+          createdAt: start,
+          expiresAt: start + 300000,
+          maxAccess: 1,
+          senderHeartbeat: start,
+        },
+      });
+      written = true;
       await this.request('GET', `/sessions/${probeId}.json`);
       await this.request('DELETE', `/sessions/${probeId}.json`);
+      deleted = true;
       return {
         ok: true,
         latencyMs: Date.now() - start,
@@ -527,8 +618,6 @@ export class SignalingClient {
         host: this.host,
       };
     } catch (err: any) {
-      // Best effort cleanup if write succeeded before read failed
-      this.request('DELETE', `/sessions/${probeId}.json`).catch(() => {});
       const sigErr =
         err instanceof SignalingError
           ? err
@@ -540,6 +629,19 @@ export class SignalingClient {
         host: this.host,
         error: sigErr,
       };
+    } finally {
+      if (written && !deleted) {
+        try {
+          await this.request('DELETE', `/sessions/${probeId}.json`);
+        } catch {
+          try {
+            await sleep(300);
+            await this.request('DELETE', `/sessions/${probeId}.json`);
+          } catch {
+            // Best effort cleanup exhausted
+          }
+        }
+      }
     }
   }
 

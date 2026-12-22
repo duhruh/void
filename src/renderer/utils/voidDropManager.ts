@@ -68,6 +68,22 @@ const CHUNK_SIZE = 16384;
 const BUFFER_HIGH_WATER = 512 * 1024;
 const BUFFER_LOW_WATER = 256 * 1024;
 
+function sanitizeIceCandidate(raw: RTCIceCandidateInit): RTCIceCandidateInit {
+  const out: RTCIceCandidateInit = {
+    candidate: raw.candidate,
+  };
+  if (typeof raw.sdpMid === 'string') {
+    out.sdpMid = raw.sdpMid;
+  }
+  if (typeof raw.sdpMLineIndex === 'number') {
+    out.sdpMLineIndex = raw.sdpMLineIndex;
+  }
+  if (typeof raw.usernameFragment === 'string') {
+    out.usernameFragment = raw.usernameFragment;
+  }
+  return out;
+}
+
 export class VoidDropManager {
   private signaling: SignalingClient;
   private iceServers: RTCIceServer[];
@@ -197,7 +213,11 @@ export class VoidDropManager {
     entry.heartbeatTimer = setInterval(() => {
       if (entry.closed) return;
       if (Date.now() > entry.drop.expiresAt) {
-        this.stopDrop(sessionId, true);
+        this.stopDrop(sessionId, true).then((cleaned) => {
+          if (cleaned) {
+            this.callbacks.onDropUpdate(sessionId, { remoteCleaned: true });
+          }
+        });
         this.callbacks.onDropUpdate(sessionId, {
           status: 'failed',
           lastError: 'Drop link expired.',
@@ -384,7 +404,7 @@ export class VoidDropManager {
             ? event.candidate.toJSON()
             : (event.candidate as unknown as RTCIceCandidateInit);
         this.signaling
-          .postPeerCandidate(sessionId, peer.peerId, 'sender', serialized)
+          .postPeerCandidate(sessionId, peer.peerId, 'sender', sanitizeIceCandidate(serialized))
           .catch((err) => console.error('[VoidDrop] Failed to post sender ICE candidate:', err));
       }
     };
@@ -643,7 +663,10 @@ export class VoidDropManager {
     }
 
     if (delivery.consumed) {
-      this.teardownHosted(sessionId, true);
+      const cleaned = await this.teardownHosted(sessionId, true);
+      if (cleaned) {
+        this.callbacks.onDropUpdate(sessionId, { remoteCleaned: true });
+      }
     } else if (!this.hasActiveTransfer(entry)) {
       this.callbacks.onDropUpdate(sessionId, {
         status: 'pending',
@@ -652,7 +675,16 @@ export class VoidDropManager {
     }
   }
 
-  private teardownHosted(sessionId: string, deleteRemote: boolean): void {
+  async cleanupRemoteSession(sessionId: string): Promise<boolean> {
+    try {
+      await this.signaling.deleteSession(sessionId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private teardownHosted(sessionId: string, deleteRemote: boolean): Promise<boolean> {
     const entry = this.hosted.get(sessionId);
     if (entry) {
       entry.closed = true;
@@ -688,8 +720,9 @@ export class VoidDropManager {
 
     if (deleteRemote) {
       this.cachedFiles.delete(sessionId);
-      this.signaling.deleteSession(sessionId).catch(() => {});
+      return this.cleanupRemoteSession(sessionId);
     }
+    return Promise.resolve(true);
   }
 
   async reconnectDrop(drop: VoidDropRecord): Promise<void> {
@@ -702,8 +735,8 @@ export class VoidDropManager {
     await Promise.allSettled(active.map((d) => this.reconnectDrop(d)));
   }
 
-  stopDrop(sessionId: string, deleteRemote = false): void {
-    this.teardownHosted(sessionId, deleteRemote);
+  stopDrop(sessionId: string, deleteRemote = false): Promise<boolean> {
+    return this.teardownHosted(sessionId, deleteRemote);
   }
 
   async testWebRtcIce(): Promise<{

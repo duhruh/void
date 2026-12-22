@@ -23,6 +23,7 @@ export interface VoidDropRecord {
   accessCount?: number;
   consumedAt?: number;
   lastError?: string;
+  remoteCleaned?: boolean;
 }
 
 export type SeasonalEffectsMode = 'full' | 'subtle' | 'off';

@@ -5,6 +5,8 @@ import {
   FirebaseAnonAuth,
   SignalingClient,
   SignalingError,
+  RECOMMENDED_FIREBASE_RULES_OPEN,
+  RECOMMENDED_FIREBASE_RULES_AUTH,
 } from './voidDropSignaling';
 
 function mockResponse(status: number, body: any): Response {
@@ -154,6 +156,92 @@ describe('voidDropSignaling', () => {
     expect(health.ok).toBe(true);
     expect(health.authMode).toBe('open');
     expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    const putInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect(putInit.method).toBe('PUT');
+    const payload = JSON.parse(putInit.body as string);
+    expect(payload.protocolVersion).toBe(2);
+    expect(payload.metadata).toMatchObject({
+      maxAccess: 1,
+    });
+    expect(typeof payload.metadata.createdAt).toBe('number');
+    expect(typeof payload.metadata.expiresAt).toBe('number');
+    expect(typeof payload.metadata.senderHeartbeat).toBe('number');
+    expect(payload.metadata.expiresAt - payload.metadata.createdAt).toBe(300000);
+  });
+
+  it('awaits DELETE cleanup with one retry when GET fails after PUT in checkHealth()', async () => {
+    const fetchMock = vi.fn()
+      // PUT succeeds
+      .mockResolvedValueOnce(mockResponse(200, { ok: true }))
+      // GET fails with 401
+      .mockResolvedValueOnce(mockResponse(401, { error: 'Permission denied' }))
+      // First cleanup DELETE fails with transient 500 -> internal retries or catch
+      .mockResolvedValueOnce(mockResponse(500, 'error'))
+      .mockResolvedValueOnce(mockResponse(500, 'error'))
+      .mockResolvedValueOnce(mockResponse(500, 'error'))
+      // Retry cleanup DELETE in checkHealth succeeds
+      .mockResolvedValueOnce(mockResponse(200, null));
+
+    const client = new SignalingClient({
+      databaseUrl: 'https://test-rtdb.firebaseio.com',
+      fetchImpl: fetchMock as any,
+    });
+
+    const healthPromise = client.checkHealth();
+    await vi.runAllTimersAsync();
+    const health = await healthPromise;
+
+    expect(health.ok).toBe(false);
+    expect(health.error?.code).toBe('auth_error');
+    const methods = fetchMock.mock.calls.map((c) => c[1]?.method);
+    expect(methods[0]).toBe('PUT');
+    expect(methods[1]).toBe('GET');
+    expect(methods.filter((m) => m === 'DELETE').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('publishes valid hardened RTDB rules for open and auth modes', () => {
+    for (const [label, raw] of [
+      ['open', RECOMMENDED_FIREBASE_RULES_OPEN],
+      ['auth', RECOMMENDED_FIREBASE_RULES_AUTH],
+    ] as const) {
+      expect(raw).not.toContain('===');
+      expect(raw).not.toContain('!==');
+
+      const parsed = JSON.parse(raw);
+      expect(parsed.rules['.read']).toBe(false);
+      expect(parsed.rules['.write']).toBe(false);
+
+      const sessions = parsed.rules.sessions;
+      expect(sessions['.read']).toBe(false);
+      expect(sessions['.write']).toBe(false);
+      expect(sessions['.indexOn']).toEqual(['metadata/expiresAt']);
+
+      const session = sessions.$sessionId;
+      expect(session['.read']).toContain('$sessionId.length >= 16');
+      expect(session['.read']).toContain('!data.exists()');
+      expect(session['.write']).toContain('$sessionId.length >= 16');
+      expect(session['.write']).toContain('!data.exists()');
+      expect(session['.write']).toContain('!newData.exists()');
+      if (label === 'auth') {
+        expect(session['.read']).toContain('auth != null');
+        expect(session['.write']).toContain('auth != null');
+      } else {
+        expect(session['.read']).not.toContain('auth != null');
+        expect(session['.write']).not.toContain('auth != null');
+      }
+
+      expect(session.metadata['.validate']).toContain('86400000');
+      expect(session.metadata.expiresAt['.read']).toContain('$sessionId.length >= 16');
+      expect(session.metadata.$other['.validate']).toBe(false);
+      expect(session.$other['.validate']).toBe(false);
+      expect(session.peers.$peerId.$other['.validate']).toBe(false);
+      expect(session.peers.$peerId.offer.$other['.validate']).toBe(false);
+      expect(session.peers.$peerId.answer.$other['.validate']).toBe(false);
+      expect(session.peers.$peerId.candidates.$other['.validate']).toBe(false);
+      expect(session.peers.$peerId.candidates.sender.$candId.$other['.validate']).toBe(false);
+      expect(session.peers.$peerId.candidates.receiver.$candId.$other['.validate']).toBe(false);
+    }
   });
 
   it('stops SSE reconnect loop immediately and calls onError on 401 probe during subscribeSessionPeers', async () => {
