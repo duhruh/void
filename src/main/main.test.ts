@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, session, shell } from 'electron';
 import { loadConfig } from './config';
 
 // Mock config
@@ -83,6 +83,8 @@ vi.mock('electron', () => {
     setResizable: vi.fn(),
     webContents: {
       send: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
     },
   };
 
@@ -149,6 +151,16 @@ vi.mock('electron', () => {
       getDisplayMatching: vi.fn().mockReturnValue({
         workArea: { x: 0, y: 0, width: 1920, height: 1080 },
       }),
+    },
+    session: {
+      defaultSession: {
+        webRequest: {
+          onHeadersReceived: vi.fn(),
+        },
+      },
+    },
+    shell: {
+      openExternal: vi.fn().mockResolvedValue(undefined),
     },
   };
 });
@@ -220,6 +232,39 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:download', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:apply', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:preview-splash', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('shell:open-external', expect.any(Function));
+
+    // Verify all created BrowserWindows enable sandbox, contextIsolation, and disable nodeIntegration
+    const windowCalls = vi.mocked(BrowserWindow).mock.calls;
+    expect(windowCalls.length).toBeGreaterThanOrEqual(5);
+    for (const [opts] of windowCalls) {
+      expect(opts?.webPreferences?.sandbox).toBe(true);
+      expect(opts?.webPreferences?.contextIsolation).toBe(true);
+      expect(opts?.webPreferences?.nodeIntegration).toBe(false);
+    }
+
+    // Verify CSP header handler is installed on defaultSession
+    expect(session.defaultSession.webRequest.onHeadersReceived).toHaveBeenCalledTimes(1);
+
+    // Verify navigation lockdown and popup denial are attached
+    const mockWinInstance = vi.mocked(BrowserWindow).mock.results[0].value;
+    expect(mockWinInstance.webContents.setWindowOpenHandler).toHaveBeenCalled();
+    expect(mockWinInstance.webContents.on).toHaveBeenCalledWith('will-navigate', expect.any(Function));
+
+    // Verify shell:open-external allows only http: and https: schemes
+    const openExternalCall = vi.mocked(ipcMain.handle).mock.calls.find(
+      (call) => call[0] === 'shell:open-external'
+    );
+    expect(openExternalCall).toBeDefined();
+    const openExternalHandler = openExternalCall![1];
+
+    expect(await openExternalHandler({} as any, 'javascript:alert(1)')).toBe(false);
+    expect(await openExternalHandler({} as any, 'file:///etc/passwd')).toBe(false);
+    expect(await openExternalHandler({} as any, 'data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(shell.openExternal).not.toHaveBeenCalled();
+
+    expect(await openExternalHandler({} as any, 'https://example.com')).toBe(true);
+    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/');
   });
 
   it('should resize and clamp the pinentry window via pinentry:resize IPC handler', async () => {

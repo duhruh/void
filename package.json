@@ -90,6 +90,8 @@
     "@emotion/styled": "^11.11.5",
     "@mui/icons-material": "^5.15.18",
     "@mui/material": "^5.15.18",
+    "@types/dompurify": "^3.0.5",
+    "dompurify": "^3.5.1",
     "fuse.js": "^7.0.0",
     "marked": "^18.0.4",
     "pdfjs-dist": "5.4.296",

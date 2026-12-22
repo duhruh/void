@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { SecretData } from './gopass';
-import { AppConfig } from './config';
-import { PinentryRequest, PinentryResponse } from './pinentryServer';
-import { PinentryStatus } from './pinentryInstaller';
+import type { SecretData } from './gopass';
+import type { AppConfig } from './config';
+import type { PinentryRequest, PinentryResponse } from './pinentryServer';
+import type { PinentryStatus } from './pinentryInstaller';
 import type { UpdateStatus } from './updater';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 
@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('windowControl', {
   close: (reallyQuit?: boolean): Promise<void> => ipcRenderer.invoke('win:close', reallyQuit),
   hidePwgen: (): Promise<void> => ipcRenderer.invoke('win:hide-pwgen'),
   selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('win:select-directory'),
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:open-external', url),
   onShowQuickAccess: (callback: () => void) => {
     const listener = () => callback();
     ipcRenderer.on('quick-access:show', listener);

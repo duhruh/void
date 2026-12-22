@@ -1,6 +1,11 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import {
+  attachWindowNavigationGuards,
+  installCspHeaderHandler,
+  parseSafeExternalUrl,
+} from './securityCsp';
 import {
   initVelopackApp,
   resolveStableExePath,
@@ -229,6 +234,17 @@ function createTray() {
   });
 }
 
+function getAllowedAppIndexPath(): string {
+  return path.resolve(__dirname, '../../dist/index.html');
+}
+
+function applyWindowSecurityGuards(win: BrowserWindow, useDevServer: boolean) {
+  attachWindowNavigationGuards(win, {
+    isDev: useDevServer && !app.isPackaged,
+    allowedFilePath: getAllowedAppIndexPath(),
+  });
+}
+
 function createQuickAccessWindow(useDevServer: boolean) {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
   quickAccessWindow = new BrowserWindow({
@@ -245,9 +261,12 @@ function createQuickAccessWindow(useDevServer: boolean) {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
     }
   });
+
+  applyWindowSecurityGuards(quickAccessWindow, useDevServer);
 
   // Enable Screen Capture Block (Window Occlusion)
   updateContentProtection();
@@ -284,10 +303,12 @@ function createQuickCreateWindow(useDevServer: boolean) {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
     }
   });
 
+  applyWindowSecurityGuards(quickCreateWindow, useDevServer);
   updateContentProtection();
 
   const devServerUrl = 'http://localhost:5173/#/quick-create';
@@ -325,9 +346,12 @@ function createDashboardWindow(useDevServer: boolean) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       backgroundThrottling: false
     }
   });
+
+  applyWindowSecurityGuards(dashboardWindow, useDevServer);
 
   dashboardWindow.once('ready-to-show', () => {
     dashboardReady = true;
@@ -388,9 +412,11 @@ function createSplashWindow(useDevServer: boolean, isPreview = false): BrowserWi
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
   splashWindow = win;
+  applyWindowSecurityGuards(win, useDevServer);
 
   let resolveReady!: () => void;
   let readySettled = false;
@@ -478,10 +504,12 @@ function createPwgenWindow(useDevServer: boolean) {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
     }
   });
 
+  applyWindowSecurityGuards(pwgenWindow, useDevServer);
   updateContentProtection();
 
   const devServerUrl = 'http://localhost:5173/#/pwgen';
@@ -521,10 +549,12 @@ function createPinentryWindow(useDevServer: boolean) {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
     }
   });
 
+  applyWindowSecurityGuards(pinentryWindow, useDevServer);
   updateContentProtection();
 
   const devServerUrl = 'http://localhost:5173/#/pinentry';
@@ -1017,6 +1047,15 @@ function setupIpcHandlers() {
     return result.filePaths[0];
   });
 
+  ipcMain.handle('shell:open-external', async (_, rawUrl: string): Promise<boolean> => {
+    const safeUrl = parseSafeExternalUrl(rawUrl);
+    if (!safeUrl) {
+      return false;
+    }
+    await shell.openExternal(safeUrl);
+    return true;
+  });
+
   ipcMain.handle('clipboard:write', async (_, text: string, isPassword?: boolean) => {
     clipboard.writeText(text);
     if (clipboardPurgeTimer) {
@@ -1318,6 +1357,10 @@ app.whenReady().then(async () => {
   currentConfig = loadConfig();
 
   const useDevServer = await checkDevServer();
+
+  installCspHeaderHandler(session?.defaultSession, {
+    isDev: useDevServer && !app.isPackaged,
+  });
 
   if (isPinentryOnly) {
     createPinentryWindow(useDevServer);

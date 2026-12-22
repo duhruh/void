@@ -150,6 +150,9 @@ describe('Preload Bridge', () => {
     await windowExposed.hidePwgen();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:hide-pwgen');
 
+    await windowExposed.openExternal('https://example.com');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('shell:open-external', 'https://example.com');
+
     // Test gopass.pwgen
     const gopassExposed = mockCalls.find(call => call[0] === 'gopass')?.[1] as any;
     vi.mocked(ipcRenderer.invoke).mockResolvedValueOnce('gen_pwd');
