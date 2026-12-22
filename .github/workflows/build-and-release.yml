@@ -8,6 +8,7 @@ on:
       - 'v*'
     paths-ignore:
       - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches:
       - main
@@ -21,44 +22,125 @@ jobs:
     name: Detect Changed Files
     runs-on: ubuntu-latest
     outputs:
-      code_changed: ${{ steps.filter.outputs.code_changed }}
+      app_changed: ${{ steps.filter.outputs.app_changed }}
+      pinentry_changed: ${{ steps.filter.outputs.pinentry_changed }}
     steps:
-      - name: Check if non-Markdown files changed
+      - name: Classify changed files
         id: filter
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
-            echo "Event is ${{ github.event_name }} — running full build and tests."
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "Release tag detected — running full build and release."
+            echo "app_changed=true" >> "$GITHUB_OUTPUT"
+            echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          FILES="$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | .filename, (.previous_filename // empty)')"
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            FILES="$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | .filename, (.previous_filename // empty)')"
+          elif [[ "${{ github.event_name }}" == "push" ]]; then
+            BEFORE="${{ github.event.before }}"
+            AFTER="${{ github.sha }}"
+            if [[ -z "$BEFORE" || "$BEFORE" == "0000000000000000000000000000000000000000" ]]; then
+              echo "Push has no valid base SHA — failing closed and running full build and tests."
+              echo "app_changed=true" >> "$GITHUB_OUTPUT"
+              echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            COMPARE_JSON="$(gh api "repos/${{ github.repository }}/compare/${BEFORE}...${AFTER}")"
+            FILE_COUNT="$(printf '%s' "$COMPARE_JSON" | jq '.files | length')"
+            if [[ -z "$FILE_COUNT" || "$FILE_COUNT" -ge 300 ]]; then
+              echo "Push compare returned ${FILE_COUNT:-unknown} files (may be truncated) — failing closed and running full build and tests."
+              echo "app_changed=true" >> "$GITHUB_OUTPUT"
+              echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            FILES="$(printf '%s' "$COMPARE_JSON" | jq -r '.files[]? | .filename, (.previous_filename // empty)')"
+          else
+            echo "Event is ${{ github.event_name }} — running full build and tests."
+            echo "app_changed=true" >> "$GITHUB_OUTPUT"
+            echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [[ -z "$FILES" ]]; then
             echo "No changed files returned from API — failing closed and running full build and tests."
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "app_changed=true" >> "$GITHUB_OUTPUT"
+            echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           echo "Changed files:"
           echo "$FILES"
 
-          NON_MD="$(printf '%s\n' "$FILES" | grep -viE '\.md$' || true)"
-          if [[ -n "$NON_MD" ]]; then
-            echo "Non-Markdown files changed:"
-            echo "$NON_MD"
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Markdown-only PR detected — skipping builds and tests."
-            echo "code_changed=false" >> "$GITHUB_OUTPUT"
+          RELEVANT="$(printf '%s\n' "$FILES" | grep -viE '(^$|^docs/|\.md$)' || true)"
+          if [[ -z "$RELEVANT" ]]; then
+            echo "Docs/Markdown-only change detected — skipping builds and tests."
+            echo "app_changed=false" >> "$GITHUB_OUTPUT"
+            echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          PINENTRY_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^pinentry/' || true)"
+          APP_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^pinentry/' || true)"
+
+          if [[ -n "$APP_FILES" ]]; then
+            echo "App/workflow files changed:"
+            echo "$APP_FILES"
+            echo "app_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ -n "$PINENTRY_FILES" ]]; then
+            echo "Pinentry files changed:"
+            echo "$PINENTRY_FILES"
+            echo "pinentry_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  pinentry-test-and-build:
+    name: Build & Test Pinentry on ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.pinentry_changed == 'true' && needs.changes.outputs.app_changed != 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - macos-latest
+          - ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run Pinentry Go Tests
+        working-directory: pinentry
+        run: go test -v ./...
+
+      - name: Build Pinentry Binary
+        run: npm run build:pinentry
 
   test-and-build:
     name: Build & Release on ${{ matrix.os }}
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
+    if: needs.changes.outputs.app_changed == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -249,7 +331,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, test-and-build]
+    needs: [changes, pinentry-test-and-build, test-and-build]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -261,14 +343,35 @@ jobs:
             exit 1
           fi
 
-          if [[ "${{ needs.changes.outputs.code_changed }}" != "true" ]]; then
-            echo "Markdown-only change detected — builds and tests skipped."
-            exit 0
-          fi
+          APP_CHANGED="${{ needs.changes.outputs.app_changed }}"
+          PINENTRY_CHANGED="${{ needs.changes.outputs.pinentry_changed }}"
 
-          if [[ "${{ needs.test-and-build.result }}" != "success" ]]; then
-            echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
+          if [[ "$APP_CHANGED" != "true" && "$APP_CHANGED" != "false" ]]; then
+            echo "Unexpected app_changed output: '$APP_CHANGED'."
             exit 1
           fi
 
-          echo "All required build & test jobs succeeded."
+          if [[ "$PINENTRY_CHANGED" != "true" && "$PINENTRY_CHANGED" != "false" ]]; then
+            echo "Unexpected pinentry_changed output: '$PINENTRY_CHANGED'."
+            exit 1
+          fi
+
+          if [[ "$APP_CHANGED" == "true" ]]; then
+            if [[ "${{ needs.test-and-build.result }}" != "success" ]]; then
+              echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
+              exit 1
+            fi
+            echo "All required app build & test jobs succeeded."
+            exit 0
+          fi
+
+          if [[ "$PINENTRY_CHANGED" == "true" ]]; then
+            if [[ "${{ needs.pinentry-test-and-build.result }}" != "success" ]]; then
+              echo "Pinentry build & test matrix did not succeed (result: ${{ needs.pinentry-test-and-build.result }})."
+              exit 1
+            fi
+            echo "All required pinentry build & test jobs succeeded."
+            exit 0
+          fi
+
+          echo "Docs/Markdown-only change detected — builds and tests skipped."
