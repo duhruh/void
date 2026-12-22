@@ -134,6 +134,8 @@ async function capture() {
         onSecretsChanged: () => () => {},
       };
 
+      const mockNow = Date.now();
+
       window.windowControl = {
         hideQuickAccess: () => Promise.resolve(),
         openQuickCreate: () => Promise.resolve(),
@@ -150,11 +152,118 @@ async function capture() {
         close: () => Promise.resolve(),
         hidePwgen: () => Promise.resolve(),
         selectDirectory: () => Promise.resolve('/mocked/directory'),
+        openExternal: () => Promise.resolve(true),
         onShowQuickAccess: () => () => {},
         onShowQuickCreate: () => () => {},
         onDashboardAction: () => () => {},
         onShowPwgen: () => () => {},
         onSystemResume: () => () => {},
+        onPurgeVolatileState: () => () => {},
+      };
+
+      window.vault = {
+        copyField: () => Promise.resolve({ ok: true, copied: true }),
+      };
+
+      window.fileTokens = {
+        selectFile: () => Promise.resolve(null),
+        readBase64: () => Promise.resolve(''),
+        release: () => Promise.resolve(),
+      };
+
+      window.security = {
+        getPostureAudit: () => Promise.resolve({
+          overallStatus: 'pass',
+          checkedAt: new Date(mockNow).toISOString(),
+          checks: [
+            {
+              id: 'yubikey-touch',
+              title: 'YubiKey Touch Policy (UIF)',
+              severity: 'pass',
+              statusLabel: 'Pass',
+              summary: 'Decrypt touch policy is enforced (on). Physical presence is required for each decryption.',
+              detail: 'Decrypt: on · Sign: on · Authenticate: on',
+            },
+            {
+              id: 'gpg-agent-ttl',
+              title: 'GPG Agent PIN Cache TTL',
+              severity: 'pass',
+              statusLabel: 'Pass',
+              summary: 'GPG agent PIN cache TTLs are within hardened limits.',
+              detail: 'default-cache-ttl: 60s (configured) · max-cache-ttl: 300s (configured)',
+            },
+            {
+              id: 'vault-recipients',
+              title: 'Vault Recipient Redundancy',
+              severity: 'pass',
+              statusLabel: 'Pass',
+              summary: 'Multi-recipient vault configured with 2 recipients for recovery redundancy.',
+              detail: '2 recipients configured in root .gpg-id',
+            },
+            {
+              id: 'crypto-algorithms',
+              title: 'Algorithm & Post-Quantum Readiness',
+              severity: 'info',
+              statusLabel: 'Classical',
+              summary: 'Using classical OpenPGP keys. Plan migration to hybrid post-quantum age (age1pq1...) for Harvest-Now-Decrypt-Later protection.',
+              detail: 'Detected: Ed25519, X25519 · Target: age1pq1... (ML-KEM-768 + X25519)',
+            },
+            {
+              id: 'pinentry-void',
+              title: 'Void Pinentry Integration',
+              severity: 'pass',
+              statusLabel: 'Active',
+              summary: 'pinentry-void is active as your default GPG passphrase prompt.',
+            },
+          ],
+          yubikey: {
+            dec: 'on',
+            sig: 'on',
+            aut: 'on',
+            detected: true,
+            ykmanAvailable: true,
+          },
+          gpgAgent: {
+            defaultCacheTtl: 60,
+            maxCacheTtl: 300,
+            defaultCacheTtlExplicit: true,
+            maxCacheTtlExplicit: true,
+          },
+          recipientCount: 2,
+          algorithms: {
+            available: true,
+            algorithms: ['Ed25519', 'X25519'],
+            hasClassicalOnly: true,
+            hasPostQuantum: false,
+            keyCount: 2,
+          },
+          pinentryActive: true,
+        }),
+      };
+
+      window.voidDrop = {
+        list: () => Promise.resolve([
+          {
+            sessionId: 'session-active-1',
+            name: 'chase-credentials.txt',
+            isFile: true,
+            size: 245,
+            created: mockNow - 600000,
+            expiresAt: mockNow + 3000000,
+            url: 'https://duhruh.me/void/drop.html#void-52b64-default-rtdb.firebaseio.com.session-active-1.aeskey',
+            status: 'pending',
+            gpgSign: true,
+            maxAccess: 1,
+            accessCount: 0,
+          },
+        ]),
+        upsert: (record) => Promise.resolve(record),
+        update: () => Promise.resolve(null),
+        consume: () => Promise.resolve(null),
+        remove: () => Promise.resolve(true),
+        clear: () => Promise.resolve(0),
+        getFileBytesBase64: () => Promise.resolve(null),
+        onChanged: () => () => {},
       };
 
       window.gpg = {
@@ -171,7 +280,6 @@ async function capture() {
         sign: () => Promise.resolve('-----BEGIN PGP SIGNATURE-----\nMOCK\n-----END PGP SIGNATURE-----'),
         signDetached: () => Promise.resolve('-----BEGIN PGP SIGNATURE-----\nMOCK\n-----END PGP SIGNATURE-----'),
         encrypt: () => Promise.resolve('-----BEGIN PGP MESSAGE-----\nMOCK\n-----END PGP MESSAGE-----'),
-        readFileBase64: () => Promise.resolve(''),
       };
 
       window.pinentry = {
@@ -242,26 +350,12 @@ async function capture() {
             },
             void_drops: [
               {
-                sessionId: 'session-active-1',
-                name: 'chase-credentials.txt',
-                isFile: true,
-                size: 245,
-                created: now - 600000,
-                expiresAt: now + 3000000,
-                url: 'https://duhruh.me/void/drop.html#void-52b64-default-rtdb.firebaseio.com.session-active-1.aeskey',
-                status: 'pending',
-                gpgSign: true,
-                maxAccess: 1,
-                accessCount: 0,
-              },
-              {
                 sessionId: 'session-delivered-2',
                 name: 'Secure Vault Shared Note',
                 isFile: false,
                 size: 45,
                 created: now - 1800000,
                 expiresAt: now + 1800000,
-                url: 'https://duhruh.me/void/drop.html#void-52b64-default-rtdb.firebaseio.com.session-delivered-2.aeskey',
                 status: 'consumed',
                 consumedAt: now - 1200000,
                 maxAccess: 3,
@@ -544,7 +638,7 @@ async function capture() {
     await mockApis(pageSplash, {
       updateStatus: {
         phase: 'downloading',
-        currentVersion: '1.1.6',
+        currentVersion: '1.3.1',
         targetVersion: pkgVersion,
         progress: 68,
         message: `Downloading Void v${pkgVersion}...`,
