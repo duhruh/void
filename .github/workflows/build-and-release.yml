@@ -12,6 +12,17 @@ on:
   pull_request:
     branches:
       - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write
@@ -24,13 +35,32 @@ jobs:
     outputs:
       app_changed: ${{ steps.filter.outputs.app_changed }}
       pinentry_changed: ${{ steps.filter.outputs.pinentry_changed }}
+      run_macos: ${{ steps.filter.outputs.run_macos }}
+      pinentry_matrix: ${{ steps.filter.outputs.pinentry_matrix }}
+      app_matrix: ${{ steps.filter.outputs.app_matrix }}
     steps:
       - name: Classify changed files
         id: filter
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_HAS_RUN_MACOS: ${{ contains(github.event.pull_request.labels.*.name, 'run-macos') }}
         run: |
+          if [[ "${{ github.event_name }}" == "pull_request" && "$PR_HAS_RUN_MACOS" != "true" ]]; then
+            RUN_MACOS="false"
+            PINENTRY_MATRIX='{"os":["windows-latest","ubuntu-latest"]}'
+            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
+          else
+            RUN_MACOS="true"
+            PINENTRY_MATRIX='{"os":["windows-latest","macos-latest","ubuntu-latest"]}'
+            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"macos-latest","vpk_os":"osx","channel":"osx","eb_args":"--mac --x64 --arm64 --dir","pack_dir":"","main_exe":"Void"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
+          fi
+
+          echo "run_macos=$RUN_MACOS" >> "$GITHUB_OUTPUT"
+          echo "pinentry_matrix=$PINENTRY_MATRIX" >> "$GITHUB_OUTPUT"
+          echo "app_matrix=$APP_MATRIX" >> "$GITHUB_OUTPUT"
+          echo "Include macOS runner: $RUN_MACOS"
+
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             echo "Release tag detected — running full build and release."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
@@ -109,11 +139,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        os:
-          - windows-latest
-          - macos-latest
-          - ubuntu-latest
+      matrix: ${{ fromJson(needs.changes.outputs.pinentry_matrix) }}
 
     steps:
       - name: Checkout Code
@@ -137,6 +163,14 @@ jobs:
       - name: Build Pinentry Binary
         run: npm run build:pinentry
 
+      - name: Cross-Compile Pinentry for macOS (x64 & arm64)
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.run_macos != 'true'
+        working-directory: pinentry
+        shell: bash
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null .
+
   test-and-build:
     name: Build & Release on ${{ matrix.os }}
     needs: changes
@@ -144,26 +178,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            vpk_os: win
-            channel: win
-            eb_args: --win --x64 --dir
-            pack_dir: dist-pack/win-unpacked
-            main_exe: Void.exe
-          - os: macos-latest
-            vpk_os: osx
-            channel: osx
-            eb_args: --mac --x64 --arm64 --dir
-            pack_dir: ''
-            main_exe: Void
-          - os: ubuntu-latest
-            vpk_os: linux
-            channel: linux
-            eb_args: --linux --x64 --dir
-            pack_dir: dist-pack/linux-unpacked
-            main_exe: void
+      matrix: ${{ fromJson(needs.changes.outputs.app_matrix) }}
 
     steps:
       - name: Checkout Code
@@ -182,11 +197,13 @@ jobs:
           cache: false
 
       - name: Set up .NET 8 SDK (for Velopack CLI)
+        if: github.event_name != 'pull_request'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
       - name: Install Velopack CLI (vpk)
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           dotnet tool install -g vpk
@@ -207,6 +224,7 @@ jobs:
 
       - name: Determine Version
         id: version
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -219,6 +237,14 @@ jobs:
 
       - name: Build Pinentry Binary
         run: npm run build:pinentry
+
+      - name: Cross-Compile Pinentry for macOS (x64 & arm64)
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.run_macos != 'true'
+        working-directory: pinentry
+        shell: bash
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null .
 
       - name: Build Unpacked App Directory
         run: npx electron-builder ${{ matrix.eb_args }}
@@ -254,6 +280,7 @@ jobs:
           fi
 
       - name: Package with Velopack (${{ matrix.channel }})
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           mkdir -p Releases
@@ -293,6 +320,7 @@ jobs:
           fi
 
       - name: Upload Velopack Artifacts
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: velopack-${{ matrix.channel }}

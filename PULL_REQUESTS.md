@@ -38,14 +38,14 @@ Configure these repository-level guardrails once on GitHub so squash merging and
 
 ### GitHub Rulesets
 
-Two active repository rulesets (with **no bypass actors**) enforce these guardrails directly on GitHub:
+Two active repository rulesets enforce these guardrails directly on GitHub:
 
-- **`Protect main`** (branch ruleset targeting the default branch `main`):
+- **`Protect main`** (branch ruleset targeting the default branch `main`, with **Repository Admin** bypass in **`pull_request` mode only** so admins can force-merge PRs during CI outages while direct pushes to `main` remain blocked):
   - **Restrict deletions**, **Block force pushes**, and **Require linear history**.
   - **Require a pull request before merging**: squash-only merge method, `0` required approvals (suitable for solo merging while still gating merges behind PRs), and **Require conversation resolution**.
   - **Require status checks to pass** (with **Require branches to be up to date before merging** enabled):
-    - `CI Gate` (GitHub Actions) — passes immediately when a PR only touches `*.md` and/or `docs/**` files, enforces only the three OS pinentry jobs (`Build & Test Pinentry on ubuntu-latest`, `Build & Test Pinentry on macos-latest`, `Build & Test Pinentry on windows-latest`) when a PR only touches `pinentry/**` (plus optional docs/Markdown), and enforces all three full OS build/test jobs (`Build & Release on ubuntu-latest`, `Build & Release on macos-latest`, `Build & Release on windows-latest`) when app/workflow files change.
-- **`Protect release tags`** (tag ruleset targeting `refs/tags/v*`):
+    - `CI Gate` (GitHub Actions) — passes immediately when a PR only touches `*.md` and/or `docs/**` files, runs only pinentry jobs (`Build & Test Pinentry on ...`) when a PR only touches `pinentry/**` (plus optional docs/Markdown), and runs full app build/test jobs (`Build & Release on ...`) when app/workflow files change. Routine PRs run `ubuntu-latest` and `windows-latest` (plus macOS `pinentry` Go cross-compilation on Ubuntu) and skip Velopack setup/packaging/upload to keep feedback fast; `macos-latest` runs on `push` to `main`, `v*` release tags, manual `workflow_dispatch` runs, and PRs labeled `run-macos`.
+- **`Protect release tags`** (tag ruleset targeting `refs/tags/v*`, **no bypass actors**):
   - **Restrict deletions**, **Restrict updates**, and **Block force pushes** so published release tags remain immutable.
 
 ---
@@ -150,7 +150,7 @@ Only begin this stage once the user explicitly asks to merge or confirms the PR 
 
 ### 4. Monitor CI & Pre-Merge Checks
 
-1. Watch the PR checks triggered by `.github/workflows/build-and-release.yml` (`CI Gate`, plus `Build & Test Pinentry on ...` for `pinentry/**`-only changes or `Build & Release on ...` for app/workflow changes):
+1. Watch the PR checks triggered by `.github/workflows/build-and-release.yml` (`CI Gate`, plus `ubuntu-latest` and `windows-latest` by default—or all three OSes including `macos-latest` when the `run-macos` label is applied—under `Build & Test Pinentry on ...` for `pinentry/**`-only changes or `Build & Release on ...` for app/workflow changes):
    ```bash
    gh pr checks -R duhruh/void <number> --watch
    ```
@@ -174,6 +174,12 @@ Confirm the merge completed cleanly:
 ```bash
 gh pr view -R duhruh/void <number> --json state,mergedAt
 ```
+
+> **Admin Force-Merge (Bypass):** Because `Protect main` grants Repository Admins bypass in `pull_request` mode, you can override a blocked/capacity-failed check (such as a queued `macos-latest` runner outage) when necessary:
+> - **GitHub UI:** Check **Merge without waiting for requirements to be met (bypass branch protections)** on the PR merge box before clicking **Squash and merge**.
+> - **CLI:** Run `gh pr merge -R duhruh/void <number> --squash --admin`.
+>
+> Direct pushes to `main` remain blocked.
 
 ### 6. Post-Merge Cleanup & Workspace Resync
 
