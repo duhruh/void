@@ -160,7 +160,7 @@ After the release PR is squash-merged into `main`:
    - **Windows (`win`)**: `Void-win-Setup.exe`, `Void-X.Y.Z-full.nupkg`, `releases.win.json` (plus `Void-X.Y.Z-delta.nupkg` starting from the 2nd Velopack release)
    - **macOS Apple Silicon (`osx-arm64`)**: `Void-osx-arm64-Setup.pkg`, `releases.osx-arm64.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
    - **macOS Intel (`osx-x64`)**: `Void-osx-x64-Setup.pkg`, `releases.osx-x64.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
-   - **Linux (`linux`)**: `Void-linux.AppImage`, `releases.linux.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
+   - **Linux (`linux`)**: `Void.AppImage`, `releases.linux.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
 
 ### 6. Write & Publish Curated Release Notes
 
