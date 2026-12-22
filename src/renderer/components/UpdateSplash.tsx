@@ -300,7 +300,7 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
             )}
           </Box>
 
-          {/* 4px MD3 Tonal Progress Pill */}
+          {/* 4px Tonal Progress Pill */}
           <Box
             sx={{
               width: '100%',
