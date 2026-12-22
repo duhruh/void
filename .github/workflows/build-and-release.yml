@@ -138,7 +138,7 @@ jobs:
           fi
 
   pinentry-test-and-build:
-    name: Build & Test Pinentry on ${{ matrix.os }}
+    name: Build & Test Pinentry
     needs: changes
     if: needs.changes.outputs.pinentry_changed == 'true' && needs.changes.outputs.app_changed != 'true'
     runs-on: ${{ matrix.os }}
