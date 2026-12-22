@@ -93,7 +93,7 @@ describe('VoidDrop Component', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows signaling auth error banner when Firebase returns 401', async () => {
+  it('shows signaling auth error banner with Retry action and hides Diagnostics & Recovery when Developer Mode is disabled', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeResponse(401, { error: 'Permission denied' }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -101,6 +101,66 @@ describe('VoidDrop Component', () => {
 
     expect(await screen.findByText('Signaling Auth Error (401)')).toBeInTheDocument();
     expect(screen.getByText(/Signaling database rejected request \(HTTP 401\)/i)).toBeInTheDocument();
+    expect(screen.getByText('Unable to reach the signaling service. Try again shortly.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Diagnostics & Recovery/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Fix$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open Diagnostics & Recovery/i)).not.toBeInTheDocument();
+
+    const initialCalls = fetchMock.mock.calls.length;
+    const retryBtn = screen.getByRole('button', { name: /^Retry$/i });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(initialCalls);
+    });
+  });
+
+  it('shows Fix action and developer hint on 401 when Developer Mode is enabled', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(401, { error: 'Permission denied' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const devConfig: AppConfig = {
+      ...baseConfig,
+      developer: {
+        ...baseConfig.developer,
+        enabled: true,
+      },
+    };
+
+    render(<VoidDrop config={devConfig} />);
+
+    expect(await screen.findByText('Signaling Auth Error (401)')).toBeInTheDocument();
+    expect(screen.getByText(/Open Diagnostics & Recovery/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Retry$/i })).not.toBeInTheDocument();
+
+    const fixBtn = screen.getByRole('button', { name: /^Fix$/i });
+    fireEvent.click(fixBtn);
+    expect(await screen.findByText('Void Drop Diagnostics & Recovery')).toBeInTheDocument();
+  });
+
+  it('closes Diagnostics & Recovery dialog and hides button when Developer Mode is disabled', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ping: 1 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const devConfig: AppConfig = {
+      ...baseConfig,
+      developer: {
+        ...baseConfig.developer,
+        enabled: true,
+      },
+    };
+
+    const { rerender } = render(<VoidDrop config={devConfig} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Diagnostics & Recovery/i }));
+    expect(await screen.findByText('Void Drop Diagnostics & Recovery')).toBeInTheDocument();
+
+    rerender(<VoidDrop config={baseConfig} />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Void Drop Diagnostics & Recovery')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Diagnostics & Recovery/i })).not.toBeInTheDocument();
+    });
   });
 
   it('creates a GPG-signed text drop cleanly and calls signDetached once', async () => {
@@ -158,7 +218,15 @@ describe('VoidDrop Component', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ping: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<VoidDrop config={baseConfig} />);
+    const devConfig: AppConfig = {
+      ...baseConfig,
+      developer: {
+        ...baseConfig.developer,
+        enabled: true,
+      },
+    };
+
+    render(<VoidDrop config={devConfig} />);
 
     const diagBtn = screen.getByRole('button', { name: /Diagnostics & Recovery/i });
     fireEvent.click(diagBtn);
@@ -182,6 +250,7 @@ describe('VoidDrop Component', () => {
       ...baseConfig,
       developer: {
         ...baseConfig.developer,
+        enabled: true,
         signaling_api_key: 'AIzaSyConfiguredKey',
       },
     };
@@ -433,6 +502,61 @@ describe('VoidDrop Component', () => {
     expect(await screen.findByText('backup.zip')).toBeInTheDocument();
     await waitFor(() => {
       expect(window.voidDrop?.getFileBytesBase64).toHaveBeenCalledWith('restarted-file-1');
+    });
+  });
+
+  it('allows clearing finished & expired drops from the Active Drops header without Developer Mode', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, null));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const activeSessionId = '11111111111111111111111111111111';
+    const expiredSessionId = '22222222222222222222222222222222';
+    const mixedConfig: AppConfig = {
+      ...baseConfig,
+      void_drops: [
+        {
+          sessionId: activeSessionId,
+          name: 'Active Pending Note',
+          isFile: false,
+          size: 10,
+          created: Date.now() - 1000,
+          expiresAt: Date.now() + 3600000,
+          url: `https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.${activeSessionId}.${'a'.repeat(64)}`,
+          status: 'pending',
+          text: 'keep me',
+          aesKeyHex: 'a'.repeat(64),
+          maxAccess: 1,
+          accessCount: 0,
+        },
+        {
+          sessionId: expiredSessionId,
+          name: 'Expired Note',
+          isFile: false,
+          size: 10,
+          created: Date.now() - 7200000,
+          expiresAt: Date.now() - 3600000,
+          url: `https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.${expiredSessionId}.${'b'.repeat(64)}`,
+          status: 'failed',
+          text: 'clear me',
+          aesKeyHex: 'b'.repeat(64),
+          maxAccess: 1,
+          accessCount: 0,
+          remoteCleaned: true,
+        },
+      ],
+    };
+
+    render(<VoidDrop config={mixedConfig} />);
+
+    expect(await screen.findByText('Active Pending Note')).toBeInTheDocument();
+    expect(screen.getByText('Expired Note')).toBeInTheDocument();
+
+    const clearBtn = screen.getByRole('button', { name: /Clear finished & expired drops/i });
+    fireEvent.click(clearBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Expired Note')).not.toBeInTheDocument();
+      expect(screen.getByText('Active Pending Note')).toBeInTheDocument();
     });
   });
 });
