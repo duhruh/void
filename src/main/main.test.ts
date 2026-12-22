@@ -62,6 +62,12 @@ vi.mock('./pinentryInstaller', () => {
   };
 });
 
+vi.mock('./securityPosture', () => {
+  return {
+    runSecurityPostureAudit: vi.fn().mockResolvedValue({ overallStatus: 'pass', checks: [] }),
+  };
+});
+
 // Mock electron modules
 vi.mock('electron', () => {
   const mockWindow = {
@@ -227,6 +233,7 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:respond', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:status', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:test', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('security:posture-audit', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:check', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:status', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:download', expect.any(Function));

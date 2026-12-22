@@ -3,6 +3,7 @@ import type { SecretData } from './gopass';
 import type { AppConfig } from './config';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
+import type { SecurityPostureReport } from './securityPosture';
 import type { UpdateStatus } from './updater';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 
@@ -164,4 +165,8 @@ contextBridge.exposeInMainWorld('pinentry', {
   respond: (response: PinentryResponse): Promise<void> => ipcRenderer.invoke('pinentry:respond', response),
   getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('pinentry:status'),
   testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('pinentry:test'),
+});
+
+contextBridge.exposeInMainWorld('security', {
+  getPostureAudit: (): Promise<SecurityPostureReport> => ipcRenderer.invoke('security:posture-audit'),
 });

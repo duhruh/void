@@ -47,6 +47,7 @@ import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
 import type { UpdateStatus } from '../../main/updater';
 import VoidDrop from './VoidDrop';
+import SecurityPostureCard from './SecurityPostureCard';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignaling';
 import VoidAnimatedLogo from './VoidAnimatedLogo';
@@ -3183,6 +3184,9 @@ function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForU
             )}
           </Box>
         </Box>
+
+        {/* YubiKey & GPG Security Posture Audit */}
+        <SecurityPostureCard open={open} />
 
         {/* Clipboard Timeout Settings */}
         <Box>

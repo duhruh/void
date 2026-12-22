@@ -27,6 +27,7 @@ import {
   testPinentry,
   getPinentryRuntimePath,
 } from './pinentryInstaller';
+import { runSecurityPostureAudit } from './securityPosture';
 import {
   listSecrets,
   showSecret,
@@ -925,6 +926,10 @@ function setupIpcHandlers() {
 
   ipcMain.handle('pinentry:test', async () => {
     return testPinentry();
+  });
+
+  ipcMain.handle('security:posture-audit', async () => {
+    return runSecurityPostureAudit(currentConfig);
   });
 
   ipcMain.handle('win:hide-quick-access', async () => {

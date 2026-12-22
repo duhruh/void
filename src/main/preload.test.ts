@@ -32,6 +32,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('config', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('windowControl', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('pinentry', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('security', expect.any(Object));
   });
 
   it('should route gopass methods to ipcRenderer.invoke', async () => {
@@ -214,5 +215,16 @@ describe('Preload Bridge', () => {
 
     await pinentryExposed.testPrompt();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:test');
+  });
+
+  it('should route security methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const securityExposed = mockCalls.find(call => call[0] === 'security')?.[1] as any;
+    expect(securityExposed).toBeDefined();
+
+    await securityExposed.getPostureAudit();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:posture-audit');
   });
 });
