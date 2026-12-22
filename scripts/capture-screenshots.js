@@ -32,6 +32,13 @@ async function capture() {
     });
   };
 
+  const assertNoSeasonalEffects = async (page, targetName) => {
+    const overlayCount = await page.locator('[data-testid="seasonal-overlay"]').count();
+    if (overlayCount > 0) {
+      throw new Error(`Holiday/seasonal overlay is unexpectedly active while capturing ${targetName}`);
+    }
+  };
+
   // Helper to mock IPC APIs and offline network routes
   const mockApis = async (page, overrides = {}) => {
     await page.route('**/*', (route) => {
@@ -220,10 +227,17 @@ async function capture() {
               mode: 'dark',
               profile: 'custom',
               allow_dynamic_system_accent: true,
+              seasonal_effects: 'off',
               custom_profile_seed: {
                 light: { seed_color: '#6750A4', tokens: {} },
                 dark: { seed_color: '#D0BCFF', tokens: {} },
               },
+            },
+            developer: {
+              enabled: false,
+              simulate_updates: false,
+              enable_screenshots: false,
+              preview_holiday: 'none',
             },
             void_drops: [
               {
@@ -295,6 +309,7 @@ async function capture() {
       } catch (err) {
         console.error('Error selecting elements in tree:', err);
       }
+      await assertNoSeasonalEffects(page, 'dashboard.png');
       await page.screenshot({ path: path.join(docsAssetsDir, 'dashboard.png') });
       console.log('Captured dashboard.png');
     }
@@ -304,6 +319,7 @@ async function capture() {
         await page.click('button[aria-label="Void Drop"]');
         await page.mouse.move(650, 380);
         await page.waitForTimeout(900);
+        await assertNoSeasonalEffects(page, 'void-drop.png');
         await page.screenshot({ path: path.join(docsAssetsDir, 'void-drop.png') });
         console.log('Captured void-drop.png');
       } catch (err) {
@@ -320,6 +336,7 @@ async function capture() {
         const pinentryHeading = page.locator('text="GPG Pinentry"');
         await pinentryHeading.scrollIntoViewIfNeeded();
         await page.waitForTimeout(400);
+        await assertNoSeasonalEffects(page, 'pinentry-settings.png');
         const dialogPaper = page.locator('.MuiDialog-paper');
         await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'pinentry-settings.png') });
         console.log('Captured pinentry-settings.png');
@@ -346,6 +363,7 @@ async function capture() {
     } catch (err) {
       console.error('Error filling input in quick access:', err);
     }
+    await assertNoSeasonalEffects(pageQA, 'quick-access.png');
     await pageQA.screenshot({ path: path.join(docsAssetsDir, 'quick-access.png'), omitBackground: true });
     console.log('Captured quick-access.png');
     await qaCtx.close();
@@ -367,6 +385,7 @@ async function capture() {
     } catch (err) {
       console.error('Error filling input in instant create:', err);
     }
+    await assertNoSeasonalEffects(pageIC, 'instant-create.png');
     await pageIC.screenshot({ path: path.join(docsAssetsDir, 'instant-create.png'), omitBackground: true });
     console.log('Captured instant-create.png');
     await icCtx.close();
@@ -389,6 +408,7 @@ async function capture() {
     });
     await pageQC.setViewportSize({ width: 560, height: measuredHeight });
     await pageQC.waitForTimeout(300);
+    await assertNoSeasonalEffects(pageQC, 'quick-create.png');
     await pageQC.screenshot({ path: path.join(docsAssetsDir, 'quick-create.png'), omitBackground: true });
     console.log(`Captured quick-create.png (560x${measuredHeight} @2x)`);
     await qcCtx.close();
@@ -404,6 +424,7 @@ async function capture() {
     await mockApis(pagePw);
     await pagePw.goto(`${fileUrl}#/pwgen`);
     await pagePw.waitForTimeout(800);
+    await assertNoSeasonalEffects(pagePw, 'pwgen.png');
     await pagePw.screenshot({ path: path.join(docsAssetsDir, 'pwgen.png'), omitBackground: true });
     console.log('Captured pwgen.png');
     await pwCtx.close();
@@ -440,6 +461,7 @@ async function capture() {
     } catch (err) {
       console.error('Error filling pinentry password:', err);
     }
+    await assertNoSeasonalEffects(pagePin, 'pinentry.png');
     await pagePin.screenshot({ path: path.join(docsAssetsDir, 'pinentry.png'), omitBackground: true });
     console.log('Captured pinentry.png');
     await pinCtx.close();
@@ -478,6 +500,7 @@ async function capture() {
     } catch (err) {
       console.error('Error filling pinentry-create passwords:', err);
     }
+    await assertNoSeasonalEffects(pagePinCreate, 'pinentry-create.png');
     await pagePinCreate.screenshot({ path: path.join(docsAssetsDir, 'pinentry-create.png'), omitBackground: true });
     console.log('Captured pinentry-create.png');
     await pinCreateCtx.close();
@@ -508,6 +531,7 @@ async function capture() {
     });
     await pagePinConfirm.goto(`${fileUrl}#/pinentry`);
     await pagePinConfirm.waitForTimeout(600);
+    await assertNoSeasonalEffects(pagePinConfirm, 'pinentry-confirm.png');
     await pagePinConfirm.screenshot({ path: path.join(docsAssetsDir, 'pinentry-confirm.png'), omitBackground: true });
     console.log('Captured pinentry-confirm.png');
     await pinConfirmCtx.close();
@@ -532,6 +556,7 @@ async function capture() {
     });
     await pageSplash.goto(`${fileUrl}#/splash`);
     await pageSplash.waitForTimeout(700);
+    await assertNoSeasonalEffects(pageSplash, 'update-splash.png');
     await pageSplash.screenshot({ path: path.join(docsAssetsDir, 'update-splash.png'), omitBackground: true });
     console.log('Captured update-splash.png');
     await splashCtx.close();
