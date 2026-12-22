@@ -196,7 +196,11 @@ export function loadConfig(configFilePath?: string): AppConfig {
             dark: { ...DEFAULT_CONFIG.theme.custom_profile_seed.dark, ...(loaded.theme?.custom_profile_seed?.dark || {}) },
           },
         },
-        developer: { ...DEFAULT_CONFIG.developer, ...(loaded.developer || {}) },
+        developer: {
+          ...DEFAULT_CONFIG.developer,
+          ...(loaded.developer || {}),
+          preview_holiday: 'auto',
+        },
         void_drops: loaded.void_drops || [],
       };
     }
@@ -219,7 +223,16 @@ export function saveConfig(config: AppConfig, configFilePath?: string): void {
     }
 
     const tempFile = `${filePath}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(config, null, 2), 'utf-8');
+    const configToPersist: AppConfig = config.developer
+      ? {
+          ...config,
+          developer: {
+            ...config.developer,
+            preview_holiday: 'auto',
+          },
+        }
+      : config;
+    fs.writeFileSync(tempFile, JSON.stringify(configToPersist, null, 2), 'utf-8');
     fs.renameSync(tempFile, filePath);
   } catch (err) {
     console.error('Failed to save config atomically:', err);

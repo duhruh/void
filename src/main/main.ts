@@ -445,6 +445,23 @@ function closeSplashWindow() {
   splashReadyPromise = null;
 }
 
+async function prepareSplashForUpdateRestart() {
+  const windowsToHide = [dashboardWindow, quickAccessWindow, quickCreateWindow, pwgenWindow];
+  for (const win of windowsToHide) {
+    if (win && !win.isDestroyed() && win.isVisible()) {
+      win.hide();
+    }
+  }
+  const useDevServer = await checkDevServer();
+  createSplashWindow(useDevServer, true);
+  if (splashReadyPromise) {
+    await splashReadyPromise;
+  }
+  if (process.env.VITEST !== 'true') {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+  }
+}
+
 function createPwgenWindow(useDevServer: boolean) {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
   pwgenWindow = new BrowserWindow({
@@ -991,7 +1008,9 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:update:apply', async () => {
-    await voidUpdater.applyUpdateAndRestart(currentConfig);
+    await voidUpdater.applyUpdateAndRestart(currentConfig, {
+      beforeExit: prepareSplashForUpdateRestart,
+    });
   });
 
   ipcMain.handle('gopass:update:install', async () => {
@@ -1002,7 +1021,9 @@ function setupIpcHandlers() {
         throw new Error(downloaded.error || downloaded.message || 'Update download failed');
       }
     }
-    await voidUpdater.applyUpdateAndRestart(currentConfig);
+    await voidUpdater.applyUpdateAndRestart(currentConfig, {
+      beforeExit: prepareSplashForUpdateRestart,
+    });
   });
 
   ipcMain.handle('gopass:update:preview-splash', async () => {
@@ -1347,16 +1368,6 @@ app.whenReady().then(async () => {
     });
   }
 
-  if (showSplash) {
-    const bootResult = await voidUpdater.runBootUpdateCheck(currentConfig, {
-      waitForSplashVisible: () => splashReadyPromise ?? Promise.resolve(),
-    });
-    if (bootResult.shouldRestart) {
-      return;
-    }
-    closeSplashWindow();
-  }
-
   // Always surface the Dashboard after an update (even when show_dashboard_on_startup is false):
   // covers --post-update relaunches, Velopack onRestarted/onFirstRun hooks, and Apply-on-Quit version bumps.
   const currentAppVersion = typeof app.getVersion === 'function' ? app.getVersion() : currentConfig.version;
@@ -1368,6 +1379,25 @@ app.whenReady().then(async () => {
     currentVersion: currentAppVersion,
     isPackaged: app.isPackaged,
   });
+  const isPostUpdateBoot = Boolean(
+    (app.isPackaged &&
+      (process.argv.includes('--post-update') ||
+        wasLaunchedAfterVelopackUpdate() ||
+        startupReveal.versionChanged)) ||
+      (voidUpdater.isSimulationMode(currentConfig) && process.argv.includes('--post-update'))
+  );
+
+  if (showSplash) {
+    const bootResult = await voidUpdater.runBootUpdateCheck(currentConfig, {
+      waitForSplashVisible: () => splashReadyPromise ?? Promise.resolve(),
+      isPostUpdate: isPostUpdateBoot,
+    });
+    if (bootResult.shouldRestart) {
+      return;
+    }
+    closeSplashWindow();
+  }
+
   if (startupReveal.versionChanged) {
     currentConfig = { ...currentConfig, version: currentAppVersion };
     saveConfig(currentConfig);

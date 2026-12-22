@@ -366,4 +366,43 @@ describe('Dashboard Component', () => {
 
     expect(window.windowControl.openQuickCreate).toHaveBeenCalled();
   });
+
+  it('shows holiday preview indicator pill when dev override is active and opens tester on click', async () => {
+    const devAutoConfig = {
+      ...mockConfig,
+      developer: {
+        enabled: true,
+        preview_holiday: 'auto',
+      },
+    };
+    const devPreviewConfig = {
+      ...mockConfig,
+      developer: {
+        enabled: true,
+        preview_holiday: 'new-years',
+      },
+    };
+
+    let rerenderFn!: (ui: React.ReactElement) => void;
+    await act(async () => {
+      const rendered = render(<Dashboard config={devAutoConfig} setConfig={mockSetConfig} />);
+      rerenderFn = rendered.rerender;
+    });
+
+    expect(screen.queryByTestId('holiday-preview-indicator')).not.toBeInTheDocument();
+
+    await act(async () => {
+      rerenderFn(<Dashboard config={devPreviewConfig} setConfig={mockSetConfig} />);
+    });
+
+    const indicator = screen.getByTestId('holiday-preview-indicator');
+    expect(indicator).toBeInTheDocument();
+    expect(indicator).toHaveTextContent("Preview: New Year's");
+
+    await act(async () => {
+      fireEvent.click(indicator);
+    });
+
+    expect(await screen.findByText('Holiday Easter Eggs Tester')).toBeInTheDocument();
+  });
 });
