@@ -1,7 +1,15 @@
+import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, session, shell, clipboard, powerMonitor } from 'electron';
 import { loadConfig } from './config';
 import { showSecret } from './gopass';
+
+const mockSpawn = vi.hoisted(() => vi.fn());
+
+vi.mock('child_process', () => ({
+  spawn: mockSpawn,
+  default: { spawn: mockSpawn },
+}));
 
 // Mock config
 vi.mock('./config', () => {
@@ -307,6 +315,20 @@ describe('Main Process Entry', () => {
       rawBody: '',
     });
 
+    mockSpawn.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: EventEmitter & { end: ReturnType<typeof vi.fn> };
+        kill: ReturnType<typeof vi.fn>;
+      };
+      const stdin = new EventEmitter() as EventEmitter & { end: ReturnType<typeof vi.fn> };
+      stdin.end = vi.fn(() => {
+        queueMicrotask(() => child.emit('close', 0));
+      });
+      child.stdin = stdin;
+      child.kill = vi.fn();
+      return child;
+    });
+
     let whenReadyCallback: (() => Promise<void>) | null = null;
     vi.mocked(app.whenReady).mockImplementation(() => {
       return {
@@ -327,27 +349,28 @@ describe('Main Process Entry', () => {
     const passResult = await copyFieldHandler({}, 'work/email', 'password');
     expect(passResult).toEqual({ ok: true, copied: true });
     expect(showSecret).toHaveBeenCalledWith('work/email');
+    expect(clipboard.writeBuffer).not.toHaveBeenCalled();
+    // Failsafe writes text if atomic subprocess did not populate clipboard readback
     expect(clipboard.writeText).toHaveBeenCalledWith('top-secret-password');
-    if (process.platform === 'win32') {
-      expect(clipboard.writeBuffer).toHaveBeenCalledWith(
-        'ExcludeClipboardContentFromMonitorProcessing',
-        Buffer.from([1, 0, 0, 0])
-      );
-      expect(clipboard.writeBuffer).toHaveBeenCalledWith('CanIncludeInClipboardHistory', Buffer.alloc(4, 0));
-      expect(clipboard.writeBuffer).toHaveBeenCalledWith('CanUploadToCloudClipboard', Buffer.alloc(4, 0));
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
     }
 
-    // Username copies should not apply concealed markers
-    vi.mocked(clipboard.writeBuffer).mockClear();
+    // Username copies should not invoke atomic concealed writer
+    mockSpawn.mockClear();
     const userResult = await copyFieldHandler({}, 'work/email', 'username');
     expect(userResult).toEqual({ ok: true, copied: true });
     expect(clipboard.writeText).toHaveBeenCalledWith('alice@example.com');
+    expect(mockSpawn).not.toHaveBeenCalled();
     expect(clipboard.writeBuffer).not.toHaveBeenCalled();
 
     // TOTP copy should apply secret handling and be purged on lock-screen
     const totpResult = await copyFieldHandler({}, 'work/email', 'totp');
     expect(totpResult).toEqual({ ok: true, copied: true });
     expect(clipboard.writeText).toHaveBeenCalledWith('654321');
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+    }
 
     const lockCall = vi.mocked(powerMonitor.on).mock.calls.find(([event]) => event === 'lock-screen');
     expect(lockCall).toBeDefined();

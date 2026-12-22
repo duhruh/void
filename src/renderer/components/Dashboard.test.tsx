@@ -482,7 +482,10 @@ describe('Dashboard Component', () => {
     expect(window.clipboard.writeText).toHaveBeenCalledWith('mypassword123', true);
   });
 
-  it('prefers window.vault.copyField in Edit -> Copy Password menu when available', async () => {
+  it('copies already-decrypted password via window.clipboard without triggering a second vault.copyField decrypt', async () => {
+    window.clipboard = {
+      writeText: vi.fn().mockResolvedValue(undefined),
+    };
     window.vault = {
       copyField: vi.fn().mockResolvedValue({ ok: true, copied: true }),
     };
@@ -504,10 +507,11 @@ describe('Dashboard Component', () => {
       fireEvent.click(screen.getByText('Copy Password'));
     });
 
-    expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'password');
+    expect(window.clipboard.writeText).toHaveBeenCalledWith('mypassword123', true);
+    expect(window.vault.copyField).not.toHaveBeenCalled();
   });
 
-  it('clears active secret, password visibility, binary preview, and search on security purge event', async () => {
+  it('clears active secret, password visibility, binary preview, and search on security purge event when read-only', async () => {
     let purgeCallback: (() => void) | null = null;
     window.windowControl = {
       ...(window.windowControl || {}),
@@ -538,5 +542,56 @@ describe('Dashboard Component', () => {
 
     expect(screen.queryByDisplayValue('testuser')).not.toBeInTheDocument();
     expect(screen.getByText('Select a secret to view')).toBeInTheDocument();
+  });
+
+  it('preserves unsaved edit draft while masking password on security purge event', async () => {
+    let purgeCallback: (() => void) | null = null;
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn(() => vi.fn()),
+      onPurgeVolatileState: vi.fn((cb: () => void) => {
+        purgeCallback = cb;
+        return vi.fn();
+      }),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+
+    // Enter edit mode (the second "Edit" text is the pane Edit button)
+    await act(async () => {
+      fireEvent.click(screen.getAllByText('Edit')[1]);
+    });
+
+    // Modify username to verify unsaved edits are preserved
+    const usernameInput = screen.getByDisplayValue('testuser') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(usernameInput, { target: { value: 'unsaved-user' } });
+    });
+
+    // Ensure password field is temporarily unmasked before purge
+    const passwordInput = screen.getByDisplayValue('mypassword123') as HTMLInputElement;
+    const toggleVisBtn = passwordInput.parentElement!.querySelector('button')!;
+    await act(async () => {
+      fireEvent.click(toggleVisBtn);
+    });
+    expect(passwordInput.type).toBe('text');
+
+    expect(purgeCallback).toBeDefined();
+    await act(async () => {
+      purgeCallback!();
+    });
+
+    // Unsaved draft preserved, password masked again
+    expect(screen.getByDisplayValue('unsaved-user')).toBeInTheDocument();
+    expect((screen.getByDisplayValue('mypassword123') as HTMLInputElement).type).toBe('password');
   });
 });

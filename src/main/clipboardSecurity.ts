@@ -1,3 +1,4 @@
+import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import type { SecretData } from './gopass';
 
@@ -15,40 +16,120 @@ export interface ClipboardWriteOptions {
   purgeDelaySeconds?: number;
 }
 
-export interface ConcealedFormatEntry {
-  format: string;
-  buffer: Buffer;
+export type AtomicConcealedWriter = (text: string, platform: NodeJS.Platform) => Promise<boolean>;
+
+export interface ClipboardSecurityManagerOptions {
+  atomicConcealedWriter?: AtomicConcealedWriter;
 }
 
 export const DEFAULT_CLIPBOARD_PURGE_DELAY_SECONDS = 30;
+export const DEFAULT_ATOMIC_CLIPBOARD_TIMEOUT_MS = 3000;
 
 /**
- * Returns OS-native clipboard exclusion/concealed format markers for sensitive data.
- * Each call creates fresh Buffer instances to prevent accidental cross-call mutation.
+ * Single-line PowerShell STA script that writes UTF-8 text from stdin together with
+ * Windows clipboard exclusion flags in a single atomic DataObject transaction.
  */
-export function getConcealedFormats(platform: NodeJS.Platform): ConcealedFormatEntry[] {
+export const WINDOWS_CONCEALED_CLIPBOARD_SCRIPT =
+  "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; " +
+  "$text = [Console]::In.ReadToEnd(); " +
+  "Add-Type -AssemblyName System.Windows.Forms; " +
+  "$data = New-Object System.Windows.Forms.DataObject; " +
+  "$data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $text); " +
+  "$data.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object System.IO.MemoryStream (,[byte[]]@(1,0,0,0)))); " +
+  "$data.SetData('CanIncludeInClipboardHistory', (New-Object System.IO.MemoryStream (,[byte[]]@(0,0,0,0)))); " +
+  "$data.SetData('CanUploadToCloudClipboard', (New-Object System.IO.MemoryStream (,[byte[]]@(0,0,0,0)))); " +
+  "[System.Windows.Forms.Clipboard]::SetDataObject($data, $true)";
+
+/**
+ * JXA script that writes UTF-8 text from stdin together with macOS NSPasteboard
+ * concealed and transient markers in a single atomic pasteboard transaction.
+ */
+export const MACOS_CONCEALED_CLIPBOARD_SCRIPT =
+  'ObjC.import("AppKit"); ' +
+  'ObjC.import("Foundation"); ' +
+  'var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile; ' +
+  'var str = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding); ' +
+  'var text = str ? str.js : ""; ' +
+  'var pb = $.NSPasteboard.generalPasteboard; ' +
+  'pb.clearContents; ' +
+  'pb.setStringForType(text, $.NSPasteboardTypeString); ' +
+  'pb.setDataForType($.NSData.data, $("org.nspasteboard.ConcealedType")); ' +
+  'pb.setDataForType($.NSData.data, $("org.nspasteboard.TransientType"));';
+
+/**
+ * Writes secret text and OS-native concealed/exclusion markers in one atomic OS clipboard transaction.
+ * The secret is transmitted strictly via UTF-8 stdin (never command-line arguments).
+ * Returns false on unsupported platforms (including Linux), timeout, or spawn/exit failure.
+ */
+export function writeConcealedAtomic(
+  text: string,
+  platform: NodeJS.Platform,
+  timeoutMs: number = DEFAULT_ATOMIC_CLIPBOARD_TIMEOUT_MS
+): Promise<boolean> {
+  let command: string;
+  let args: string[];
+
   if (platform === 'win32') {
-    return [
-      { format: 'ExcludeClipboardContentFromMonitorProcessing', buffer: Buffer.from([1, 0, 0, 0]) },
-      { format: 'CanIncludeInClipboardHistory', buffer: Buffer.alloc(4, 0) },
-      { format: 'CanUploadToCloudClipboard', buffer: Buffer.alloc(4, 0) },
-    ];
+    command = 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-STA', '-Command', WINDOWS_CONCEALED_CLIPBOARD_SCRIPT];
+  } else if (platform === 'darwin') {
+    command = 'osascript';
+    args = ['-l', 'JavaScript', '-e', MACOS_CONCEALED_CLIPBOARD_SCRIPT];
+  } else {
+    // Linux (and other platforms): fall back to clipboard.writeText safely without clobbering text/plain.
+    return Promise.resolve(false);
   }
 
-  if (platform === 'darwin') {
-    return [
-      { format: 'org.nspasteboard.ConcealedType', buffer: Buffer.alloc(0) },
-      { format: 'org.nspasteboard.TransientType', buffer: Buffer.alloc(0) },
-    ];
-  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
 
-  if (platform === 'linux') {
-    return [
-      { format: 'x-kde-passwordManagerHint', buffer: Buffer.from('secret', 'utf8') },
-    ];
-  }
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(ok);
+    };
 
-  return [];
+    try {
+      const child = spawn(command, args, {
+        windowsHide: true,
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+
+      timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill errors after timeout.
+        }
+        finish(false);
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
+      child.on('error', () => finish(false));
+      child.on('close', (code) => finish(code === 0));
+
+      if (child.stdin) {
+        child.stdin.on('error', () => finish(false));
+        child.stdin.end(text, 'utf8');
+      } else {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill errors if stdin is unavailable.
+        }
+        finish(false);
+      }
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 /**
@@ -94,30 +175,62 @@ export function extractSecretField(data: SecretData, field: SecretField): string
 }
 
 /**
- * Manages OS clipboard writes with concealed/exclusion markers and hash-tracked auto-purge.
+ * Manages OS clipboard writes using atomic OS-native concealed transactions with
+ * readback failsafe and hash-tracked auto-purge.
  */
 export class ClipboardSecurityManager {
   private readonly clipboard: ClipboardLike;
   private readonly platform: NodeJS.Platform;
+  private readonly atomicConcealedWriter: AtomicConcealedWriter;
   private purgeTimer: NodeJS.Timeout | null = null;
   private trackedHash: string | null = null;
+  private writeGeneration = 0;
 
-  constructor(clipboard: ClipboardLike, platform: NodeJS.Platform = process.platform) {
+  constructor(
+    clipboard: ClipboardLike,
+    platform: NodeJS.Platform = process.platform,
+    options: ClipboardSecurityManagerOptions = {}
+  ) {
     this.clipboard = clipboard;
     this.platform = platform;
+    this.atomicConcealedWriter = options.atomicConcealedWriter ?? writeConcealedAtomic;
   }
 
-  write(text: string, options: ClipboardWriteOptions): void {
+  async write(text: string, options: ClipboardWriteOptions): Promise<void> {
+    const generation = ++this.writeGeneration;
     this.clearTimer();
     this.trackedHash = null;
 
-    this.clipboard.writeText(text);
-
     if (!options.isSecret) {
+      this.clipboard.writeText(text);
       return;
     }
 
-    this.applyConcealedMarkers();
+    let wroteAtomically = false;
+    try {
+      wroteAtomically = await this.atomicConcealedWriter(text, this.platform);
+    } catch {
+      wroteAtomically = false;
+    }
+
+    // Ignore stale async writes if a newer clipboard write superseded this one.
+    if (generation !== this.writeGeneration) {
+      return;
+    }
+
+    // Mandatory readback failsafe: never leave the clipboard empty or stale if the atomic writer failed.
+    let matchesExpected = false;
+    if (wroteAtomically) {
+      try {
+        matchesExpected = this.clipboard.readText() === text;
+      } catch {
+        matchesExpected = false;
+      }
+    }
+
+    if (!matchesExpected) {
+      this.clipboard.writeText(text);
+    }
 
     this.trackedHash = hashClipboardText(text);
     const delaySeconds =
@@ -162,21 +275,6 @@ export class ClipboardSecurityManager {
 
   hasPendingPurge(): boolean {
     return this.trackedHash !== null;
-  }
-
-  private applyConcealedMarkers(): void {
-    if (typeof this.clipboard.writeBuffer !== 'function') {
-      return;
-    }
-
-    const markers = getConcealedFormats(this.platform);
-    for (const { format, buffer } of markers) {
-      try {
-        this.clipboard.writeBuffer(format, buffer);
-      } catch {
-        // Ignore unsupported format writes so secret copying continues to work.
-      }
-    }
   }
 
   private clearTimer(): void {

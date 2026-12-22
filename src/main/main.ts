@@ -1083,7 +1083,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('clipboard:write', async (_, text: string, isPassword?: boolean) => {
-    clipboardSecurity.write(text, {
+    await clipboardSecurity.write(text, {
       isSecret: !!isPassword,
       purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
     });
@@ -1098,7 +1098,7 @@ function setupIpcHandlers() {
     if (!value) {
       return { ok: true, copied: false };
     }
-    clipboardSecurity.write(value, {
+    await clipboardSecurity.write(value, {
       isSecret: field !== 'username',
       purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
     });
