@@ -91,7 +91,7 @@ Installed builds use **Velopack** for atomic in-place updates and binary delta p
 - Download `Void-osx-arm64-Setup.pkg` (Apple Silicon) or `Void-osx-x64-Setup.pkg` (Intel).
 
 ### Linux
-- Download `Void-linux.AppImage` (supports in-place delta auto-updates via Velopack).
+- Download `Void.AppImage` (supports in-place delta auto-updates via Velopack).
 
 ---
 
