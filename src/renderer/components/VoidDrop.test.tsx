@@ -68,7 +68,11 @@ describe('VoidDrop Component', () => {
       sign: vi.fn().mockResolvedValue('clearsig'),
       signDetached: vi.fn().mockResolvedValue('-----BEGIN PGP SIGNATURE-----\nTEST\n-----END PGP SIGNATURE-----'),
       encrypt: vi.fn().mockResolvedValue('encrypted'),
-      readFileBase64: vi.fn().mockResolvedValue(''),
+    };
+    (window as any).fileTokens = {
+      selectFile: vi.fn().mockResolvedValue(null),
+      readBase64: vi.fn().mockResolvedValue(btoa('token-file-bytes')),
+      release: vi.fn().mockResolvedValue(undefined),
     };
     (window as any).windowControl = {
       onSystemResume: vi.fn().mockReturnValue(vi.fn()),
@@ -209,5 +213,113 @@ describe('VoidDrop Component', () => {
         })
       );
     });
+  });
+
+  it('creates a file drop using opaque fileTokens and releases the token on delete', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.mocked(window.fileTokens.selectFile).mockResolvedValueOnce({
+      token: 'tok-abc-123',
+      name: 'report.pdf',
+      size: 16,
+      expiresAt: Date.now() + 3600000,
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /File Stream/i }));
+    fireEvent.click(screen.getByText(/Drag and drop file here/i));
+
+    expect(await screen.findByText('report.pdf')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    await waitFor(() => {
+      expect(window.fileTokens.readBase64).toHaveBeenCalledWith('tok-abc-123');
+      expect(window.config.saveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          void_drops: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'report.pdf',
+              isFile: true,
+              fileToken: 'tok-abc-123',
+            }),
+          ]),
+        })
+      );
+    });
+
+    const savedDrop = vi.mocked(window.config.saveConfig).mock.calls[0][0].void_drops![0];
+    expect(savedDrop.filePath).toBeUndefined();
+
+    // Deleting the drop releases its opaque token
+    const deleteBtn = screen.getByRole('button', { name: /Delete drop/i });
+    fireEvent.click(deleteBtn);
+
+    await waitFor(() => {
+      expect(window.fileTokens.release).toHaveBeenCalledWith('tok-abc-123');
+    });
+  });
+
+  it('releases an unselected file token when clicking Remove File', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.mocked(window.fileTokens.selectFile).mockResolvedValueOnce({
+      token: 'tok-remove-me',
+      name: 'temp.bin',
+      size: 42,
+      expiresAt: Date.now() + 3600000,
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    fireEvent.click(screen.getByRole('button', { name: /File Stream/i }));
+    fireEvent.click(screen.getByText(/Drag and drop file here/i));
+    expect(await screen.findByText('temp.bin')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Remove File/i }));
+    await waitFor(() => {
+      expect(window.fileTokens.release).toHaveBeenCalledWith('tok-remove-me');
+    });
+  });
+
+  it('handles drag-and-drop File purely in memory without fileTokens.readBase64 or filePath', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /File Stream/i }));
+    const dropzone = screen.getByText(/Drag and drop file here/i);
+
+    const droppedFile = new File(['in-memory-content'], 'dragged.txt', { type: 'text/plain' });
+    Object.defineProperty(droppedFile, 'path', { value: 'C:\\secret\\dragged.txt' });
+    Object.defineProperty(droppedFile, 'arrayBuffer', {
+      value: () => Promise.resolve(new TextEncoder().encode('in-memory-content').buffer),
+    });
+
+    fireEvent.drop(dropzone, { dataTransfer: { files: [droppedFile] } });
+    expect(await screen.findByText('dragged.txt')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    await waitFor(() => {
+      expect(window.config.saveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          void_drops: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'dragged.txt',
+              isFile: true,
+            }),
+          ]),
+        })
+      );
+    });
+
+    expect(window.fileTokens.readBase64).not.toHaveBeenCalled();
+    const savedDrop = vi.mocked(window.config.saveConfig).mock.calls[0][0].void_drops![0];
+    expect(savedDrop.filePath).toBeUndefined();
+    expect(savedDrop.fileToken).toBeUndefined();
   });
 });

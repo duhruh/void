@@ -1,8 +1,11 @@
 import { EventEmitter } from 'events';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, session, shell, clipboard, powerMonitor } from 'electron';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, session, shell, clipboard, powerMonitor, dialog } from 'electron';
 import { loadConfig } from './config';
-import { showSecret } from './gopass';
+import { showSecret, executeGopassBinary } from './gopass';
 
 const mockSpawn = vi.hoisted(() => vi.fn());
 
@@ -10,6 +13,17 @@ vi.mock('child_process', () => ({
   spawn: mockSpawn,
   default: { spawn: mockSpawn },
 }));
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return {
+    ...actual,
+    writeFileSync: vi.fn(actual.writeFileSync),
+    readFileSync: vi.fn(actual.readFileSync),
+    unlinkSync: vi.fn(actual.unlinkSync),
+    existsSync: vi.fn(actual.existsSync),
+  };
+});
 
 // Mock config
 vi.mock('./config', () => {
@@ -49,6 +63,10 @@ vi.mock('./gopass', () => {
     deleteSecret: vi.fn(),
     syncSecrets: vi.fn(),
     setGopassPath: vi.fn(),
+    executeGopassBinary: vi.fn(),
+    listMounts: vi.fn(),
+    addMount: vi.fn(),
+    removeMount: vi.fn(),
   };
 });
 
@@ -121,7 +139,14 @@ vi.mock('electron', () => {
       quit: vi.fn(),
       on: vi.fn(),
     },
-    BrowserWindow: vi.fn().mockImplementation(() => mockWindow),
+    BrowserWindow: Object.assign(
+      vi.fn().mockImplementation(() => mockWindow),
+      { fromWebContents: vi.fn().mockReturnValue(mockWindow) }
+    ),
+    dialog: {
+      showOpenDialog: vi.fn().mockResolvedValue({ canceled: true, filePaths: [] }),
+      showSaveDialog: vi.fn().mockResolvedValue({ canceled: true }),
+    },
     globalShortcut: {
       register: vi.fn(),
       unregisterAll: vi.fn(),
@@ -261,6 +286,12 @@ describe('Main Process Entry', () => {
     expect(powerMonitor.on).toHaveBeenCalledWith('lock-screen', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('suspend', expect.any(Function));
 
+    // Verify arbitrary file-read IPC is removed and opaque file-token IPCs are registered
+    expect(ipcMain.handle).not.toHaveBeenCalledWith('gpg:read-file-base64', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('file-token:select', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('file-token:read-base64', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('file-token:release', expect.any(Function));
+
     // Verify all created BrowserWindows enable sandbox, contextIsolation, and disable nodeIntegration
     const windowCalls = vi.mocked(BrowserWindow).mock.calls;
     expect(windowCalls.length).toBeGreaterThanOrEqual(5);
@@ -299,6 +330,33 @@ describe('Main Process Entry', () => {
     expect(shell.openExternal).toHaveBeenCalledWith('mailto:user@example.com');
   });
 
+  async function bootMainAndGetHandlers() {
+    let whenReadyCallback: (() => Promise<void>) | null = null;
+    vi.mocked(app.whenReady).mockImplementation(() => {
+      return {
+        then: (cb: () => Promise<void>) => {
+          whenReadyCallback = cb;
+          return Promise.resolve();
+        },
+      } as any;
+    });
+
+    await import('./main');
+    await whenReadyCallback!();
+
+    const handlers = new Map<string, (...args: any[]) => any>();
+    for (const [channel, handler] of vi.mocked(ipcMain.handle).mock.calls) {
+      handlers.set(channel, handler);
+    }
+
+    const appEvents = new Map<string, (...args: any[]) => any>();
+    for (const [event, handler] of vi.mocked(app.on).mock.calls) {
+      appEvents.set(event, handler);
+    }
+
+    return { handlers, appEvents };
+  }
+
   it('handles vault:copy-field in main process and purges clipboard/state on lock-screen and suspend', async () => {
     let clipboardText = '';
     vi.mocked(clipboard.writeText).mockImplementation((text: string) => {
@@ -329,22 +387,9 @@ describe('Main Process Entry', () => {
       return child;
     });
 
-    let whenReadyCallback: (() => Promise<void>) | null = null;
-    vi.mocked(app.whenReady).mockImplementation(() => {
-      return {
-        then: (cb: () => Promise<void>) => {
-          whenReadyCallback = cb;
-          return Promise.resolve();
-        },
-      } as any;
-    });
-
-    await import('./main');
-    await whenReadyCallback!();
-
-    const copyFieldCall = vi.mocked(ipcMain.handle).mock.calls.find(([ch]) => ch === 'vault:copy-field');
-    expect(copyFieldCall).toBeDefined();
-    const copyFieldHandler = copyFieldCall![1] as (_e: unknown, path: string, field: string) => Promise<{ ok: boolean; copied: boolean }>;
+    const { handlers, appEvents } = await bootMainAndGetHandlers();
+    const copyFieldHandler = handlers.get('vault:copy-field') as (_e: unknown, path: string, field: string) => Promise<{ ok: boolean; copied: boolean }>;
+    expect(copyFieldHandler).toBeDefined();
 
     const passResult = await copyFieldHandler({}, 'work/email', 'password');
     expect(passResult).toEqual({ ok: true, copied: true });
@@ -398,10 +443,90 @@ describe('Main Process Entry', () => {
 
     // will-quit also purges owned secret
     await copyFieldHandler({}, 'work/email', 'password');
-    const willQuitCall = vi.mocked(app.on).mock.calls.find(([event]) => event === 'will-quit');
-    expect(willQuitCall).toBeDefined();
-    (willQuitCall![1] as () => void)();
+    const willQuitHandler = appEvents.get('will-quit');
+    expect(willQuitHandler).toBeDefined();
+    willQuitHandler!();
     expect(clipboard.clear).toHaveBeenCalledTimes(3);
+  });
+
+  it('streams gopass:binary:read strictly in RAM via gopass cat and zeroizes the buffer', async () => {
+    const writeSpy = vi.mocked(fs.writeFileSync);
+    const readSpy = vi.mocked(fs.readFileSync);
+    const unlinkSpy = vi.mocked(fs.unlinkSync);
+    const existsSpy = vi.mocked(fs.existsSync);
+
+    const { handlers } = await bootMainAndGetHandlers();
+    const binaryRead = handlers.get('gopass:binary:read')!;
+    expect(binaryRead).toBeDefined();
+
+    const secretBytes = Buffer.from('binary-secret-payload');
+    const expectedB64 = secretBytes.toString('base64');
+    vi.mocked(executeGopassBinary).mockResolvedValueOnce(secretBytes);
+
+    const result = await binaryRead({}, 'attachments/id-card.png');
+    expect(result).toBe(expectedB64);
+    expect(executeGopassBinary).toHaveBeenCalledWith(['cat', 'attachments/id-card.png']);
+    expect(app.getPath).not.toHaveBeenCalledWith('temp');
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(unlinkSpy).not.toHaveBeenCalled();
+    expect(existsSpy).not.toHaveBeenCalled();
+    expect(secretBytes.every((b) => b === 0)).toBe(true);
+
+    // Error path leaves zero temp files
+    vi.mocked(executeGopassBinary).mockRejectedValueOnce(new Error('cat failed'));
+    await expect(binaryRead({}, 'attachments/broken.bin')).rejects.toThrow('cat failed');
+    expect(app.getPath).not.toHaveBeenCalledWith('temp');
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(unlinkSpy).not.toHaveBeenCalled();
+
+    // Oversized buffer (> 50 MB) is rejected and zeroized
+    const oversized = Buffer.alloc(50 * 1024 * 1024 + 1, 0x41);
+    vi.mocked(executeGopassBinary).mockResolvedValueOnce(oversized);
+    await expect(binaryRead({}, 'attachments/huge.bin')).rejects.toThrow(/maximum allowed size/i);
+    expect(oversized[0]).toBe(0);
+    expect(oversized[oversized.length - 1]).toBe(0);
+  });
+
+  it('serves user-selected files only via opaque file tokens and clears them on release and will-quit', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'void-main-token-'));
+    const tempFile = path.join(tempDir, 'payload.bin');
+    const contents = Buffer.from('opaque-token-contents');
+    fs.writeFileSync(tempFile, contents);
+
+    try {
+      const { handlers, appEvents } = await bootMainAndGetHandlers();
+      const select = handlers.get('file-token:select')!;
+      const read = handlers.get('file-token:read-base64')!;
+      const release = handlers.get('file-token:release')!;
+
+      // Invalid/arbitrary path passed as token is rejected
+      await expect(read({}, tempFile)).rejects.toThrow(/Invalid or expired file token/i);
+
+      // Canceled dialog returns null
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] });
+      expect(await select({ sender: {} })).toBeNull();
+
+      // Selected file yields opaque token without leaking raw path
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [tempFile] });
+      const info = await select({ sender: {} });
+      expect(info).toMatchObject({ name: 'payload.bin', size: contents.length });
+      expect(info).not.toHaveProperty('filePath');
+      expect(await read({}, info.token)).toBe(contents.toString('base64'));
+
+      // Release invalidates token
+      await release({}, info.token);
+      await expect(read({}, info.token)).rejects.toThrow(/Invalid or expired file token/i);
+
+      // will-quit clears remaining tokens
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [tempFile] });
+      const info2 = await select({ sender: {} });
+      expect(await read({}, info2.token)).toBe(contents.toString('base64'));
+      appEvents.get('will-quit')?.();
+      await expect(read({}, info2.token)).rejects.toThrow(/Invalid or expired file token/i);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('should resize and clamp the pinentry window via pinentry:resize IPC handler', async () => {

@@ -31,6 +31,8 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('gopass', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('config', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('windowControl', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('gpg', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('fileTokens', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('pinentry', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('security', expect.any(Object));
   });
@@ -226,5 +228,26 @@ describe('Preload Bridge', () => {
 
     await securityExposed.getPostureAudit();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:posture-audit');
+  });
+
+  it('should expose fileTokens IPC bridge and NOT expose gpg.readFileBase64', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const gpgExposed = mockCalls.find(call => call[0] === 'gpg')?.[1] as any;
+    expect(gpgExposed).toBeDefined();
+    expect(gpgExposed).not.toHaveProperty('readFileBase64');
+
+    const fileTokensExposed = mockCalls.find(call => call[0] === 'fileTokens')?.[1] as any;
+    expect(fileTokensExposed).toBeDefined();
+
+    await fileTokensExposed.selectFile();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('file-token:select');
+
+    await fileTokensExposed.readBase64('tok123');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('file-token:read-base64', 'tok123');
+
+    await fileTokensExposed.release('tok123');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('file-token:release', 'tok123');
   });
 });

@@ -5,6 +5,7 @@ import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
 import type { SecurityPostureReport } from './securityPosture';
 import type { UpdateStatus } from './updater';
+import type { FileTokenInfo } from './fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import type { SecretField } from './clipboardSecurity';
 
@@ -162,7 +163,12 @@ contextBridge.exposeInMainWorld('gpg', {
   sign: (payload: string): Promise<string> => ipcRenderer.invoke('gpg:sign', payload),
   signDetached: (payloadBase64: string): Promise<string> => ipcRenderer.invoke('gpg:sign-detached', payloadBase64),
   encrypt: (payloadBase64: string, recipientKeyId: string): Promise<string> => ipcRenderer.invoke('gpg:encrypt', payloadBase64, recipientKeyId),
-  readFileBase64: (filePath: string): Promise<string> => ipcRenderer.invoke('gpg:read-file-base64', filePath),
+});
+
+contextBridge.exposeInMainWorld('fileTokens', {
+  selectFile: (): Promise<FileTokenInfo | null> => ipcRenderer.invoke('file-token:select'),
+  readBase64: (token: string): Promise<string> => ipcRenderer.invoke('file-token:read-base64', token),
+  release: (token: string): Promise<void> => ipcRenderer.invoke('file-token:release', token),
 });
 
 contextBridge.exposeInMainWorld('pinentry', {
