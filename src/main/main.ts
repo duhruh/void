@@ -41,6 +41,7 @@ import {
   addMount,
   removeMount
 } from './gopass';
+import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
 
 // Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
 if (process.platform === 'darwin') {
@@ -810,7 +811,27 @@ function applyLoginSettings(config: AppConfig) {
 }
 
 // Binds IPC signals
-let clipboardPurgeTimer: NodeJS.Timeout | null = null;
+const clipboardSecurity = new ClipboardSecurityManager(clipboard);
+
+function getClipboardPurgeDelaySeconds(): number {
+  return currentConfig?.application?.clipboard_purge_delay_seconds || 30;
+}
+
+function handleSecurityLockOrSuspend() {
+  clipboardSecurity.purgeIfOwned();
+  if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
+    quickAccessWindow.hide();
+  }
+  if (pwgenWindow && !pwgenWindow.isDestroyed() && pwgenWindow.isVisible()) {
+    pwgenWindow.hide();
+  }
+  const windowsToPurge = [quickAccessWindow, dashboardWindow, quickCreateWindow, pwgenWindow];
+  for (const win of windowsToPurge) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('security:purge-volatile-state');
+    }
+  }
+}
 
 function setupIpcHandlers() {
   ipcMain.handle('gopass:list', async () => {
@@ -1062,19 +1083,26 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('clipboard:write', async (_, text: string, isPassword?: boolean) => {
-    clipboard.writeText(text);
-    if (clipboardPurgeTimer) {
-      clearTimeout(clipboardPurgeTimer);
-      clipboardPurgeTimer = null;
+    await clipboardSecurity.write(text, {
+      isSecret: !!isPassword,
+      purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
+    });
+  });
+
+  ipcMain.handle('vault:copy-field', async (_, secretPath: string, field: SecretField) => {
+    if (field !== 'password' && field !== 'username' && field !== 'totp') {
+      throw new Error(`Unsupported secret field: ${String(field)}`);
     }
-    if (isPassword) {
-      const delay = (currentConfig.application.clipboard_purge_delay_seconds || 30) * 1000;
-      clipboardPurgeTimer = setTimeout(() => {
-        if (clipboard.readText() === text) {
-          clipboard.clear();
-        }
-      }, delay);
+    const data = await showSecret(secretPath);
+    const value = extractSecretField(data, field);
+    if (!value) {
+      return { ok: true, copied: false };
     }
+    await clipboardSecurity.write(value, {
+      isSecret: field !== 'username',
+      purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
+    });
+    return { ok: true, copied: true };
   });
 
   ipcMain.handle('gopass:version', async () => {
@@ -1458,13 +1486,16 @@ app.whenReady().then(async () => {
     }
   });
 
-  // Notify renderer on OS wake/resume so Void Drop can re-establish signaling
+  // Notify renderer on OS wake/resume so Void Drop can re-establish signaling,
+  // and purge sensitive clipboard/volatile state on lock-screen or suspend.
   if (powerMonitor && typeof powerMonitor.on === 'function') {
     powerMonitor.on('resume', () => {
       if (dashboardWindow && !dashboardWindow.isDestroyed()) {
         dashboardWindow.webContents.send('system:resume');
       }
     });
+    powerMonitor.on('lock-screen', handleSecurityLockOrSuspend);
+    powerMonitor.on('suspend', handleSecurityLockOrSuspend);
   }
 
   // Always surface the Dashboard after an update (even when show_dashboard_on_startup is false):
@@ -1513,6 +1544,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  clipboardSecurity.purgeIfOwned();
   if (pinentryIdleTimer) {
     clearTimeout(pinentryIdleTimer);
     pinentryIdleTimer = null;

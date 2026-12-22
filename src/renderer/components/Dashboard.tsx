@@ -117,6 +117,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [newSecretPath, setNewSecretPath] = useState('');
+  const isEditingRef = React.useRef(isEditing);
+  const isCreatingNewRef = React.useRef(isCreatingNew);
+
+  useEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
+
+  useEffect(() => {
+    isCreatingNewRef.current = isCreatingNew;
+  }, [isCreatingNew]);
 
   // Sync / App state
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
@@ -392,6 +402,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         }
       });
       if (unsubscribeAction) cleanups.push(unsubscribeAction);
+    }
+
+    if (window.windowControl?.onPurgeVolatileState) {
+      const unsubscribePurge = window.windowControl.onPurgeVolatileState(() => {
+        setShowPassword(false);
+        setBinaryBase64(null);
+        setSecretQuery('');
+        setFolderQuery('');
+        if (!isEditingRef.current && !isCreatingNewRef.current) {
+          setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+          setSelectedSecretPath(null);
+          setNewSecretPath('');
+        }
+      });
+      if (unsubscribePurge) cleanups.push(unsubscribePurge);
     }
 
     if (window.gopass?.onSecretsChanged) {
@@ -1803,7 +1828,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                               onClick={() => {
                                 if (window.clipboard) {
                                   window.clipboard.writeText(activeSecret.password, true);
-                                } else {
+                                } else if (navigator.clipboard?.writeText) {
                                   navigator.clipboard.writeText(activeSecret.password);
                                 }
                               }}
@@ -1895,9 +1920,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                                 <IconButton
                                   size="small"
                                   onClick={() => {
+                                    const lowerKey = key.toLowerCase();
+                                    const isSensitive = lowerKey === 'totp' || lowerKey === 'otp';
                                     if (window.clipboard) {
-                                      window.clipboard.writeText(value);
-                                    } else {
+                                      window.clipboard.writeText(value, isSensitive);
+                                    } else if (navigator.clipboard?.writeText) {
                                       navigator.clipboard.writeText(value);
                                     }
                                     showToast(`Copied ${key} to clipboard!`);
@@ -2133,7 +2160,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           onClick={() => {
             setEditMenuAnchor(null);
             if (activeSecret.password) {
-              navigator.clipboard.writeText(activeSecret.password);
+              if (window.clipboard) {
+                void window.clipboard.writeText(activeSecret.password, true);
+              } else if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(activeSecret.password);
+              }
             }
           }}
           sx={{ fontSize: '13px', py: 1, px: 2 }}

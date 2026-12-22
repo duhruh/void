@@ -52,6 +52,7 @@ describe('QuickAccess Component', () => {
     } as any;
 
     window.clipboard = undefined as any;
+    window.vault = undefined;
 
     // Mock clipboard writeText
     Object.defineProperty(navigator, 'clipboard', {
@@ -253,5 +254,84 @@ describe('QuickAccess Component', () => {
       path: 'personal/banking/chase',
     });
     expect(window.windowControl.hideQuickAccess).toHaveBeenCalled();
+  });
+
+  it('prefers window.vault.copyField so passwords and TOTPs bypass renderer memory', async () => {
+    window.vault = {
+      copyField: vi.fn().mockResolvedValue({ ok: true, copied: true }),
+    };
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    });
+
+    expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'password');
+    expect(window.gopass.showSecret).not.toHaveBeenCalled();
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(window.windowControl.hideQuickAccess).toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'o', code: 'KeyO', altKey: true });
+    });
+
+    expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'totp');
+  });
+
+  it('falls back to window.clipboard.writeText with secret flag when window.vault is absent', async () => {
+    window.clipboard = {
+      writeText: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    });
+
+    expect(window.clipboard.writeText).toHaveBeenCalledWith('mypassword123', true);
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'u', code: 'KeyU', altKey: true });
+    });
+
+    expect(window.clipboard.writeText).toHaveBeenCalledWith('myusername', false);
+  });
+
+  it('clears query, filtered list, error, and selection on security purge event', async () => {
+    let purgeCallback: (() => void) | null = null;
+    window.windowControl.onPurgeVolatileState = vi.fn((cb: () => void) => {
+      purgeCallback = cb;
+      return vi.fn();
+    });
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'chase' } });
+    });
+    expect(input.value).toBe('chase');
+    expect(screen.getByText('chase')).toBeInTheDocument();
+
+    expect(purgeCallback).toBeDefined();
+    await act(async () => {
+      purgeCallback!();
+    });
+
+    expect(input.value).toBe('');
+    expect(screen.queryByText('chase')).not.toBeInTheDocument();
   });
 });

@@ -1,6 +1,15 @@
+import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, session, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, session, shell, clipboard, powerMonitor } from 'electron';
 import { loadConfig } from './config';
+import { showSecret } from './gopass';
+
+const mockSpawn = vi.hoisted(() => vi.fn());
+
+vi.mock('child_process', () => ({
+  spawn: mockSpawn,
+  default: { spawn: mockSpawn },
+}));
 
 // Mock config
 vi.mock('./config', () => {
@@ -81,6 +90,7 @@ vi.mock('electron', () => {
     once: vi.fn(),
     hide: vi.fn(),
     show: vi.fn(),
+    isVisible: vi.fn().mockReturnValue(true),
     moveTop: vi.fn(),
     focus: vi.fn(),
     center: vi.fn(),
@@ -125,6 +135,12 @@ vi.mock('electron', () => {
     },
     powerMonitor: {
       on: vi.fn(),
+    },
+    clipboard: {
+      writeText: vi.fn(),
+      readText: vi.fn().mockReturnValue(''),
+      clear: vi.fn(),
+      writeBuffer: vi.fn(),
     },
     Tray: vi.fn().mockImplementation(() => mockTray),
     Menu: {
@@ -240,6 +256,10 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:apply', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:preview-splash', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('shell:open-external', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('clipboard:write', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:copy-field', expect.any(Function));
+    expect(powerMonitor.on).toHaveBeenCalledWith('lock-screen', expect.any(Function));
+    expect(powerMonitor.on).toHaveBeenCalledWith('suspend', expect.any(Function));
 
     // Verify all created BrowserWindows enable sandbox, contextIsolation, and disable nodeIntegration
     const windowCalls = vi.mocked(BrowserWindow).mock.calls;
@@ -277,6 +297,111 @@ describe('Main Process Entry', () => {
 
     expect(await openExternalHandler({} as any, 'mailto:user@example.com')).toBe(true);
     expect(shell.openExternal).toHaveBeenCalledWith('mailto:user@example.com');
+  });
+
+  it('handles vault:copy-field in main process and purges clipboard/state on lock-screen and suspend', async () => {
+    let clipboardText = '';
+    vi.mocked(clipboard.writeText).mockImplementation((text: string) => {
+      clipboardText = text;
+    });
+    vi.mocked(clipboard.readText).mockImplementation(() => clipboardText);
+    vi.mocked(clipboard.clear).mockImplementation(() => {
+      clipboardText = '';
+    });
+
+    vi.mocked(showSecret).mockResolvedValue({
+      password: 'top-secret-password',
+      metadata: { Username: 'alice@example.com', OTP: '654321' },
+      rawBody: '',
+    });
+
+    mockSpawn.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: EventEmitter & { end: ReturnType<typeof vi.fn> };
+        kill: ReturnType<typeof vi.fn>;
+      };
+      const stdin = new EventEmitter() as EventEmitter & { end: ReturnType<typeof vi.fn> };
+      stdin.end = vi.fn(() => {
+        queueMicrotask(() => child.emit('close', 0));
+      });
+      child.stdin = stdin;
+      child.kill = vi.fn();
+      return child;
+    });
+
+    let whenReadyCallback: (() => Promise<void>) | null = null;
+    vi.mocked(app.whenReady).mockImplementation(() => {
+      return {
+        then: (cb: () => Promise<void>) => {
+          whenReadyCallback = cb;
+          return Promise.resolve();
+        },
+      } as any;
+    });
+
+    await import('./main');
+    await whenReadyCallback!();
+
+    const copyFieldCall = vi.mocked(ipcMain.handle).mock.calls.find(([ch]) => ch === 'vault:copy-field');
+    expect(copyFieldCall).toBeDefined();
+    const copyFieldHandler = copyFieldCall![1] as (_e: unknown, path: string, field: string) => Promise<{ ok: boolean; copied: boolean }>;
+
+    const passResult = await copyFieldHandler({}, 'work/email', 'password');
+    expect(passResult).toEqual({ ok: true, copied: true });
+    expect(showSecret).toHaveBeenCalledWith('work/email');
+    expect(clipboard.writeBuffer).not.toHaveBeenCalled();
+    // Failsafe writes text if atomic subprocess did not populate clipboard readback
+    expect(clipboard.writeText).toHaveBeenCalledWith('top-secret-password');
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+    }
+
+    // Username copies should not invoke atomic concealed writer
+    mockSpawn.mockClear();
+    const userResult = await copyFieldHandler({}, 'work/email', 'username');
+    expect(userResult).toEqual({ ok: true, copied: true });
+    expect(clipboard.writeText).toHaveBeenCalledWith('alice@example.com');
+    expect(mockSpawn).not.toHaveBeenCalled();
+    expect(clipboard.writeBuffer).not.toHaveBeenCalled();
+
+    // TOTP copy should apply secret handling and be purged on lock-screen
+    const totpResult = await copyFieldHandler({}, 'work/email', 'totp');
+    expect(totpResult).toEqual({ ok: true, copied: true });
+    expect(clipboard.writeText).toHaveBeenCalledWith('654321');
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+    }
+
+    const lockCall = vi.mocked(powerMonitor.on).mock.calls.find(([event]) => event === 'lock-screen');
+    expect(lockCall).toBeDefined();
+    const lockHandler = lockCall![1] as () => void;
+
+    const mockWinInstance = vi.mocked(BrowserWindow).mock.results[0].value;
+    mockWinInstance.webContents.send.mockClear();
+    mockWinInstance.hide.mockClear();
+
+    lockHandler();
+    expect(clipboard.clear).toHaveBeenCalledTimes(1);
+    expect(mockWinInstance.hide).toHaveBeenCalled();
+    expect(mockWinInstance.webContents.send).toHaveBeenCalledWith('security:purge-volatile-state');
+
+    // Suspend also purges newly copied secret
+    await copyFieldHandler({}, 'work/email', 'password');
+    const suspendCall = vi.mocked(powerMonitor.on).mock.calls.find(([event]) => event === 'suspend');
+    expect(suspendCall).toBeDefined();
+    const suspendHandler = suspendCall![1] as () => void;
+
+    mockWinInstance.webContents.send.mockClear();
+    suspendHandler();
+    expect(clipboard.clear).toHaveBeenCalledTimes(2);
+    expect(mockWinInstance.webContents.send).toHaveBeenCalledWith('security:purge-volatile-state');
+
+    // will-quit also purges owned secret
+    await copyFieldHandler({}, 'work/email', 'password');
+    const willQuitCall = vi.mocked(app.on).mock.calls.find(([event]) => event === 'will-quit');
+    expect(willQuitCall).toBeDefined();
+    (willQuitCall![1] as () => void)();
+    expect(clipboard.clear).toHaveBeenCalledTimes(3);
   });
 
   it('should resize and clamp the pinentry window via pinentry:resize IPC handler', async () => {
