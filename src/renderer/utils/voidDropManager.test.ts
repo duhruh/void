@@ -408,4 +408,29 @@ describe('VoidDropManager', () => {
     );
     manager.destroy();
   });
+
+  it('zeroizes cached Uint8Array file buffers on stopDrop(id, true) and destroy()', async () => {
+    const signaling = makeMockSignaling();
+    const manager = new VoidDropManager({
+      signaling,
+      callbacks: { onDropUpdate: vi.fn(), onDropDelivered: vi.fn() },
+      heartbeatIntervalMs: 60000,
+    });
+
+    const drop1 = makeDrop({ isFile: true, name: 'a.bin', text: undefined });
+    const bytes1 = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    await manager.hostDrop(drop1, bytes1);
+    expect(manager.getCachedFileBytes(drop1.sessionId)).toBe(bytes1);
+
+    await manager.stopDrop(drop1.sessionId, true);
+    expect(bytes1.every((b) => b === 0)).toBe(true);
+    expect(manager.getCachedFileBytes(drop1.sessionId)).toBeUndefined();
+
+    const drop2 = makeDrop({ isFile: true, name: 'b.bin', text: undefined });
+    const bytes2 = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2]);
+    await manager.hostDrop(drop2, bytes2);
+    manager.destroy();
+    expect(bytes2.every((b) => b === 0)).toBe(true);
+    expect(manager.getCachedFileBytes(drop2.sessionId)).toBeUndefined();
+  });
 });

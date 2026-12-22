@@ -77,6 +77,15 @@ describe('VoidDrop Component', () => {
     (window as any).windowControl = {
       onSystemResume: vi.fn().mockReturnValue(vi.fn()),
     };
+    (window as any).voidDrop = {
+      list: vi.fn().mockResolvedValue([]),
+      upsert: vi.fn().mockImplementation(async (record) => record),
+      update: vi.fn().mockResolvedValue(null),
+      consume: vi.fn().mockResolvedValue(null),
+      remove: vi.fn().mockResolvedValue(true),
+      clear: vi.fn().mockResolvedValue(0),
+      onChanged: vi.fn().mockReturnValue(vi.fn()),
+    };
   });
 
   afterEach(() => {
@@ -119,6 +128,29 @@ describe('VoidDrop Component', () => {
 
     expect(await screen.findByText('Note')).toBeInTheDocument();
     expect(screen.getByText('Signed')).toBeInTheDocument();
+
+    // Secret payload must go to RAM-only window.voidDrop.upsert, NEVER to window.config.saveConfig
+    expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'hello signed void drop',
+        aesKeyHex: expect.any(String),
+        url: expect.stringContaining('https://duhruh.me/void/drop.html#'),
+        signature: expect.stringContaining('PGP SIGNATURE'),
+      }),
+      undefined
+    );
+
+    expect(window.config.saveConfig).toHaveBeenCalled();
+    for (const [savedConfig] of vi.mocked(window.config.saveConfig).mock.calls) {
+      for (const savedDrop of savedConfig.void_drops || []) {
+        expect(savedDrop).not.toHaveProperty('text');
+        expect(savedDrop).not.toHaveProperty('aesKeyHex');
+        expect(savedDrop).not.toHaveProperty('url');
+        expect(savedDrop).not.toHaveProperty('preparedGpgPayload');
+        expect(savedDrop).not.toHaveProperty('signature');
+        expect(savedDrop).not.toHaveProperty('filePath');
+      }
+    }
   });
 
   it('opens Diagnostics & Recovery dialog, runs self-test, and shows Firebase rules', async () => {
@@ -212,6 +244,50 @@ describe('VoidDrop Component', () => {
           ]),
         })
       );
+    });
+
+    for (const [savedConfig] of vi.mocked(window.config.saveConfig).mock.calls) {
+      for (const savedDrop of savedConfig.void_drops || []) {
+        expect(savedDrop).not.toHaveProperty('text');
+        expect(savedDrop).not.toHaveProperty('aesKeyHex');
+        expect(savedDrop).not.toHaveProperty('url');
+      }
+    }
+  });
+
+  it('hydrates active drops from window.voidDrop and clears them when onChanged broadcasts empty', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    let onChangedCb: ((drops: any[]) => void) | null = null;
+    const ramDrop = {
+      sessionId: 'ram-drop-1234',
+      name: 'Vault Shared Secret',
+      isFile: false,
+      size: 10,
+      created: Date.now(),
+      expiresAt: Date.now() + 3600000,
+      url: 'https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.ram-drop-1234.abc',
+      status: 'pending' as const,
+      text: 'vault-secret',
+      aesKeyHex: 'b'.repeat(64),
+      maxAccess: 1,
+      accessCount: 0,
+    };
+
+    (window as any).voidDrop.list = vi.fn().mockResolvedValue([ramDrop]);
+    (window as any).voidDrop.onChanged = vi.fn((cb) => {
+      onChangedCb = cb;
+      return vi.fn();
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    expect(await screen.findByText('Vault Shared Secret')).toBeInTheDocument();
+
+    // Simulate lock-screen purge broadcasting empty list
+    onChangedCb?.([]);
+    await waitFor(() => {
+      expect(screen.queryByText('Vault Shared Secret')).not.toBeInTheDocument();
     });
   });
 

@@ -51,6 +51,7 @@ vi.mock('./config', () => {
       theme: { mode: 'system' }
     })),
     saveConfig: vi.fn(),
+    sanitizeVoidDropsForDisk: vi.fn((drops?: any[]) => drops || []),
   };
 });
 
@@ -285,12 +286,22 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:copy-field', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('lock-screen', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('suspend', expect.any(Function));
+    expect(app.on).toHaveBeenCalledWith('before-quit', expect.any(Function));
+    expect(app.on).toHaveBeenCalledWith('will-quit', expect.any(Function));
 
     // Verify arbitrary file-read IPC is removed and opaque file-token IPCs are registered
     expect(ipcMain.handle).not.toHaveBeenCalledWith('gpg:read-file-base64', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('file-token:select', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('file-token:read-base64', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('file-token:release', expect.any(Function));
+
+    // Verify RAM-backed Void Drop IPCs are registered
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:list', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:upsert', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:update', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:consume', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:remove', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('void-drop:clear', expect.any(Function));
 
     // Verify all created BrowserWindows enable sandbox, contextIsolation, and disable nodeIntegration
     const windowCalls = vi.mocked(BrowserWindow).mock.calls;

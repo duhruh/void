@@ -806,16 +806,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         accessCount: 0,
       };
 
-      const updatedDrops = [newDrop, ...(config.void_drops || [])];
-      setConfig(prev => {
-        if (!prev) return prev;
-        return { ...prev, void_drops: updatedDrops };
-      });
-
-      await window.config.saveConfig({
-        ...config,
-        void_drops: updatedDrops,
-      });
+      if (window.voidDrop?.upsert) {
+        await window.voidDrop.upsert(newDrop, isFile ? binaryBase64 : undefined);
+      } else {
+        throw new Error('Volatile RAM Void Drop store is unavailable.');
+      }
 
       await window.clipboard.writeText(newDrop.url);
       showToast('Void Drop 1-time link copied to clipboard! (Expires in 1 hour)');
