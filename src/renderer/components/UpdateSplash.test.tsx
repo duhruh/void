@@ -26,6 +26,35 @@ describe('UpdateSplash Component', () => {
     } as any;
   });
 
+  it('renders neutral loading text by default and during boot loading', async () => {
+    window.gopass.getUpdateStatus = vi.fn().mockResolvedValue({
+      phase: 'idle',
+      currentVersion: '1.1.6',
+      message: 'Ready',
+    });
+
+    await act(async () => {
+      render(<UpdateSplash isDarkMode={true} />);
+    });
+
+    expect(screen.getByTestId('update-splash')).toBeInTheDocument();
+    expect(screen.getByText('Void')).toBeInTheDocument();
+    expect(screen.getByText('v1.1.6')).toBeInTheDocument();
+    expect(screen.getByText('Loading Void...')).toBeInTheDocument();
+    expect(screen.queryByText('Checking for updates...')).not.toBeInTheDocument();
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'checking',
+        currentVersion: '1.1.6',
+        message: 'Loading Void...',
+      });
+    });
+
+    expect(screen.getByText('Loading Void...')).toBeInTheDocument();
+    expect(screen.queryByText('Checking for updates...')).not.toBeInTheDocument();
+  });
+
   it('renders checking state with Void wordmark and version pill', async () => {
     await act(async () => {
       render(<UpdateSplash isDarkMode={true} />);

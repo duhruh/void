@@ -29,7 +29,7 @@ function getLogoMode(status: UpdateStatus): VoidLogoMode {
 function getHeadline(status: UpdateStatus): string {
   switch (status.phase) {
     case 'checking':
-      return 'Checking for updates...';
+      return status.message || 'Loading Void...';
     case 'available':
       return status.targetVersion
         ? `Found Void v${status.targetVersion}`
@@ -47,15 +47,15 @@ function getHeadline(status: UpdateStatus): string {
     case 'error':
       return status.message || 'Offline — opening your vault...';
     default:
-      return 'Starting Void...';
+      return 'Loading Void...';
   }
 }
 
 export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplashProps) {
   const [status, setStatus] = useState<UpdateStatus>({
-    phase: 'checking',
+    phase: 'idle',
     currentVersion: '',
-    message: 'Checking for updates...',
+    message: 'Loading Void...',
   });
   const [tipIndex, setTipIndex] = useState(0);
 
