@@ -29,6 +29,7 @@ import {
 import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
 import ContentCopyIcon from '@mui/icons-material/ContentCopyOutlined';
 import DeleteIcon from '@mui/icons-material/DeleteOutlineOutlined';
+import DeleteSweepIcon from '@mui/icons-material/DeleteSweepOutlined';
 import FilePresentIcon from '@mui/icons-material/FilePresentOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
@@ -110,6 +111,18 @@ interface SelfTestState {
   gpg?: { available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string };
 }
 
+const getSignalingErrorHint = (
+  error: { code?: string; actionableHint?: string } | undefined,
+  isDevMode: boolean
+): string | undefined => {
+  if (!error?.actionableHint) return undefined;
+  if (isDevMode) return error.actionableHint;
+  if (error.code === 'auth_error' || error.code === 'not_found') {
+    return 'Unable to reach the signaling service. Try again shortly.';
+  }
+  return error.actionableHint;
+};
+
 export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const [mode, setMode] = useState<'text' | 'file'>('text');
   const [text, setText] = useState('');
@@ -159,9 +172,17 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const cleanupInFlightRef = useRef<Set<string>>(new Set());
   const managerRef = useRef<VoidDropManager | null>(null);
 
+  const devModeEnabled = Boolean(config.developer?.enabled);
   const signalingDbUrl = config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
   const signalingApiKey = config.developer?.signaling_api_key || '';
   const iceServersKey = JSON.stringify(config.developer?.ice_servers || []);
+
+  // Close diagnostics dialog immediately if Developer Mode is disabled
+  useEffect(() => {
+    if (!devModeEnabled && diagnosticsOpen) {
+      setDiagnosticsOpen(false);
+    }
+  }, [devModeEnabled, diagnosticsOpen]);
 
   // Keep diagnostics fields synced with config when dialog opens
   useEffect(() => {
@@ -751,9 +772,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     setFormError(null);
     const res = await runHealthCheck();
     if (!res?.ok) {
+      const hint = getSignalingErrorHint(res?.error, devModeEnabled);
       setFormError(
-        res?.error?.actionableHint
-          ? `${res.error.message} ${res.error.actionableHint}`
+        hint
+          ? `${res?.error?.message || 'Signaling server is unreachable.'} ${hint}`
           : res?.error?.message || 'Signaling server is unreachable.'
       );
       return;
@@ -838,9 +860,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       setCopiedId(cloned.sessionId);
       setTimeout(() => setCopiedId((prev) => (prev === cloned.sessionId ? null : prev)), 1500);
     } catch (err: any) {
+      const hint = getSignalingErrorHint(err, devModeEnabled);
       setFormError(
-        err?.actionableHint
-          ? `${err.message} ${err.actionableHint}`
+        hint
+          ? `${err?.message || 'Failed to regenerate drop.'} ${hint}`
           : err?.message || 'Failed to regenerate drop.'
       );
     }
@@ -937,8 +960,8 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       setSelectedFileToken(null);
     } catch (err: any) {
       console.error('Failed to generate drop link:', err);
-      const hint = err?.actionableHint ? ` ${err.actionableHint}` : '';
-      setFormError(`${err?.message || 'Failed to initialize drop connection.'}${hint}`);
+      const hint = getSignalingErrorHint(err, devModeEnabled);
+      setFormError(`${err?.message || 'Failed to initialize drop connection.'}${hint ? ` ${hint}` : ''}`);
     } finally {
       setIsGenerating(false);
     }
@@ -1067,6 +1090,11 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   };
 
   const hasActiveOrFailedDrops = activeDrops.some((d) => d.status !== 'consumed');
+  const nowTs = Date.now();
+  const hasFinishedOrExpiredDrops = activeDrops.some(
+    (d) => d.status === 'consumed' || d.status === 'failed' || nowTs >= d.expiresAt
+  );
+  const signalingHint = getSignalingErrorHint(signalingStatus.error, devModeEnabled);
 
   return (
     <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', height: '100%' }}>
@@ -1098,13 +1126,30 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               Links currently hosted in volatile memory
             </Typography>
           </Box>
-          {hasActiveOrFailedDrops && (
-            <Tooltip title="Reconnect all active drops">
-              <IconButton size="small" onClick={handleReconnectAll}>
-                <RefreshIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-          )}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            {hasActiveOrFailedDrops && (
+              <Tooltip title="Reconnect all active drops">
+                <IconButton
+                  size="small"
+                  aria-label="Reconnect all active drops"
+                  onClick={handleReconnectAll}
+                >
+                  <RefreshIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
+            {hasFinishedOrExpiredDrops && (
+              <Tooltip title="Clear finished & expired drops">
+                <IconButton
+                  size="small"
+                  aria-label="Clear finished & expired drops"
+                  onClick={handleClearFinished}
+                >
+                  <DeleteSweepIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
+          </Box>
         </Box>
 
         <Box sx={{ flex: 1, overflowY: 'auto' }}>
@@ -1332,15 +1377,17 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               }
               variant="outlined"
             />
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<BuildIcon sx={{ fontSize: '14px !important' }} />}
-              onClick={() => setDiagnosticsOpen(true)}
-              sx={{ py: 0.5, px: 1.75, fontSize: '12px' }}
-            >
-              Diagnostics & Recovery
-            </Button>
+            {devModeEnabled && (
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<BuildIcon sx={{ fontSize: '14px !important' }} />}
+                onClick={() => setDiagnosticsOpen(true)}
+                sx={{ py: 0.5, px: 1.75, fontSize: '12px' }}
+              >
+                Diagnostics & Recovery
+              </Button>
+            )}
           </Box>
         </Box>
 
@@ -1349,17 +1396,29 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
             severity="error"
             sx={{ maxWidth: '700px', mb: 2, borderRadius: '16px' }}
             action={
-              <Button color="inherit" size="small" onClick={() => setDiagnosticsOpen(true)}>
-                Fix
-              </Button>
+              devModeEnabled ? (
+                <Button color="inherit" size="small" onClick={() => setDiagnosticsOpen(true)}>
+                  Fix
+                </Button>
+              ) : (
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    runHealthCheck();
+                  }}
+                >
+                  Retry
+                </Button>
+              )
             }
           >
             <Typography variant="body2" sx={{ fontWeight: 600 }}>
               {signalingStatus.error?.message || 'Unable to connect to signaling database.'}
             </Typography>
-            {signalingStatus.error?.actionableHint && (
+            {signalingHint && (
               <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
-                {signalingStatus.error.actionableHint}
+                {signalingHint}
               </Typography>
             )}
           </Alert>
@@ -1616,13 +1675,14 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         </Paper>
       </Box>
 
-      {/* Diagnostics & Recovery Dialog */}
-      <Dialog
-        open={diagnosticsOpen}
-        onClose={() => setDiagnosticsOpen(false)}
-        maxWidth="sm"
-        fullWidth
-      >
+      {/* Diagnostics & Recovery Dialog (Developer Mode only) */}
+      {devModeEnabled && (
+        <Dialog
+          open={diagnosticsOpen}
+          onClose={() => setDiagnosticsOpen(false)}
+          maxWidth="sm"
+          fullWidth
+        >
         <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
           Void Drop Diagnostics & Recovery
         </DialogTitle>
@@ -1789,6 +1849,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           <Button onClick={() => setDiagnosticsOpen(false)}>Close</Button>
         </DialogActions>
       </Dialog>
+      )}
     </Box>
   );
 }
