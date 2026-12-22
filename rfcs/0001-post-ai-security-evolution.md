@@ -24,6 +24,12 @@ Void v1 was built as a Material Design 3 desktop wrapper around the `gopass` CLI
 | **Access Policies** | Per-entry rules controlling raw read permissions, hardware touch requirements, TTL leases, and AI agent brokering rules. |
 | **VCS Sync Transports** | Pluggable history/sync layer supporting both `jj` and `git` without tying Void to a single VCS tool. |
 
+### 1.1 Cryptography & Backend Strategy (GPG Horizon & Direct `age` + `jj`)
+
+- **`age` (hybrid PQ) + `jj` is the primary recommendation:** All new vaults and Void Drops should default to `age` (`age1pq1...` hybrid post-quantum + hardware plugins) to address Harvest Now, Decrypt Later (HNDL) quantum risk and post-AI attacks. Newly initialized `AgeGitBackend` and `VoidNativeBackend` vaults default to **Jujutsu (`jj`)** via `jj git init` when `jj` is installed, falling back cleanly to `git` when `jj` is absent (with an explicit user override). Existing repositories auto-detect `.jj/` → `jj`, otherwise `.git/` → `git`.
+- **GPG support horizon (~1–2 years, Void v2.x):** GPG remains fully supported side-by-side through Void v2.x via isolated pluggable adapters (`GopassBackend`, thin `OpenPgpCryptoProvider` / `OpenPgpSigningProvider` wrapping the existing `gpg` CLI handlers in `src/main/main.ts`, and `pinentry-void`). This keeps existing GPG workflows running without investing in new GPG engines and enables clean removal in a future major release without touching core code.
+- **Why Void drives `age` directly instead of `gopass`'s `age` backend:** Decoupling from `gopass` is separate from retiring GPG. `GopassBackend` remains an optional, supported adapter (for both GPG and `gopass`+`age` stores) while Void focuses on features. Native `AgeGitBackend` and `VoidNativeBackend` drive `age` directly to eliminate plaintext filenames (`VoidNativeBackend`), avoid `gopass`'s scrypt-locked identity keyring on top of hardware keys, route `age-plugin` PIN/touch prompts natively into Void Gatekeeper without TTY hangs, and provide first-class `jj` sync support.
+
 ---
 
 ## 2. Post-AI Threat Model & Current Codebase Audit
@@ -62,14 +68,15 @@ A direct audit of the current Void v1 codebase identified six high-priority secu
 | **Keep** | Password Generator overlay (`Ctrl+Shift+G`) | Upgraded to built-in CSPRNG backend. |
 | **Keep** | Three-Pane Dashboard & Velopack delta updates | Preserved; gains Vaults, Identities, Audit Log, and Broker Policy views. |
 | **Keep** | Screen-capture protection (`setContentProtection`) | Remains enabled by default on all sensitive windows. |
-| **Keep** | Full `gopass` / GPG store compatibility | Existing stores keep working via `GopassBackend` adapter. |
+| **Keep** | Full `gopass` / GPG store compatibility | Existing stores (GPG and `gopass`+`age`) keep working side-by-side through Void v2.x (~1–2 year GPG horizon) via the optional `GopassBackend` adapter. |
 | **Evolve** | `window.gopass.*` → `window.vault.*` | Generic vault IPC namespace with a temporary deprecation shim. |
+| **Evolve** | `window.gpg.*` → `OpenPgpCryptoProvider` / `OpenPgpSigningProvider` | Thin adapters wrapping existing `gpg` CLI logic (no new OpenPGP.js/Sequoia-PGP engine), with a temporary deprecation shim. |
 | **Evolve** | `config.json` schema | `gopass_core` migrates to multi-vault `vaults[]` registry; secret fields removed from `void_drops`. |
 | **Evolve** | Binary attachment reads | Streamed directly in memory (`gopass cat` / native `age` streams); never written to `%TEMP%`. |
 | **Evolve** | `PinentryServer` + `PinentryPopup` → **Void Gatekeeper** | Unified OS-authenticated consent, PIN, hardware-touch, biometric, and agent-approval engine. |
 | **Evolve** | **Void Drop** → Envelope v3 | Decouples integrity digests, recipient encryption (`age`/PQ), and sender signing (`Ed25519`/`SSH-Sig`). |
 | **Evolve** | Password generator | Built-in Node `crypto.randomInt` CSPRNG (zero external CLI dependency). |
-| **Add** | Pluggable `VaultBackend`, `CryptoProvider`, `VcsSyncAdapter` | Clean abstraction layer in `src/main/core/`. |
+| **Add** | Pluggable `VaultBackend`, `CryptoProvider`, `VcsSyncAdapter` | Clean abstraction layer in `src/main/core/`; `jj` is the default VCS for newly created native vaults (with `git` fallback). |
 | **Add** | Native `AgeGitBackend` | Direct `age` / hybrid PQ (`age1pq1...`) + hardware plugins (`yubikey`, `fido2-hmac`, `tpm`, `se`). |
 | **Add** | `VoidNativeBackend` | Opaque UUID `.age` blobs + encrypted `index.age` hiding all filenames & directory trees. |
 | **Add** | **Void Broker** (`void run`, HTTP proxy, `void-mcp`) | Zero-exposure credential brokering for AI coding agents and MCP servers. |
@@ -114,7 +121,7 @@ flowchart TD
         AG["AgeGitBackend (Native age / PQ)"]
         VN["VoidNativeBackend (Encrypted Index)"]
         CRYPTO_AGE["age / age1pq1 / plugins (yubikey, fido2-hmac, tpm, se)"]
-        CRYPTO_GPG["OpenPGP / Sequoia-PGP (Optional)"]
+        CRYPTO_GPG["OpenPGP CLI Adapter (Transitional)"]
         SIG["Ed25519 / SSH-Sig / ML-DSA"]
         SYNC["jj / git Sync Adapter"]
     end
@@ -208,6 +215,7 @@ export interface VcsSyncAdapter {
   readonly kind: 'jj' | 'git';
 
   detect(repoPath: string): Promise<boolean>;
+  init(repoPath: string): Promise<void>; // Defaults to jj when installed, fallback git
   commit(repoPath: string, message: string): Promise<void>;
   sync(repoPath: string): Promise<SyncResult>;
   status(repoPath: string): Promise<VcsStatus>;
@@ -232,6 +240,7 @@ To eliminate `gopass`'s plaintext filename leak while staying 100% VCS-friendly,
 - **Zero metadata leak:** Neither Git hosting providers nor local AI agents scanning disk can tell which banks, cloud providers, or services exist in the vault.
 - **Zero vendor lock-in:** Any standard `age` / `rage` CLI with the user's identity key can decrypt `index.age`, `entries/*.age`, and `blobs/*.age` without Void installed.
 - **Clean VCS sync:** Each secret update changes only its opaque entry blob and `index.age`, preserving atomic Git/JJ history.
+- **Deterministic `index.age` multi-device sync merge:** Because `index.age` is an encrypted JSON blob, raw Git/JJ text merges cannot auto-merge concurrent offline edits across devices. `VoidNativeBackend.sync()` implements a decrypt → three-way JSON merge by entry UUID + `updatedAt` (with delete tombstones) → re-encrypt → commit resolver. If the same entry UUID diverged on both sides, a conflict copy is preserved so zero data is lost.
 
 ---
 
@@ -302,6 +311,10 @@ Every secret defaults to **deny-all for agents** (`allow_raw_read: false`, `brok
 
 Agents reference only opaque handles: `void://<vault>/<entry-path>`.
 
+**Cross-Backend Policy Storage:**
+- For backends where `supportsEncryptedIndex === false` (`GopassBackend` and `AgeGitBackend`), per-entry `BrokerPolicy` records are stored in a local Void-managed sidecar policy registry (e.g., `broker-policies.json` in Void's app data directory), keyed by canonical `void://<vault-id>/<entry-id>` handle. This gives GPG vaults full Agent Broker parity on Day 1 without modifying `.gpg` files or repo structure.
+- `VoidNativeBackend` stores policies inside encrypted `index.age`, and Void enforces local user approval / trust-anchoring before honoring newly synced privilege escalations from a remote repository (such as flipping `brokerable: true` or widening `allowed_hosts`).
+
 ### 6.2 Three Execution Modes
 1. **Scoped HTTP Proxy / Request Injector (Default, Highest Safety):** Broker validates the destination URL against `allowed_hosts` (blocking redirects to non-allowlisted hosts), injects the secret at the TLS egress layer, and scrubs exact/encoded secret values out of response headers and bodies before returning to the agent.
 2. **Ephemeral Subprocess Runner (`void run`):**
@@ -337,6 +350,8 @@ A common misconception is that adopting `age` breaks checksums or digests. Let's
 | **2. Memory Safety** *(always on)* | Volatile Main Process RAM only | Zero plaintext or `aesKeyHex` written to `config.json`. Buffers zeroed on consumption, expiration, cancellation, or app lock/quit. |
 | **3. Recipient Encryption** *(pluggable)* | Ephemeral URL-fragment key (default), optional **`age` / `age1pq1...`**, optional legacy OpenPGP | Lets recipients decrypt with their own PQ `age` identity even after transfer. |
 | **4. Sender Signatures** *(decoupled from `age`)* | Primary: **Ed25519 / SSH-Sig (`SSHSIG`)**; Future: **ML-DSA (FIPS 204)**; Legacy: optional OpenPGP `.asc` | Ed25519 signatures verify natively in modern browsers (`docs/drop.html`) via WebCrypto `crypto.subtle.verify('Ed25519', ...)` with zero external binaries, backed by YubiKey PIV/FIDO2 or local signing key. |
+
+> **OpenPGP & v2 Transition Note:** Optional legacy OpenPGP recipient encryption and `.asc` detached signing route through `OpenPgpCryptoProvider` / `OpenPgpSigningProvider` (never direct `window.gpg` calls). To keep `docs/drop.html` lightweight (no OpenPGP.js bundle), OpenPGP payloads and `.asc` signatures render a clean download + copyable `gpg --decrypt` / `gpg --verify` snippet alongside a note that Ed25519 verifies natively in-browser. Because Void Drops are ephemeral and RAM-only after M1 (#15), `docs/drop.html` keeps a minimal v2 read fallback for one transition release (or a clear *"Update Void"* notice) before removing v2 parsing.
 
 ### 7.2 Self-Hostable Signaling & "Drop to Sandbox"
 - Provide a minimal, documented self-hostable signaling server option alongside the default config.
