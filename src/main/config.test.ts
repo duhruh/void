@@ -8,8 +8,10 @@ import {
   saveConfig,
   hasLegacyDropSecrets,
   sanitizeVoidDropsForDisk,
+  migrateLegacyGopassConfig,
   AppConfig,
   VoidDropRecord,
+  VaultConfig,
 } from './config';
 
 vi.mock('fs', () => {
@@ -211,6 +213,88 @@ describe('Config Manager', () => {
       loadConfig('/mock/dir/config.json');
       expect(fs.writeFileSync).not.toHaveBeenCalled();
       expect(fs.renameSync).not.toHaveBeenCalled();
+    });
+
+    it('should non-destructively synthesize vaults[] from legacy gopass_core while preserving gopass_core', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          gopass_core: {
+            executable_path: '/opt/bin/gopass',
+            auto_sync_on_write: false,
+            default_store: 'personal',
+          },
+        })
+      );
+
+      const config = loadConfig('/mock/dir/config.json');
+      // gopass_core preserved untouched for rollback safety
+      expect(config.gopass_core).toEqual({
+        executable_path: '/opt/bin/gopass',
+        auto_sync_on_write: false,
+        default_store: 'personal',
+      });
+      // Default gopass VaultConfig synthesized
+      expect(config.vaults).toEqual([
+        {
+          id: 'default',
+          alias: 'personal',
+          kind: 'gopass',
+          path: '',
+          isDefault: true,
+          autoSyncOnWrite: false,
+          legacyExecutablePath: '/opt/bin/gopass',
+          legacyStoreAlias: 'personal',
+        },
+      ]);
+      // Does not rewrite config.json purely for in-memory migration
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should preserve existing populated vaults[] untouched and migrate empty vaults: []', () => {
+      const existingVaults: VaultConfig[] = [
+        {
+          id: 'pq-team',
+          alias: 'Team PQ',
+          kind: 'age-git',
+          path: '/vaults/team-pq',
+          isDefault: true,
+          vcs: 'jj',
+        },
+      ];
+
+      expect(
+        migrateLegacyGopassConfig({
+          gopass_core: {
+            executable_path: 'gopass',
+            auto_sync_on_write: true,
+            default_store: 'root',
+          },
+          vaults: existingVaults,
+        })
+      ).toBe(existingVaults);
+
+      expect(
+        migrateLegacyGopassConfig({
+          gopass_core: {
+            executable_path: 'gopass',
+            auto_sync_on_write: true,
+            default_store: '',
+          },
+          vaults: [],
+        })
+      ).toEqual([
+        {
+          id: 'default',
+          alias: 'root',
+          kind: 'gopass',
+          path: '',
+          isDefault: true,
+          autoSyncOnWrite: true,
+          legacyExecutablePath: 'gopass',
+          legacyStoreAlias: 'root',
+        },
+      ]);
     });
   });
 

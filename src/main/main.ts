@@ -43,6 +43,8 @@ import {
   removeMount
 } from './gopass';
 import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
+import { VaultRegistry } from './core/vaultRegistry';
+import type { AccessContext, VaultEntry } from './core/types';
 
 // Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
 if (process.platform === 'darwin') {
@@ -75,6 +77,7 @@ const voidUpdater = new VoidUpdater();
 const fileTokenStore = new FileTokenStore();
 const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const voidDropRamStore = new VoidDropRamStore();
+const vaultRegistry = new VaultRegistry();
 
 function broadcastVoidDropsChanged() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
@@ -833,6 +836,7 @@ function getClipboardPurgeDelaySeconds(): number {
 
 function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
+  vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
   }
@@ -1170,6 +1174,42 @@ function setupIpcHandlers() {
       purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
     });
     return { ok: true, copied: true };
+  });
+
+  ipcMain.handle('vault:list-vaults', async () => {
+    return vaultRegistry.listVaults();
+  });
+
+  ipcMain.handle('vault:list', async (_, vaultId?: string) => {
+    return vaultRegistry.listEntries(vaultId);
+  });
+
+  ipcMain.handle('vault:get', async (_, vaultId: string, id: string) => {
+    const ctx: AccessContext = { caller: 'renderer', userInitiated: true };
+    return vaultRegistry.getEntry(vaultId, id, ctx);
+  });
+
+  ipcMain.handle('vault:put', async (_, vaultId: string, entry: VaultEntry) => {
+    const ctx: AccessContext = { caller: 'renderer', userInitiated: true };
+    await vaultRegistry.putEntry(vaultId, entry, ctx);
+  });
+
+  ipcMain.handle('vault:delete', async (_, vaultId: string, id: string) => {
+    const ctx: AccessContext = { caller: 'renderer', userInitiated: true };
+    await vaultRegistry.deleteEntry(vaultId, id, ctx);
+  });
+
+  ipcMain.handle('vault:sync', async (_, vaultId?: string) => {
+    await vaultRegistry.sync(vaultId);
+  });
+
+  ipcMain.handle('vault:recipients', async (_, vaultId: string) => {
+    return vaultRegistry.getRecipients(vaultId);
+  });
+
+  ipcMain.handle('vault:pwgen', async (_, argsStr: string) => {
+    const args = (argsStr || '').split(/\s+/).filter(Boolean);
+    return generatePassword(args);
   });
 
   ipcMain.handle('gopass:version', async () => {
@@ -1639,6 +1679,7 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
+  vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
 });

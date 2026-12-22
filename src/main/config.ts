@@ -6,8 +6,9 @@ import {
   stripDropSecrets,
   type VoidDropMetadata,
 } from './voidDropStore';
+import type { VaultConfig } from './core/types';
 
-export type { VoidDropMetadata };
+export type { VoidDropMetadata, VaultConfig };
 
 export interface VoidDropRecord {
   sessionId: string;
@@ -80,6 +81,7 @@ export interface AppConfig {
     auto_sync_on_write: boolean;
     default_store: string;
   };
+  vaults?: VaultConfig[];
   pinentry?: {
     enabled: boolean;
     launch_when_closed: boolean;
@@ -212,6 +214,31 @@ export function getConfigPath(): string {
 }
 
 /**
+ * Non-destructively synthesize a default v2 `vaults[]` entry from legacy `gopass_core` config
+ * when `vaults` is missing or empty. Leaves existing populated `vaults[]` untouched.
+ */
+export function migrateLegacyGopassConfig(
+  config: Pick<AppConfig, 'gopass_core' | 'vaults'>
+): VaultConfig[] {
+  if (Array.isArray(config.vaults) && config.vaults.length > 0) {
+    return config.vaults;
+  }
+  const storeAlias = config.gopass_core?.default_store || 'root';
+  return [
+    {
+      id: 'default',
+      alias: storeAlias,
+      kind: 'gopass',
+      path: '',
+      isDefault: true,
+      autoSyncOnWrite: config.gopass_core?.auto_sync_on_write,
+      legacyExecutablePath: config.gopass_core?.executable_path,
+      legacyStoreAlias: storeAlias,
+    },
+  ];
+}
+
+/**
  * Load app configuration from disk
  */
 export function loadConfig(configFilePath?: string): AppConfig {
@@ -221,12 +248,17 @@ export function loadConfig(configFilePath?: string): AppConfig {
       const data = fs.readFileSync(filePath, 'utf-8');
       const loaded = JSON.parse(data);
       const hadLegacyDropSecrets = hasLegacyDropSecrets(loaded.void_drops);
+      const gopassCore = { ...DEFAULT_CONFIG.gopass_core, ...(loaded.gopass_core || {}) };
       // Merge with defaults to ensure missing properties are filled
       const config: AppConfig = {
         ...DEFAULT_CONFIG,
         ...loaded,
         application: { ...DEFAULT_CONFIG.application, ...(loaded.application || {}) },
-        gopass_core: { ...DEFAULT_CONFIG.gopass_core, ...(loaded.gopass_core || {}) },
+        gopass_core: gopassCore,
+        vaults: migrateLegacyGopassConfig({
+          gopass_core: gopassCore,
+          vaults: loaded.vaults,
+        }),
         pinentry: { ...DEFAULT_CONFIG.pinentry!, ...(loaded.pinentry || {}) },
         theme: {
           ...DEFAULT_CONFIG.theme,
@@ -262,7 +294,10 @@ export function loadConfig(configFilePath?: string): AppConfig {
   } catch (err) {
     console.error('Error loading config, using default:', err);
   }
-  return { ...DEFAULT_CONFIG };
+  return {
+    ...DEFAULT_CONFIG,
+    vaults: migrateLegacyGopassConfig({ gopass_core: DEFAULT_CONFIG.gopass_core }),
+  };
 }
 
 /**

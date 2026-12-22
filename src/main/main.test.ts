@@ -291,6 +291,14 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('shell:open-external', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('clipboard:write', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:copy-field', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:list-vaults', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:list', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:get', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:put', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:delete', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:sync', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:recipients', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:pwgen', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('lock-screen', expect.any(Function));
     expect(powerMonitor.on).toHaveBeenCalledWith('suspend', expect.any(Function));
     expect(app.on).toHaveBeenCalledWith('before-quit', expect.any(Function));
@@ -650,5 +658,16 @@ describe('Main Process Entry', () => {
     pinentryWinInstance.getBounds.mockReturnValue({ x: 730, y: 360, width: 460, height: 360 });
     await resizeHandler({} as any, 360);
     expect(pinentryWinInstance.setBounds).not.toHaveBeenCalled();
+  });
+
+  it('serves vault:list-vaults and vault:list safely when mocked config has no vaults array', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+    const listVaults = handlers.get('vault:list-vaults');
+    const listEntries = handlers.get('vault:list');
+
+    expect(listVaults).toBeDefined();
+    expect(listEntries).toBeDefined();
+    expect(await listVaults!({})).toEqual([]);
+    expect(await listEntries!({})).toEqual([]);
   });
 });
