@@ -77,8 +77,8 @@ function ensurePurifyHooks(): void {
 }
 
 /**
- * Validates that a URL is strictly an http: or https: URL suitable for opening
- * in the user's external browser via Electron shell.openExternal.
+ * Validates that a URL is strictly an http:, https:, or mailto: URL suitable for opening
+ * externally via Electron shell.openExternal.
  */
 export function isSafeExternalUrl(url: string): boolean {
   if (typeof url !== 'string' || !url.trim()) {
@@ -86,7 +86,11 @@ export function isSafeExternalUrl(url: string): boolean {
   }
   try {
     const parsed = new URL(url.trim());
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'mailto:'
+    );
   } catch {
     return false;
   }

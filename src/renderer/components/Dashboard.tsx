@@ -927,7 +927,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
-      const filePath = (file as any).path;
+      const filePath = window.windowControl?.getPathForFile?.(file) || (file as any).path;
       if (filePath) {
         setPendingImportFile({
           path: filePath,

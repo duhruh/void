@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { SecretData } from './gopass';
 import type { AppConfig } from './config';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
@@ -91,6 +91,16 @@ contextBridge.exposeInMainWorld('windowControl', {
   hidePwgen: (): Promise<void> => ipcRenderer.invoke('win:hide-pwgen'),
   selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('win:select-directory'),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:open-external', url),
+  getPathForFile: (file: File): string => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        return webUtils.getPathForFile(file);
+      }
+    } catch {
+      // Fallback for mock/test environments where webUtils.getPathForFile is unavailable
+    }
+    return (file as any)?.path || '';
+  },
   onShowQuickAccess: (callback: () => void) => {
     const listener = () => callback();
     ipcRenderer.on('quick-access:show', listener);

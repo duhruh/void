@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 // Mock electron
 vi.mock('electron', () => {
@@ -11,6 +11,9 @@ vi.mock('electron', () => {
       invoke: vi.fn(),
       on: vi.fn(),
       removeListener: vi.fn(),
+    },
+    webUtils: {
+      getPathForFile: vi.fn(),
     },
   };
 });
@@ -152,6 +155,17 @@ describe('Preload Bridge', () => {
 
     await windowExposed.openExternal('https://example.com');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('shell:open-external', 'https://example.com');
+
+    vi.mocked(webUtils.getPathForFile).mockReturnValueOnce('/mock/dropped/secret.pdf');
+    const mockFile = new File(['abc'], 'secret.pdf', { type: 'application/pdf' });
+    expect(windowExposed.getPathForFile(mockFile)).toBe('/mock/dropped/secret.pdf');
+    expect(webUtils.getPathForFile).toHaveBeenCalledWith(mockFile);
+
+    vi.mocked(webUtils.getPathForFile).mockImplementationOnce(() => {
+      throw new Error('webUtils unavailable');
+    });
+    const fallbackFile = Object.assign(new File(['abc'], 'legacy.txt'), { path: '/legacy/path.txt' });
+    expect(windowExposed.getPathForFile(fallbackFile)).toBe('/legacy/path.txt');
 
     // Test gopass.pwgen
     const gopassExposed = mockCalls.find(call => call[0] === 'gopass')?.[1] as any;

@@ -124,18 +124,19 @@ describe('renderSafeMarkdown', () => {
 });
 
 describe('isSafeExternalUrl', () => {
-  it('allows http: and https: URLs', () => {
+  it('allows http:, https:, and mailto: URLs', () => {
     expect(isSafeExternalUrl('https://example.com')).toBe(true);
     expect(isSafeExternalUrl('http://example.com/foo?bar=1')).toBe(true);
+    expect(isSafeExternalUrl('mailto:user@example.com')).toBe(true);
     expect(isSafeExternalUrl('  https://example.com  ')).toBe(true);
   });
 
-  it('rejects non-http(s) schemes and malformed URLs', () => {
+  it('rejects non-http(s)/mailto schemes and malformed URLs', () => {
     expect(isSafeExternalUrl('javascript:alert(1)')).toBe(false);
     expect(isSafeExternalUrl('vbscript:msgbox(1)')).toBe(false);
     expect(isSafeExternalUrl('data:text/html,hi')).toBe(false);
     expect(isSafeExternalUrl('file:///etc/passwd')).toBe(false);
-    expect(isSafeExternalUrl('mailto:user@example.com')).toBe(false);
+    expect(isSafeExternalUrl('ms-settings:privacy')).toBe(false);
     expect(isSafeExternalUrl('')).toBe(false);
     expect(isSafeExternalUrl('not-a-url')).toBe(false);
   });

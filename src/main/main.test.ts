@@ -251,7 +251,7 @@ describe('Main Process Entry', () => {
     expect(mockWinInstance.webContents.setWindowOpenHandler).toHaveBeenCalled();
     expect(mockWinInstance.webContents.on).toHaveBeenCalledWith('will-navigate', expect.any(Function));
 
-    // Verify shell:open-external allows only http: and https: schemes
+    // Verify shell:open-external allows only http:, https:, and mailto: schemes
     const openExternalCall = vi.mocked(ipcMain.handle).mock.calls.find(
       (call) => call[0] === 'shell:open-external'
     );
@@ -259,12 +259,17 @@ describe('Main Process Entry', () => {
     const openExternalHandler = openExternalCall![1];
 
     expect(await openExternalHandler({} as any, 'javascript:alert(1)')).toBe(false);
+    expect(await openExternalHandler({} as any, 'vbscript:msgbox(1)')).toBe(false);
     expect(await openExternalHandler({} as any, 'file:///etc/passwd')).toBe(false);
     expect(await openExternalHandler({} as any, 'data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(await openExternalHandler({} as any, 'ms-settings:privacy')).toBe(false);
     expect(shell.openExternal).not.toHaveBeenCalled();
 
     expect(await openExternalHandler({} as any, 'https://example.com')).toBe(true);
     expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/');
+
+    expect(await openExternalHandler({} as any, 'mailto:user@example.com')).toBe(true);
+    expect(shell.openExternal).toHaveBeenCalledWith('mailto:user@example.com');
   });
 
   it('should resize and clamp the pinentry window via pinentry:resize IPC handler', async () => {

@@ -60,6 +60,7 @@ declare global {
       hidePwgen(): Promise<void>;
       selectDirectory(): Promise<string | null>;
       openExternal(url: string): Promise<boolean>;
+      getPathForFile?(file: File): string;
       onShowQuickAccess(callback: () => void): () => void;
       onShowQuickCreate(callback: (draft: QuickCreateDraft) => void): () => void;
       onDashboardAction(callback: (action: DashboardAction) => void): () => void;

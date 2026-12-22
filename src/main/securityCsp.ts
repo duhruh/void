@@ -50,7 +50,7 @@ export function buildContentSecurityPolicy(options: CspOptions): string {
 }
 
 /**
- * Validates and normalizes an external URL, permitting strictly http: and https:.
+ * Validates and normalizes an external URL, permitting strictly http:, https:, and mailto:.
  * Returns the canonical URL string or null if invalid or disallowed.
  */
 export function parseSafeExternalUrl(rawUrl: string): string | null {
@@ -59,7 +59,11 @@ export function parseSafeExternalUrl(rawUrl: string): string | null {
   }
   try {
     const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'mailto:'
+    ) {
       return parsed.toString();
     }
     return null;

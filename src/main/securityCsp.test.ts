@@ -41,17 +41,18 @@ describe('buildContentSecurityPolicy', () => {
 });
 
 describe('parseSafeExternalUrl', () => {
-  it('accepts and normalizes http and https URLs', () => {
+  it('accepts and normalizes http, https, and mailto URLs', () => {
     expect(parseSafeExternalUrl('https://github.com/duhruh/void')).toBe('https://github.com/duhruh/void');
     expect(parseSafeExternalUrl('http://example.com')).toBe('http://example.com/');
+    expect(parseSafeExternalUrl('mailto:test@example.com')).toBe('mailto:test@example.com');
   });
 
   it('rejects unsafe schemes and invalid inputs', () => {
     expect(parseSafeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(parseSafeExternalUrl('vbscript:msgbox(1)')).toBeNull();
     expect(parseSafeExternalUrl('file:///C:/Windows/System32/calc.exe')).toBeNull();
     expect(parseSafeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
     expect(parseSafeExternalUrl('ms-settings:privacy')).toBeNull();
-    expect(parseSafeExternalUrl('mailto:test@example.com')).toBeNull();
     expect(parseSafeExternalUrl('')).toBeNull();
     expect(parseSafeExternalUrl('   ')).toBeNull();
     expect(parseSafeExternalUrl('not a url')).toBeNull();
