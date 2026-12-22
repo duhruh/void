@@ -6,6 +6,7 @@ import type { PinentryStatus } from './pinentryInstaller';
 import type { SecurityPostureReport } from './securityPosture';
 import type { UpdateStatus } from './updater';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
+import type { SecretField } from './clipboardSecurity';
 
 contextBridge.exposeInMainWorld('gopass', {
   listSecrets: (): Promise<string[]> => ipcRenderer.invoke('gopass:list'),
@@ -137,6 +138,18 @@ contextBridge.exposeInMainWorld('windowControl', {
       ipcRenderer.removeListener('system:resume', listener);
     };
   },
+  onPurgeVolatileState: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('security:purge-volatile-state', listener);
+    return () => {
+      ipcRenderer.removeListener('security:purge-volatile-state', listener);
+    };
+  },
+});
+
+contextBridge.exposeInMainWorld('vault', {
+  copyField: (secretPath: string, field: SecretField): Promise<{ ok: boolean; copied: boolean }> =>
+    ipcRenderer.invoke('vault:copy-field', secretPath, field),
 });
 
 contextBridge.exposeInMainWorld('clipboard', {

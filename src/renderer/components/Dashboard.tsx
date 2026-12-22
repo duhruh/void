@@ -394,6 +394,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       if (unsubscribeAction) cleanups.push(unsubscribeAction);
     }
 
+    if (window.windowControl?.onPurgeVolatileState) {
+      const unsubscribePurge = window.windowControl.onPurgeVolatileState(() => {
+        setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+        setSelectedSecretPath(null);
+        setShowPassword(false);
+        setBinaryBase64(null);
+        setSecretQuery('');
+        setFolderQuery('');
+        setIsEditing(false);
+        setIsCreatingNew(false);
+        setNewSecretPath('');
+      });
+      if (unsubscribePurge) cleanups.push(unsubscribePurge);
+    }
+
     if (window.gopass?.onSecretsChanged) {
       const unsubscribeSecrets = window.gopass.onSecretsChanged(() => {
         loadSecretsList();
@@ -1801,9 +1816,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                             </IconButton>
                             <IconButton
                               onClick={() => {
-                                if (window.clipboard) {
+                                if (!isEditing && selectedSecretPath && window.vault?.copyField) {
+                                  void window.vault.copyField(selectedSecretPath, 'password');
+                                } else if (window.clipboard) {
                                   window.clipboard.writeText(activeSecret.password, true);
-                                } else {
+                                } else if (navigator.clipboard?.writeText) {
                                   navigator.clipboard.writeText(activeSecret.password);
                                 }
                               }}
@@ -1895,9 +1912,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                                 <IconButton
                                   size="small"
                                   onClick={() => {
-                                    if (window.clipboard) {
-                                      window.clipboard.writeText(value);
-                                    } else {
+                                    const lowerKey = key.toLowerCase();
+                                    const isSensitive = lowerKey === 'totp' || lowerKey === 'otp';
+                                    if (isSensitive && selectedSecretPath && window.vault?.copyField) {
+                                      void window.vault.copyField(selectedSecretPath, 'totp');
+                                    } else if (window.clipboard) {
+                                      window.clipboard.writeText(value, isSensitive);
+                                    } else if (navigator.clipboard?.writeText) {
                                       navigator.clipboard.writeText(value);
                                     }
                                     showToast(`Copied ${key} to clipboard!`);
@@ -2132,8 +2153,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           disabled={!activeSecret.password}
           onClick={() => {
             setEditMenuAnchor(null);
-            if (activeSecret.password) {
-              navigator.clipboard.writeText(activeSecret.password);
+            if (!isEditing && selectedSecretPath && window.vault?.copyField) {
+              void window.vault.copyField(selectedSecretPath, 'password');
+            } else if (activeSecret.password) {
+              if (window.clipboard) {
+                void window.clipboard.writeText(activeSecret.password, true);
+              } else if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(activeSecret.password);
+              }
             }
           }}
           sx={{ fontSize: '13px', py: 1, px: 2 }}

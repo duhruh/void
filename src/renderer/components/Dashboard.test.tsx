@@ -61,6 +61,8 @@ describe('Dashboard Component', () => {
       configurable: true,
     });
 
+    window.clipboard = undefined as any;
+    window.vault = undefined;
     window.gopass = {
       listSecrets: vi.fn().mockResolvedValue([
         'personal/banking/chase',
@@ -453,5 +455,88 @@ describe('Dashboard Component', () => {
     expect(getPathForFile).toHaveBeenCalledWith(droppedFile);
     expect(pathInput).toHaveValue('secret.pdf');
     expect(screen.getAllByText('secret.pdf').length).toBeGreaterThan(0);
+  });
+
+  it('uses window.clipboard with secret flag in Edit -> Copy Password menu when window.vault is absent', async () => {
+    window.clipboard = {
+      writeText: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getAllByText('Edit')[0]);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('Copy Password'));
+    });
+
+    expect(window.clipboard.writeText).toHaveBeenCalledWith('mypassword123', true);
+  });
+
+  it('prefers window.vault.copyField in Edit -> Copy Password menu when available', async () => {
+    window.vault = {
+      copyField: vi.fn().mockResolvedValue({ ok: true, copied: true }),
+    };
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getAllByText('Edit')[0]);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('Copy Password'));
+    });
+
+    expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'password');
+  });
+
+  it('clears active secret, password visibility, binary preview, and search on security purge event', async () => {
+    let purgeCallback: (() => void) | null = null;
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn(() => vi.fn()),
+      onPurgeVolatileState: vi.fn((cb: () => void) => {
+        purgeCallback = cb;
+        return vi.fn();
+      }),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+
+    expect(screen.getByDisplayValue('testuser')).toBeInTheDocument();
+    expect(purgeCallback).toBeDefined();
+
+    await act(async () => {
+      purgeCallback!();
+    });
+
+    expect(screen.queryByDisplayValue('testuser')).not.toBeInTheDocument();
+    expect(screen.getByText('Select a secret to view')).toBeInTheDocument();
   });
 });

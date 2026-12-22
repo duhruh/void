@@ -5,6 +5,7 @@ import type { PinentryStatus } from '../main/pinentryInstaller';
 import type { SecurityPostureReport } from '../main/securityPosture';
 import type { UpdateStatus } from '../main/updater';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
+import type { SecretField } from '../main/clipboardSecurity';
 
 declare global {
   interface Window {
@@ -67,6 +68,10 @@ declare global {
       onDashboardAction(callback: (action: DashboardAction) => void): () => void;
       onShowPwgen(callback: () => void): () => void;
       onSystemResume?(callback: () => void): () => void;
+      onPurgeVolatileState?(callback: () => void): () => void;
+    };
+    vault?: {
+      copyField(secretPath: string, field: SecretField): Promise<{ ok: boolean; copied: boolean }>;
     };
     clipboard: {
       writeText(text: string, isPassword?: boolean): Promise<void>;

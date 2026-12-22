@@ -110,6 +110,18 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       if (unsub) cleanups.push(unsub);
     }
 
+    if (window.windowControl?.onPurgeVolatileState) {
+      const unsubPurge = window.windowControl.onPurgeVolatileState(() => {
+        setQuery('');
+        setSecrets([]);
+        setFiltered([]);
+        setCommandError('');
+        setIsCreatingInstant(false);
+        setSelectedIndex(0);
+      });
+      if (unsubPurge) cleanups.push(unsubPurge);
+    }
+
     if (window.gopass?.onSecretsChanged) {
       const unsubSecrets = window.gopass.onSecretsChanged(() => {
         fetchSecrets();
@@ -219,34 +231,43 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   };
 
   const copyToClipboardAndClose = async (path: string, type: 'password' | 'username' | 'totp' = 'password') => {
-    if (!window.gopass || !window.windowControl) return;
+    if (!window.windowControl) return;
+    if (!window.vault?.copyField && !window.gopass) return;
     try {
-      const data = await window.gopass.showSecret(path);
-      let textToCopy = '';
+      if (window.vault?.copyField) {
+        await window.vault.copyField(path, type);
+      } else if (window.gopass) {
+        const data = await window.gopass.showSecret(path);
+        let textToCopy = '';
 
-      const getMetaCaseInsensitive = (obj: Record<string, string> | undefined, targetKey: string) => {
-        if (!obj) return '';
-        const foundKey = Object.keys(obj).find(k => k.toLowerCase() === targetKey.toLowerCase());
-        return foundKey ? obj[foundKey] : '';
-      };
+        const getMetaCaseInsensitive = (obj: Record<string, string> | undefined, targetKey: string) => {
+          if (!obj) return '';
+          const foundKey = Object.keys(obj).find(k => k.toLowerCase() === targetKey.toLowerCase());
+          return foundKey ? obj[foundKey] : '';
+        };
 
-      if (type === 'password') {
-        textToCopy = data.password;
-      } else if (type === 'username') {
-        textToCopy = getMetaCaseInsensitive(data.metadata, 'username') ||
-                     getMetaCaseInsensitive(data.metadata, 'login') ||
-                     getMetaCaseInsensitive(data.metadata, 'user') ||
-                     '';
-      } else if (type === 'totp') {
-        textToCopy = getMetaCaseInsensitive(data.metadata, 'totp') ||
-                     getMetaCaseInsensitive(data.metadata, 'otp') ||
-                     '';
+        if (type === 'password') {
+          textToCopy = data.password;
+        } else if (type === 'username') {
+          textToCopy = getMetaCaseInsensitive(data.metadata, 'username') ||
+                       getMetaCaseInsensitive(data.metadata, 'login') ||
+                       getMetaCaseInsensitive(data.metadata, 'user') ||
+                       '';
+        } else if (type === 'totp') {
+          textToCopy = getMetaCaseInsensitive(data.metadata, 'totp') ||
+                       getMetaCaseInsensitive(data.metadata, 'otp') ||
+                       '';
+        }
+
+        if (textToCopy) {
+          if (window.clipboard) {
+            await window.clipboard.writeText(textToCopy, type !== 'username');
+          } else if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(textToCopy);
+          }
+        }
       }
 
-      if (textToCopy) {
-        await navigator.clipboard.writeText(textToCopy);
-      }
-      
       // Auto-close
       await window.windowControl.hideQuickAccess();
     } catch (err) {
