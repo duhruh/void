@@ -44,7 +44,7 @@ Two active repository rulesets enforce these guardrails directly on GitHub:
   - **Restrict deletions**, **Block force pushes**, and **Require linear history**.
   - **Require a pull request before merging**: squash-only merge method, `0` required approvals (suitable for solo merging while still gating merges behind PRs), and **Require conversation resolution**.
   - **Require status checks to pass** (with **Require branches to be up to date before merging** enabled):
-    - `CI Gate` (GitHub Actions) — passes immediately when a PR only touches `*.md`, `docs/**`, `scripts/capture-screenshots.js`, and/or `scripts/generate-icons.js` files, runs only pinentry jobs (`Build & Test Pinentry on ...`) when a PR only touches `pinentry/**` (plus optional docs/Markdown/marketing scripts), and runs full app build/test jobs (`Build & Release on ...`) when app/workflow files change. Routine PRs run `ubuntu-latest` and `windows-latest` (plus macOS `pinentry` Go cross-compilation on Ubuntu) and skip Velopack setup/packaging/upload to keep feedback fast; `macos-15-intel` runs on `push` to `main`, `v*` release tags, manual `workflow_dispatch` runs, and PRs labeled `run-macos`.
+    - `CI Gate` (GitHub Actions) — passes immediately when a PR only touches `*.md`, `docs/**`, `scripts/capture-screenshots.js`, and/or `scripts/generate-icons.js` files, runs only pinentry jobs (`Build & Test Pinentry (...)`) when a PR only touches `pinentry/**` (plus optional docs/Markdown/marketing scripts), and runs full app build/test jobs (`Build & Release on ...`) when app/workflow files change. Routine PRs run `ubuntu-latest` and `windows-latest` (plus macOS `pinentry` Go cross-compilation on Ubuntu) and skip Velopack setup/packaging/upload to keep feedback fast; `macos-15-intel` runs on `push` to `main`, `v*` release tags, manual `workflow_dispatch` runs, and PRs labeled `run-macos`.
 - **`Protect release tags`** (tag ruleset targeting `refs/tags/v*`, **no bypass actors**):
   - **Restrict deletions**, **Restrict updates**, and **Block force pushes** so published release tags remain immutable.
 
@@ -150,7 +150,7 @@ Only begin this stage once the user explicitly asks to merge or confirms the PR 
 
 ### 4. Monitor CI & Pre-Merge Checks
 
-1. Watch the PR checks triggered by `.github/workflows/build-and-release.yml` (`CI Gate`, plus `ubuntu-latest` and `windows-latest` by default—or all three OSes including `macos-15-intel` when the `run-macos` label is applied—under `Build & Test Pinentry on ...` for `pinentry/**`-only changes or `Build & Release on ...` for app/workflow changes):
+1. Watch the PR checks triggered by `.github/workflows/build-and-release.yml` (`CI Gate`, plus `ubuntu-latest` and `windows-latest` by default—or all three OSes including `macos-15-intel` when the `run-macos` label is applied—under `Build & Test Pinentry (...)` for `pinentry/**`-only changes or `Build & Release on ...` for app/workflow changes):
    ```bash
    gh pr checks -R duhruh/void <number> --watch
    ```
