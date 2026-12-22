@@ -29,11 +29,16 @@ export default defineConfig({
     ],
     setupFiles: ['./src/test/setup.ts'],
     testTimeout: 15000,
-    poolOptions: {
-      threads: {
-        maxThreads: process.env.CI && process.platform === 'darwin' ? 2 : undefined,
-      },
-    },
+    ...(process.env.CI && process.platform === 'darwin'
+      ? {
+          poolOptions: {
+            threads: {
+              minThreads: 1,
+              maxThreads: 2,
+            },
+          },
+        }
+      : {}),
     exclude: [
       '**/node_modules/**',
       '**/dist/**',
