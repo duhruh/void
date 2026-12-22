@@ -498,11 +498,16 @@ function createPwgenWindow(useDevServer: boolean) {
   });
 }
 
+const PINENTRY_WINDOW_WIDTH = 460;
+const PINENTRY_DEFAULT_HEIGHT = 360;
+const PINENTRY_MIN_HEIGHT = 180;
+const PINENTRY_MAX_HEIGHT_FALLBACK = 760;
+
 function createPinentryWindow(useDevServer: boolean) {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
   pinentryWindow = new BrowserWindow({
-    width: 460,
-    height: 360,
+    width: PINENTRY_WINDOW_WIDTH,
+    height: PINENTRY_DEFAULT_HEIGHT,
     frame: false,
     resizable: false,
     minimizable: false,
@@ -557,6 +562,45 @@ function centerWindowOnCursorDisplay(win: BrowserWindow) {
     win.setPosition(posX, posY);
   } catch {
     win.center();
+  }
+}
+
+function resizePinentryWindow(height: number) {
+  if (!pinentryWindow || pinentryWindow.isDestroyed()) return;
+  if (!Number.isFinite(height)) return;
+
+  const bounds = pinentryWindow.getBounds();
+  let workArea: Electron.Rectangle | null = null;
+  try {
+    const display =
+      typeof screen.getDisplayMatching === 'function'
+        ? screen.getDisplayMatching(bounds)
+        : screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y });
+    workArea = display?.workArea ?? null;
+  } catch {
+    workArea = null;
+  }
+
+  const maxHeight = workArea
+    ? Math.max(PINENTRY_DEFAULT_HEIGHT, workArea.height - 40)
+    : PINENTRY_MAX_HEIGHT_FALLBACK;
+  const clamped = Math.max(PINENTRY_MIN_HEIGHT, Math.min(maxHeight, Math.round(height)));
+
+  if (bounds.height !== clamped) {
+    let nextY = Math.round(bounds.y - (clamped - bounds.height) / 2);
+    if (workArea) {
+      const minY = workArea.y;
+      const maxY = Math.max(minY, workArea.y + workArea.height - clamped);
+      nextY = Math.max(minY, Math.min(maxY, nextY));
+    }
+    pinentryWindow.setResizable(true);
+    pinentryWindow.setBounds({
+      x: bounds.x,
+      y: nextY,
+      width: PINENTRY_WINDOW_WIDTH,
+      height: clamped,
+    });
+    pinentryWindow.setResizable(false);
   }
 }
 
@@ -826,6 +870,10 @@ function setupIpcHandlers() {
 
   ipcMain.handle('pinentry:get-active', async () => {
     return activePinentryRequest;
+  });
+
+  ipcMain.handle('pinentry:resize', async (_, height: number) => {
+    resizePinentryWindow(height);
   });
 
   ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
@@ -1275,6 +1323,9 @@ app.whenReady().then(async () => {
     createPinentryWindow(useDevServer);
     ipcMain.handle('config:load', async () => currentConfig);
     ipcMain.handle('pinentry:get-active', async () => activePinentryRequest);
+    ipcMain.handle('pinentry:resize', async (_, height: number) => {
+      resizePinentryWindow(height);
+    });
     ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
       const resolve = pendingPinentryResolve;
       pendingPinentryResolve = null;

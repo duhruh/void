@@ -79,6 +79,7 @@ declare global {
     pinentry: {
       onPrompt(callback: (req: PinentryRequest) => void): () => void;
       getActivePrompt(): Promise<PinentryRequest | null>;
+      resize?(height: number): Promise<void>;
       respond(response: PinentryResponse): Promise<void>;
       getStatus(): Promise<PinentryStatus>;
       testPrompt(): Promise<{ ok: boolean; error?: string }>;
