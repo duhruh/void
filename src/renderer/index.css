@@ -286,6 +286,17 @@ input, textarea, button {
   -webkit-app-region: no-drag;
 }
 
+/* Quick Create floating popup drag region */
+.quick-create-drag-bar {
+  -webkit-app-region: drag;
+  cursor: move;
+}
+
+.quick-create-no-drag {
+  -webkit-app-region: no-drag;
+  cursor: default;
+}
+
 /* Markdown rendering styling */
 .markdown-body {
   font-family: var(--font-body);
@@ -594,6 +605,42 @@ input, textarea, button {
   }
 }
 
+/* Seasonal & Holiday subtle edge micro-animations */
+.seasonal-twinkle {
+  animation: seasonalTwinkle 3.2s ease-in-out infinite;
+}
+
+.seasonal-aurora {
+  animation: seasonalAuroraShift 9s ease-in-out infinite alternate;
+}
+
+.seasonal-spider-rappel {
+  transform: translateY(calc(-44px + var(--seasonal-idle, 0) * 44px));
+  transition: transform 280ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes seasonalTwinkle {
+  0%, 100% {
+    opacity: 0.3;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes seasonalAuroraShift {
+  0% {
+    opacity: 0.55;
+    transform: translateX(-4%);
+  }
+  100% {
+    opacity: 0.95;
+    transform: translateX(4%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .void-logo-indeterminate,
   .void-logo-breathing,
@@ -606,6 +653,9 @@ input, textarea, button {
   .void-splash-card,
   .void-splash-status-text,
   .void-splash-tip,
+  .seasonal-twinkle,
+  .seasonal-aurora,
+  .seasonal-spider-rappel,
   .pulse {
     animation: none !important;
   }

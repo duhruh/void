@@ -1,10 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
 import VoidAnimatedLogo, { VoidLogoMode } from './VoidAnimatedLogo';
+import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+import { SEASONAL_EVENTS_BY_ID, resolveSeasonalState } from '../seasonal/seasonalSchedule';
+import { SEASONAL_THEMES } from '../seasonal/seasonalThemes';
+import type { AppConfig } from '../../main/config';
 import type { UpdateStatus } from '../../main/updater';
 
 interface UpdateSplashProps {
   isDarkMode?: boolean;
+  config?: AppConfig | null;
 }
 
 const VOID_TIPS = [
@@ -46,13 +51,28 @@ function getHeadline(status: UpdateStatus): string {
   }
 }
 
-export default function UpdateSplash({ isDarkMode = true }: UpdateSplashProps) {
+export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplashProps) {
   const [status, setStatus] = useState<UpdateStatus>({
     phase: 'checking',
     currentVersion: '',
     message: 'Checking for updates...',
   });
   const [tipIndex, setTipIndex] = useState(0);
+
+  const seasonalState = useMemo(() => resolveSeasonalState(config), [config]);
+  const seasonalTheme = seasonalState.holiday ? SEASONAL_THEMES[seasonalState.holiday] : null;
+  const seasonalTip = seasonalState.holiday
+    ? SEASONAL_EVENTS_BY_ID[seasonalState.holiday]?.splashTip
+    : undefined;
+  const tips = useMemo(
+    () => (seasonalTip ? [seasonalTip, ...VOID_TIPS] : VOID_TIPS),
+    [seasonalTip]
+  );
+  const seasonalHaloColors = seasonalTheme?.logoHaloColors
+    ? isDarkMode
+      ? seasonalTheme.logoHaloColors.dark
+      : seasonalTheme.logoHaloColors.light
+    : undefined;
 
   useEffect(() => {
     let mounted = true;
@@ -93,10 +113,10 @@ export default function UpdateSplash({ isDarkMode = true }: UpdateSplashProps) {
 
   useEffect(() => {
     const timer = setInterval(() => {
-      setTipIndex((i) => (i + 1) % VOID_TIPS.length);
+      setTipIndex((i) => (i + 1) % tips.length);
     }, 3200);
     return () => clearInterval(timer);
-  }, []);
+  }, [tips.length]);
 
   const logoMode = getLogoMode(status);
   const headline = getHeadline(status);
@@ -139,6 +159,7 @@ export default function UpdateSplash({ isDarkMode = true }: UpdateSplashProps) {
           position: 'relative',
         }}
       >
+        <SeasonalOverlay surface="splash" config={config} isDarkMode={isDarkMode} />
         {/* Top Mono Version Pill */}
         <Box
           sx={{
@@ -199,6 +220,7 @@ export default function UpdateSplash({ isDarkMode = true }: UpdateSplashProps) {
             mode={logoMode}
             progress={progress}
             isDarkMode={isDarkMode}
+            haloColors={seasonalHaloColors}
           />
           <Typography
             component="h1"
@@ -348,7 +370,7 @@ export default function UpdateSplash({ isDarkMode = true }: UpdateSplashProps) {
               minHeight: '16px',
             }}
           >
-            {VOID_TIPS[tipIndex]}
+            {tips[tipIndex % tips.length]}
           </Typography>
         </Box>
       </Box>

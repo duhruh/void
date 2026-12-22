@@ -56,6 +56,16 @@ describe('Preload Bridge', () => {
     await gopassExposed.insertSecret('my/path', 'pwd', { u: 'admin' }, 'body');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:insert', 'my/path', 'pwd', { u: 'admin' }, 'body');
 
+    // Test quickCreateSecret
+    await gopassExposed.quickCreateSecret('websites/example.com/u', 'pwd', { username: 'u' }, '');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:quick-create', 'websites/example.com/u', 'pwd', { username: 'u' }, '');
+
+    // Test onSecretsChanged
+    const unsubSecrets = gopassExposed.onSecretsChanged(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('gopass:secrets-changed', expect.any(Function));
+    unsubSecrets();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('gopass:secrets-changed', expect.any(Function));
+
     // Test deleteSecret
     await gopassExposed.deleteSecret('my/path');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:delete', 'my/path');
@@ -94,8 +104,36 @@ describe('Preload Bridge', () => {
     await windowExposed.hideQuickAccess();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:hide-quick-access');
 
+    await windowExposed.openQuickCreate({ type: 'website', domain: 'github.com' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:open-quick-create', { type: 'website', domain: 'github.com' });
+
+    await windowExposed.openQuickCreate();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:open-quick-create');
+
+    await windowExposed.hideQuickCreate();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:hide-quick-create');
+
+    await windowExposed.resizeQuickCreate(360);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:resize-quick-create', 360);
+
+    await windowExposed.getQuickCreateDraft();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('quick-create:get-draft');
+
     await windowExposed.openDashboard();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:open-dashboard');
+
+    await windowExposed.openDashboard({ action: 'edit', path: 'foo/bar' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:open-dashboard', { action: 'edit', path: 'foo/bar' });
+
+    const unsubQc = windowExposed.onShowQuickCreate(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('quick-create:show', expect.any(Function));
+    unsubQc();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('quick-create:show', expect.any(Function));
+
+    const unsubDash = windowExposed.onDashboardAction(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('dashboard:action', expect.any(Function));
+    unsubDash();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('dashboard:action', expect.any(Function));
 
     await windowExposed.minimize();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('win:minimize');

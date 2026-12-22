@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ThemeProvider, createTheme, CssBaseline } from '@mui/material';
 import QuickAccess from './components/QuickAccess';
+import QuickCreatePopup from './components/QuickCreatePopup';
 import Dashboard from './components/Dashboard';
 import PwgenPopup from './components/PwgenPopup';
 import PinentryPopup from './components/PinentryPopup';
@@ -11,6 +12,7 @@ export default function App() {
   const [route, setRoute] = useState<string>(() => {
     const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
     if (hash.includes('splash')) return 'splash';
+    if (hash.includes('quick-create')) return 'quick-create';
     if (hash.includes('quick-access')) return 'quick-access';
     if (hash.includes('pwgen')) return 'pwgen';
     return 'dashboard';
@@ -23,6 +25,8 @@ export default function App() {
       const hash = window.location.hash || '';
       if (hash.includes('splash')) {
         setRoute('splash');
+      } else if (hash.includes('quick-create')) {
+        setRoute('quick-create');
       } else if (hash.includes('quick-access')) {
         setRoute('quick-access');
       } else if (hash.includes('pwgen')) {
@@ -100,7 +104,7 @@ export default function App() {
   useEffect(() => {
     const body = document.body;
     const html = document.documentElement;
-    if (route === 'quick-access' || route === 'pwgen' || route === 'pinentry' || route === 'splash') {
+    if (route === 'quick-access' || route === 'quick-create' || route === 'pwgen' || route === 'pinentry' || route === 'splash') {
       body.style.backgroundColor = 'transparent';
       html.style.backgroundColor = 'transparent';
     } else {
@@ -172,7 +176,7 @@ export default function App() {
     return (
       <ThemeProvider theme={muiTheme}>
         <CssBaseline />
-        <UpdateSplash isDarkMode={isDarkMode} />
+        <UpdateSplash isDarkMode={isDarkMode} config={config} />
       </ThemeProvider>
     );
   }
@@ -186,6 +190,8 @@ export default function App() {
       <CssBaseline />
       {route === 'quick-access' ? (
         <QuickAccess config={config} />
+      ) : route === 'quick-create' ? (
+        <QuickCreatePopup config={config} />
       ) : route === 'pwgen' ? (
         <PwgenPopup config={config} />
       ) : route === 'pinentry' ? (

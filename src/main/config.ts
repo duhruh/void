@@ -26,6 +26,8 @@ export interface VoidDropRecord {
   remoteCleaned?: boolean;
 }
 
+export type SeasonalEffectsMode = 'full' | 'subtle' | 'off';
+
 export interface AppConfig {
   $schema?: string;
   version: string;
@@ -58,6 +60,7 @@ export interface AppConfig {
     mode: 'system' | 'light' | 'dark';
     profile: string;
     allow_dynamic_system_accent: boolean;
+    seasonal_effects?: SeasonalEffectsMode;
     custom_profile_seed: {
       light: {
         seed_color: string;
@@ -73,6 +76,7 @@ export interface AppConfig {
     enabled?: boolean;
     simulate_updates?: boolean;
     enable_screenshots?: boolean;
+    preview_holiday?: string;
     signaling_database_url?: string;
     signaling_api_key?: string;
     ice_servers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
@@ -111,6 +115,7 @@ const DEFAULT_CONFIG: AppConfig = {
     mode: 'system',
     profile: 'custom',
     allow_dynamic_system_accent: true,
+    seasonal_effects: 'full',
     custom_profile_seed: {
       light: {
         seed_color: '#6750A4',
@@ -144,6 +149,7 @@ const DEFAULT_CONFIG: AppConfig = {
     enabled: false,
     simulate_updates: false,
     enable_screenshots: false,
+    preview_holiday: 'auto',
     signaling_database_url: 'https://void-52b64-default-rtdb.firebaseio.com/',
     signaling_api_key: '',
   },

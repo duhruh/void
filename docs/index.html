@@ -218,24 +218,25 @@
       color: var(--color-on-surface);
     }
 
-    /* Floating App Preview Mockup */
+    /* Floating App Preview */
     .hero-preview {
       position: relative;
     }
 
     .app-preview-card {
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
-      border-radius: 16px;
-      padding: 0;
-      box-shadow: var(--elevation-3);
-      backdrop-filter: blur(12px);
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5), var(--elevation-3);
       width: 100%;
-      display: flex;
-      flex-direction: column;
       position: relative;
       overflow: hidden;
       animation: float 6s ease-in-out infinite;
+      transition: box-shadow 0.3s ease, border-color 0.3s ease;
+    }
+
+    .app-preview-card:hover {
+      border-color: rgba(143, 111, 216, 0.45);
+      box-shadow: 0 24px 60px rgba(143, 111, 216, 0.22), 0 12px 32px rgba(0, 0, 0, 0.55);
     }
 
     @keyframes float {
@@ -243,40 +244,15 @@
       50% { transform: translateY(-10px); }
     }
 
-    .app-titlebar {
-      display: flex;
-      align-items: center;
-      padding: 10px 16px;
-      background: rgba(18, 16, 22, 0.5);
-      border-bottom: 1px solid rgba(255,255,255,0.05);
-    }
-
-    .titlebar-dots {
-      display: flex;
-      gap: 6px;
-    }
-
-    .titlebar-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: rgba(255,255,255,0.2);
-    }
-
-    .app-titlebar-title {
-      flex-grow: 1;
-      text-align: center;
-      font-size: 0.8rem;
-      color: var(--color-on-surface-variant);
-      font-family: var(--font-heading);
-      font-weight: 500;
-      margin-left: -32px;
-    }
-
     .screenshot-img {
       width: 100%;
       display: block;
       height: auto;
+      transition: transform 0.5s ease;
+    }
+
+    .app-preview-card:hover .screenshot-img {
+      transform: scale(1.02);
     }
 
     /* Showcase Section */
@@ -324,59 +300,55 @@
       gap: 32px;
     }
 
-    .window-frame {
-      background: #141218;
+    .screenshot-preview {
       border: 1px solid rgba(255, 255, 255, 0.08);
       border-radius: 12px;
       overflow: hidden;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
       display: flex;
-      flex-direction: column;
-      transition: transform 0.3s ease;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.35s cubic-bezier(0.25, 0.8, 0.25, 1), box-shadow 0.35s ease;
     }
 
-    .window-frame.compact-frame {
+    .screenshot-preview.compact-preview {
       max-width: 420px;
       margin: 0 auto;
       width: 100%;
     }
 
-    .window-titlebar {
-      display: flex;
-      align-items: center;
-      padding: 10px 16px;
-      background: rgba(255, 255, 255, 0.02);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    }
-
-    .window-title {
-      flex-grow: 1;
-      text-align: center;
-      font-size: 0.75rem;
-      color: var(--color-on-surface-variant);
-      font-family: var(--font-heading);
-      font-weight: 500;
-      margin-left: -32px;
-    }
-
-    .window-content {
-      position: relative;
-      background: #0d0c10;
-      overflow: hidden;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .screenshot-preview.overlay-preview {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      overflow: visible;
+      flex: 1;
     }
 
     .showcase-img {
       width: 100%;
       height: auto;
       display: block;
-      transition: transform 0.5s ease;
+      transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1), filter 0.4s ease;
     }
 
-    .window-frame:hover .showcase-img {
+    .overlay-preview .showcase-img {
+      filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.45));
+    }
+
+    .showcase-item:hover .screenshot-preview:not(.overlay-preview) {
+      transform: translateY(-4px);
+      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55);
+    }
+
+    .showcase-item:hover .screenshot-preview:not(.overlay-preview) .showcase-img {
       transform: scale(1.02);
+    }
+
+    .showcase-item:hover .overlay-preview .showcase-img {
+      transform: translateY(-4px) scale(1.02);
+      filter: drop-shadow(0 22px 40px rgba(0, 0, 0, 0.55));
     }
 
     .showcase-details h3 {
@@ -723,7 +695,7 @@
     <div class="container hero-grid">
       <div class="hero-text">
         <h1>Beautifully secure GUI wrapper for <span>gopass</span>.</h1>
-        <p>Void wraps your GPG-encrypted password store in a stunning, fluid Material Design 3 interface. Engineered for efficiency with search overlays, clipboard auto-purge, and instant password generation.</p>
+        <p>Void wraps your GPG-encrypted password store in a stunning, fluid Material Design 3 interface. Engineered for speed with search overlays, fast &amp; instant secret creation, clipboard auto-purge, and one-keystroke password generation.</p>
         <div class="cta-buttons">
           <a href="#install" class="btn-primary">Get Void Desktop</a>
           <a href="https://github.com/duhruh/void" class="btn-secondary">View Repository</a>
@@ -731,14 +703,6 @@
       </div>
       <div class="hero-preview">
         <div class="app-preview-card">
-          <div class="app-titlebar">
-            <div class="titlebar-dots">
-              <div class="titlebar-dot" style="background:#ff5f56"></div>
-              <div class="titlebar-dot" style="background:#ffbd2e"></div>
-              <div class="titlebar-dot" style="background:#27c93f"></div>
-            </div>
-            <div class="app-titlebar-title">Void — Dashboard</div>
-          </div>
           <img src="assets/dashboard.png" alt="Void Dashboard" class="screenshot-img">
         </div>
       </div>
@@ -754,9 +718,19 @@
       </div>
       <div class="features-grid">
         <div class="feature-card">
+          <div class="feature-icon">🔐</div>
+          <h3>Void Pinentry</h3>
+          <p>Bundled zero-dependency Go Assuan shim that replaces dated OS GPG prompts for <code>gopass</code>, <code>git</code>, and <code>gpg</code> with a matching MD3 popup, auto-launch, and smart fallback.</p>
+        </div>
+        <div class="feature-card">
           <div class="feature-icon">🔍</div>
           <h3>Quick Access Search</h3>
           <p>Toggle a floating panel at any time using a global shortcut to search and copy passwords, usernames, or TOTP codes without opening the full window.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">⚡</div>
+          <h3>Fast &amp; Instant Creation</h3>
+          <p>Hit <code>Ctrl+N</code> for a persistent Quick Create popup with sane <code>gopass new</code> defaults (Website, PIN, or Generic, side-by-side domain &amp; username fields, 24-char passwords, and special character toggle), or type <code>/new domain user</code> to create, copy, and sync in one keystroke.</p>
         </div>
         <div class="feature-card">
           <div class="feature-icon">🎲</div>
@@ -766,7 +740,12 @@
         <div class="feature-card">
           <div class="feature-icon">🌌</div>
           <h3>Void Drop (P2P Sharing)</h3>
-          <p>Stream volatile text or binary data directly from memory via end-to-end encrypted WebRTC channels. Set customizable download limits and time-to-live restrictions with zero server persistence.</p>
+          <p>Stream volatile text or binary data directly from memory via hardened WebRTC v2 E2E encrypted channels. Configure download limits, GPG signing/encryption, TTLs, and run built-in diagnostics.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🚀</div>
+          <h3>Atomic Delta Updates</h3>
+          <p>Powered by Velopack for atomic in-place updates and binary delta patches directly from GitHub Releases, paired with an animated startup splash showing live download progress.</p>
         </div>
         <div class="feature-card">
           <div class="feature-icon">🔒</div>
@@ -803,18 +782,8 @@
       <div class="showcase-gallery">
         <!-- Dashboard Card -->
         <div class="showcase-item large">
-          <div class="window-frame">
-            <div class="window-titlebar">
-              <div class="titlebar-dots">
-                <div class="titlebar-dot" style="background:#ff5f56"></div>
-                <div class="titlebar-dot" style="background:#ffbd2e"></div>
-                <div class="titlebar-dot" style="background:#27c93f"></div>
-              </div>
-              <span class="window-title">Void — Dashboard</span>
-            </div>
-            <div class="window-content">
-              <img src="assets/dashboard.png" alt="Void Main Dashboard" class="showcase-img">
-            </div>
+          <div class="screenshot-preview">
+            <img src="assets/dashboard.png" alt="Void Main Dashboard" class="showcase-img">
           </div>
           <div class="showcase-details">
             <h3>Unified Control Center</h3>
@@ -824,18 +793,8 @@
 
         <!-- Void Drop Card -->
         <div class="showcase-item large" style="margin-top: 48px;">
-          <div class="window-frame">
-            <div class="window-titlebar">
-              <div class="titlebar-dots">
-                <div class="titlebar-dot" style="background:#ff5f56"></div>
-                <div class="titlebar-dot" style="background:#ffbd2e"></div>
-                <div class="titlebar-dot" style="background:#27c93f"></div>
-              </div>
-              <span class="window-title">Void — Void Drop Sharing</span>
-            </div>
-            <div class="window-content">
-              <img src="assets/void-drop.png" alt="Void Drop P2P Sharing" class="showcase-img">
-            </div>
+          <div class="screenshot-preview">
+            <img src="assets/void-drop.png" alt="Void Drop P2P Sharing" class="showcase-img">
           </div>
           <div class="showcase-details">
             <h3>Void Drop E2E P2P Sharing</h3>
@@ -846,43 +805,71 @@
         <div class="showcase-grid-two">
           <!-- Quick Access Card -->
           <div class="showcase-item">
-            <div class="window-frame">
-              <div class="window-titlebar">
-                <div class="titlebar-dots">
-                  <div class="titlebar-dot" style="background:#ff5f56"></div>
-                  <div class="titlebar-dot" style="background:#ffbd2e"></div>
-                  <div class="titlebar-dot" style="background:#27c93f"></div>
-                </div>
-                <span class="window-title">Quick Search Overlay</span>
-              </div>
-              <div class="window-content">
-                <img src="assets/quick-access.png" alt="Quick Access Search Overlay" class="showcase-img">
-              </div>
+            <div class="screenshot-preview overlay-preview">
+              <img src="assets/quick-access.png" alt="Quick Access Search Overlay" class="showcase-img">
             </div>
             <div class="showcase-details">
               <h3>Floating Quick Access Search</h3>
-              <p>Invoke a search bar overlay globally with <code>Ctrl+Shift+P</code>. Perform fuzzy searches across all GPG keys, copy passwords instantly, and copy usernames or TOTP codes directly with quick shortcuts.</p>
+              <p>Invoke a search bar overlay globally with <code>Ctrl+Shift+P</code>. Perform fuzzy searches across all GPG keys, copy passwords, usernames, or TOTP codes with quick shortcuts, press <code>Ctrl+N</code> for Fast Create, or type <code>/new</code> to create instantly.</p>
             </div>
           </div>
 
           <!-- Password Generator Card -->
           <div class="showcase-item">
-            <div class="window-frame compact-frame">
-              <div class="window-titlebar">
-                <div class="titlebar-dots">
-                  <div class="titlebar-dot" style="background:#ff5f56"></div>
-                  <div class="titlebar-dot" style="background:#ffbd2e"></div>
-                  <div class="titlebar-dot" style="background:#27c93f"></div>
-                </div>
-                <span class="window-title">PW Generator</span>
-              </div>
-              <div class="window-content">
-                <img src="assets/pwgen.png" alt="Password Generator Overlay" class="showcase-img">
-              </div>
+            <div class="screenshot-preview overlay-preview compact-preview">
+              <img src="assets/pwgen.png" alt="Password Generator Overlay" class="showcase-img">
             </div>
             <div class="showcase-details">
               <h3>On-the-Fly Password Generator</h3>
               <p>Generate highly secure cryptographically random passwords via <code>Ctrl+Shift+G</code>. Hit Space to re-roll settings and Enter to copy and dismiss instantly. Custom bounds ensure no text overflow.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="showcase-grid-two">
+          <!-- Quick Create Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview overlay-preview">
+              <img src="assets/quick-create.png" alt="Void Quick Create Popup" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Persistent Quick Create Popup</h3>
+              <p>Press <code>Ctrl+N</code> or <code>Ctrl+Shift+N</code> inside Void to open a floating popup that stays open when you click back to your browser. Side-by-side domain and username boxes follow <code>gopass new</code> conventions with one-click Special characters, Passphrase, and PIN toggles, Full Editor handoff, and automatic Git sync.</p>
+            </div>
+          </div>
+
+          <!-- Instant Create Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview overlay-preview">
+              <img src="assets/instant-create.png" alt="Instant Create Command in Quick Access" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Instant Create Command</h3>
+              <p>Type <code>/new domain user</code> directly in Quick Access and hit Enter. Void generates a 24-character password (no symbols by default), saves it under <code>websites/&lt;domain&gt;/&lt;user&gt;</code> with metadata, copies it to your clipboard, warns before overwriting duplicates, and syncs in the background.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="showcase-grid-two">
+          <!-- Void Pinentry Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview overlay-preview compact-preview">
+              <img src="assets/pinentry.png" alt="Void Pinentry GPG Passphrase Prompt" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Void Pinentry (GPG Prompt)</h3>
+              <p>Replaces system pinentry prompts for <code>gopass</code>, <code>git</code>, and <code>gpg</code> with a secure, screen-capture-protected Material Design 3 popup—complete with ephemeral auto-launch, quality meter, and automatic fallback. <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Read the Pinentry docs →</a></p>
+            </div>
+          </div>
+
+          <!-- Animated Update Splash Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview overlay-preview compact-preview" style="max-width: 340px;">
+              <img src="assets/update-splash.png" alt="Void Animated Update Splash" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Animated Update Splash</h3>
+              <p>Velopack checks, downloads compact binary delta patches, and swaps releases atomically on launch behind a fluid animated splash screen with live progress and rotating tips.</p>
             </div>
           </div>
         </div>
@@ -958,10 +945,10 @@
           <div class="install-details">
             <div>
               <h3>Installing on Linux</h3>
-              <p style="margin-bottom: 20px;">Install gopass from your distribution packages, then fetch the AppImage or Debian package:</p>
+              <p style="margin-bottom: 20px;">Install gopass from your distribution packages, then fetch the self-updating AppImage:</p>
               <div class="terminal">
                 <div class="terminal-line"><span>$</span> sudo apt install gopass</div>
-                <div class="terminal-line"><span>$</span> chmod +x Void-linux.AppImage &amp;&amp; ./Void-linux.AppImage</div>
+                <div class="terminal-line"><span>$</span> chmod +x Void.AppImage &amp;&amp; ./Void.AppImage</div>
               </div>
               <p>Supports AppImage portability and native window shortcuts across GNOME, KDE, and other desktop environments.</p>
             </div>
@@ -969,7 +956,7 @@
               <div class="download-card">
                 <h4>Linux AppImage</h4>
                 <p>Self-updating AppImage with automatic delta patches</p>
-                <a href="https://github.com/duhruh/void/releases/latest/download/Void-linux.AppImage" class="btn-primary" style="display:inline-block;">Download AppImage</a>
+                <a href="https://github.com/duhruh/void/releases/latest/download/Void.AppImage" class="btn-primary" style="display:inline-block;">Download AppImage</a>
               </div>
             </div>
           </div>
@@ -986,7 +973,10 @@
         <p>Void wraps the standard <code>gopass</code> GPG-encrypted datastore located in <code>~/.local/share/gopass/stores</code> (or your custom directory). Any change you make inside Void translates directly into CLI actions on your disk store.</p>
         
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Configuring Git Auto-Sync</h4>
-        <p>If your gopass store is paired with a remote Git repository (e.g. GitHub or self-hosted GitLab), toggle <strong>Auto Git Sync on changes</strong> inside <strong>Help > Settings</strong>. Void will trigger git commits, pushes, and pulls automatically after insertions or deletions.</p>
+        <p>If your gopass store is paired with a remote Git repository (e.g. GitHub or self-hosted GitLab), toggle <strong>Auto Git Sync on changes</strong> inside <strong>File > Settings</strong>. Void will trigger git commits, pushes, and pulls automatically after insertions or deletions.</p>
+
+        <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Pinentry (GPG Prompt)</h4>
+        <p>Void automatically provisions <code>pinentry-void</code> into a stable per-user directory and configures <code>gpg-agent.conf</code> with rollback validation. Toggle auto-launch, check status, or test the prompt anytime under <strong>File > Settings > GPG Pinentry</strong>. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for architecture and fallback details.</p>
 
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Adding Custom Metadata</h4>
         <p>Void supports key-value metadata rows. In the secret details editor, click <strong>Add Row</strong>, type your key (e.g. <code>username</code>, <code>url</code>, <code>pin</code>), and fill in the value. These values are saved inline inside the encrypted secret file.</p>
@@ -1028,10 +1018,18 @@
               <td>Edit Secret (In Quick Access)</td>
               <td><code>Alt+E</code> / <code>⌥+E</code></td>
             </tr>
+            <tr>
+              <td>Quick Create Popup (In-App)</td>
+              <td><code>Ctrl+N</code> / <code>Ctrl+Shift+N</code> (<code>Cmd+N</code> / <code>Cmd+Shift+N</code>)</td>
+            </tr>
+            <tr>
+              <td>Instant Create (In Quick Access)</td>
+              <td><code>/new domain user</code></td>
+            </tr>
           </tbody>
         </table>
         
-        <p style="margin-top: 24px; font-size: 0.9rem; color: var(--color-outline);">💡 Custom shortcuts can be customized dynamically using the interactive recorder button under <strong>Help > Settings > Keyboard Shortcuts</strong>.</p>
+        <p style="margin-top: 24px; font-size: 0.9rem; color: var(--color-outline);">💡 Custom shortcuts can be customized dynamically using the interactive recorder button under <strong>File > Settings > Keyboard Shortcuts</strong>.</p>
       </div>
     </div>
   </section>
@@ -1043,6 +1041,7 @@
       <p style="font-size: 0.8rem; color: var(--color-outline); margin-bottom: 24px;">Void is not affiliated with the official gopass development team, but wraps its secure CLI output.</p>
       <div class="footer-links">
         <a href="https://github.com/duhruh/void">GitHub Repository</a>
+        <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry</a>
         <a href="https://github.com/gopasspw/gopass">gopass Project</a>
         <a href="#features">Features</a>
         <a href="#install">Install</a>

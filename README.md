@@ -11,31 +11,37 @@
 <p align="center">
   <a href="https://github.com/duhruh/void/actions/workflows/build-and-release.yml"><img src="https://github.com/duhruh/void/actions/workflows/build-and-release.yml/badge.svg" alt="Build Status"></a>
   <a href="https://github.com/duhruh/void/releases"><img src="https://img.shields.io/github/v/release/duhruh/void?color=6750A4&style=flat-square&label=release" alt="Latest Release"></a>
+  <a href="pinentry/README.md"><img src="https://img.shields.io/badge/pinentry-pinentry--void-8F6FD8?style=flat-square" alt="Void Pinentry"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
   <a href="https://github.com/gopasspw/gopass"><img src="https://img.shields.io/badge/dependency-gopass-00BCD4?style=flat-square" alt="Gopass Dependency"></a>
 </p>
 
 ---
 
-Void is a beautiful, secure, frameless desktop client for `gopass`. Written in Electron, React, and TypeScript, it is designed from the ground up to follow modern **Material Design 3** aesthetics, featuring rich dynamic HSL-based color themes, glassmorphism panel overlays, and smooth micro-animations.
+Void is a beautiful, secure, frameless desktop client for `gopass`. Written in Electron, React, and TypeScript (with a zero-dependency Go pinentry companion), it is designed from the ground up to follow modern **Material Design 3** aesthetics, featuring dynamic HSL-based color themes, glassmorphism panel overlays, and smooth micro-animations.
 
-Void prioritizes security (enforcing screen capture and recording protection out of the box) while providing a frictionless user experience with global search hotkeys, a custom password generator overlay, and automatic background Git synchronization.
+Void prioritizes security—enforcing screen-capture and recording protection out of the box—while delivering a frictionless workflow with global search hotkeys, a custom password generator overlay, a Void-themed GPG pinentry prompt, atomic Velopack delta updates, and automatic background Git synchronization.
 
 ---
 
 ## ✨ Features
 
-- **🔍 Quick Access Search Overlay**: Toggle a Raycast/Alfred-like floating bar using `Ctrl+Shift+P` to search and copy passwords, usernames, and TOTP codes instantly.
-- **🎲 Password Generator Overlay**: Press `Ctrl+Shift+G` to pop up a compact password generator card, Space to re-roll, and Enter to copy and close.
+- **🔐 Void Pinentry (`pinentry-void`)**: Bundled, zero-dependency Go Assuan pinentry shim that replaces outdated OS GPG prompts for `gopass`, `git`, and `gpg` with a matching glassmorphic MD3 popup—featuring auto-provisioning with `gpg-agent --gpgconf-test` rollback, ephemeral `--pinentry-only` auto-launch, smart OS/headless fallback, hardened localhost token IPC, Caps Lock warnings, and a live passphrase quality meter. See the dedicated **[Void Pinentry README](pinentry/README.md)** for full details and architecture diagrams.
+- **🔍 Quick Access Search Overlay**: Toggle a Raycast/Alfred-like floating bar using `Ctrl+Shift+P` (`Cmd+Shift+P`) to fuzzy-search and copy passwords, usernames, and TOTP codes instantly.
+- **⚡ Fast & Instant Secret Creation**:
+  - **Quick Create Popup** (`Ctrl+N` / `Ctrl+Shift+N` in-app): A persistent, draggable floating popup that stays open when clicking back to your browser, with side-by-side domain & username fields matching `gopass new` defaults (`websites/` & `pins/` prefixes handled automatically), 24-char passwords with one-click Special characters / Passphrase / PIN toggles, duplicate warnings, Full Editor handoff, and automatic sync.
+  - **Instant Create Command**: Type `/new domain user` directly in Quick Access and hit Enter to generate, save with metadata, copy to clipboard, and sync in the background.
+- **🎲 Password Generator Overlay**: Press `Ctrl+Shift+G` (`Cmd+Shift+G`) to pop up a compact password generator card, `Space` to re-roll, and `Enter` to copy and close.
 - **🎛️ Three-Pane Dashboard**:
-  - **Pane 1**: Live folder/directory tree structure compiled from your secrets.
-  - **Pane 2**: Quick lists of secrets in the active folder.
-  - **Pane 3**: Rich editor supporting dynamic key-value metadata fields, password strength visualizer, and Markdown-rendered secure notes.
-- **🌌 Void Drop (P2P Ephemeral Sharing)**: Stream text notes or binary files directly from your volatile RAM to a recipient's browser using end-to-end encrypted WebRTC channels (zero server persistence). Supports GPG signing/encryption, configurable lifetimes (max 24h), and download access limits.
-- **⚡ Fully Custom Shortcuts**: Record key combinations directly in settings to customize all global and inside-Quick-Access hotkeys.
-- **🔄 Auto Sync**: Triggers automated Git push/pull syncs with remote repositories on write operations.
-- **🔒 Screen-Capture Protection**: Enforces content protection policies preventing other applications, screen recorders, or screenshots from capturing secret details.
-- **🚀 Onboarding settings**: Define if the app should open the Dashboard on startup, and easily configure startup on system boot (Login settings).
+  - **Pane 1**: Live folder/directory tree structure with multi-store mount switching.
+  - **Pane 2**: Searchable list of secrets in the active folder.
+  - **Pane 3**: Rich inspector and editor supporting dynamic key-value metadata fields, Markdown-rendered secure notes, password strength visualization, and binary/PDF attachments.
+- **🌌 Void Drop (P2P Ephemeral Sharing)**: Stream text notes or binary files directly from volatile RAM to a recipient's browser over end-to-end encrypted WebRTC channels (zero server persistence). Includes hardened WebRTC v2 signaling, Firebase auth support, GPG signing/encryption, configurable lifetimes (max 24h), download access limits, and built-in connectivity diagnostics.
+- **🔄 Atomic Delta Updates & Animated Splash**: Powered by **Velopack** for atomic in-place updates and binary delta patches directly from GitHub Releases (no duplicate installs), paired with an animated startup splash screen showing live download progress.
+- **⚡ Fully Custom Shortcuts**: Record key combinations directly under **File > Settings** to customize all global and inside-Quick-Access hotkeys.
+- **🔁 Auto Git Sync**: Triggers automated Git push/pull syncs with remote repositories on write operations.
+- **🔒 Screen-Capture Protection**: Enforces OS-level content protection policies preventing screen recorders, video calls, or screenshots from capturing secret details or passphrase prompts.
+- **🎨 Dynamic MD3 Theming & Onboarding**: Light, Dark, and System theme modes with customizable HSL seed accents, plus controls to show/hide the Dashboard on launch and start Void at login.
 
 ---
 
@@ -43,22 +49,45 @@ Void prioritizes security (enforcing screen capture and recording protection out
 
 ### 1. Dashboard View
 <p align="center">
-  <img src="docs/assets/dashboard.png" alt="Void Dashboard" width="700">
+  <img src="docs/assets/dashboard.png" alt="Void Dashboard" width="760">
 </p>
 
-### 2. Void Drop (P2P Ephemeral Sharing)
+### 2. Void Pinentry — GPG Passphrase Prompt
 <p align="center">
-  <img src="docs/assets/void-drop.png" alt="Void Drop P2P Sharing" width="700">
+  <img src="docs/assets/pinentry.png" alt="Void Pinentry Unlock GPG Key" width="460">
 </p>
-
-### 3. Quick Access Overlay
 <p align="center">
-  <img src="docs/assets/quick-access.png" alt="Void Quick Access Search" width="500">
+  <sub>Supports key unlock, passphrase creation with live quality meter, confirmations, and automatic fallback. <a href="pinentry/README.md">Read the Void Pinentry docs →</a></sub>
 </p>
 
-### 4. Password Generator Popup
+### 3. Void Drop (P2P Ephemeral Sharing)
+<p align="center">
+  <img src="docs/assets/void-drop.png" alt="Void Drop P2P Sharing" width="760">
+</p>
+
+### 4. Quick Access Overlay
+<p align="center">
+  <img src="docs/assets/quick-access.png" alt="Void Quick Access Search" width="520">
+</p>
+
+### 5. Quick Create Popup (Fast Create)
+<p align="center">
+  <img src="docs/assets/quick-create.png" alt="Void Quick Create Popup" width="540">
+</p>
+
+### 6. Instant Create Command
+<p align="center">
+  <img src="docs/assets/instant-create.png" alt="Void Instant Create Command" width="520">
+</p>
+
+### 7. Password Generator Popup
 <p align="center">
   <img src="docs/assets/pwgen.png" alt="Void Password Generator" width="400">
+</p>
+
+### 8. Animated Update Splash
+<p align="center">
+  <img src="docs/assets/update-splash.png" alt="Void Animated Update Splash" width="340">
 </p>
 
 ---
@@ -75,13 +104,13 @@ Installed builds use **Velopack** for atomic in-place updates and binary delta p
 - Download `Void-osx-arm64-Setup.pkg` (Apple Silicon) or `Void-osx-x64-Setup.pkg` (Intel).
 
 ### Linux
-- Download `Void-linux.AppImage` (supports in-place delta auto-updates via Velopack).
+- Download `Void.AppImage` (supports in-place delta auto-updates via Velopack).
 
 ---
 
 ## 🛠️ Configuration & Keyboard Shortcuts
 
-Void is highly configurable. Open **Help > Settings** to modify:
+Open **File > Settings** (or click the gear icon in the sidebar) to configure **gopass Core**, **GPG Pinentry**, **Clipboard auto-purge**, **Onboarding**, **Theme**, and **Keyboard Shortcuts**.
 
 | Action | Default Windows/Linux | Default macOS |
 |---|---|---|
@@ -91,16 +120,20 @@ Void is highly configurable. Open **Help > Settings** to modify:
 | **Copy Username (In-App)** | `Alt+U` | `⌥+U` |
 | **Copy TOTP (In-App)** | `Alt+O` | `⌥+O` |
 | **Edit Secret (In-App)** | `Alt+E` | `⌥+E` |
+| **Quick Create Popup (In-App)** | `Ctrl+N` / `Ctrl+Shift+N` | `Cmd+N` / `Cmd+Shift+N` |
+| **Instant Create (In Quick Access)** | `/new domain user` | `/new domain user` |
 
 ---
 
 ## 🏗️ Development
 
 ### Prerequisites
-Make sure you have [Node.js](https://nodejs.org) (v20+) and `gopass` CLI installed on your system.
+Make sure you have [Node.js](https://nodejs.org) (v20+), [Go](https://go.dev/) (v1.22+ for `pinentry-void`), and the `gopass` CLI installed on your system.
 
 ```bash
-# Verify gopass CLI is installed
+# Verify prerequisites
+node -v
+go version
 gopass version
 ```
 
@@ -109,11 +142,42 @@ gopass version
 npm install
 ```
 
-### Launch Development Server
+### Run Locally
+
+`npm run dev` only starts the Vite renderer dev server (`http://localhost:5173`) — it does not launch Electron on its own.
+
+**Option 1: Hot reload (renderer HMR)**
+
+Open two terminals:
+
 ```bash
+# Terminal 1 — start Vite renderer dev server
 npm run dev
+
+# Terminal 2 — compile Electron main process and launch the app
+npm run build:electron
+npm start
 ```
 
+When Electron starts, it automatically detects `http://localhost:5173` via `checkDevServer()` and connects to Vite for hot reload. In development mode, Void also uses an isolated `userData` directory (`void-desktop-dev`) so it can run alongside an installed copy without cache-lock conflicts.
+
+**Option 2: Run from a local build**
+
+```bash
+npm run build
+npm start
+```
+
+This compiles both the Electron main process (`dist-electron/`) and the renderer bundle (`dist/`) and launches Void directly.
+
+### Build Application & Pinentry Binary
+```bash
+# Build Electron main + Vite renderer
+npm run build
+
+# Build the Go pinentry-void binary into dist-pinentry/<os>-<arch>/
+npm run build:pinentry
+```
 ### Compile & Build Unpacked App Directories (for Velopack `vpk pack`)
 ```bash
 # Unpacked dir for active OS
@@ -125,14 +189,28 @@ npm run pack:dir:mac
 npm run pack:dir:linux
 ```
 
-### Run Tests
+### Run Tests & Screenshot Capture
 ```bash
-# Run unit tests
+# Run unit tests (Vitest)
 npm run test
+
+# Run Go pinentry tests
+cd pinentry && go test -v ./...
 
 # Run Playwright end-to-end tests
 npm run test:e2e
+
+# Regenerate all marketing screenshots in docs/assets/ (run npm run build first)
+node scripts/capture-screenshots.js
 ```
+
+---
+
+## 📚 Documentation
+
+- **[Void Pinentry (`pinentry-void`)](pinentry/README.md)** — Architecture, Assuan protocol coverage, fallback chains, paths, and CLI reference.
+- **[Release Process](RELEASE.md)** — Step-by-step release runbook (Velopack packaging, rulesets, tagging, and curated notes).
+- **[Pull Request Process](PULL_REQUESTS.md)** — Two-stage PR workflow and templates for both `git` and `jj`.
 
 ---
 

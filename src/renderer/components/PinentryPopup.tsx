@@ -19,6 +19,8 @@ import WarningAmberIcon from '@mui/icons-material/WarningAmberOutlined';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import { AppConfig } from '../../main/config';
 import { PinentryRequest } from '../../main/pinentryServer';
+import { useTheme } from '@mui/material/styles';
+import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 
 interface PinentryPopupProps {
   config: AppConfig;
@@ -57,7 +59,9 @@ function estimateQuality(pin: string): number {
   return Math.min(score, 100);
 }
 
-export default function PinentryPopup({ config: _config }: PinentryPopupProps) {
+export default function PinentryPopup({ config }: PinentryPopupProps) {
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
   const [req, setReq] = useState<PinentryRequest | null>(null);
   const [pin, setPin] = useState('');
   const [repeatPin, setRepeatPin] = useState('');
@@ -204,8 +208,10 @@ export default function PinentryPopup({ config: _config }: PinentryPopupProps) {
           boxSizing: 'border-box',
           gap: 1.5,
           overflow: 'hidden',
+          position: 'relative',
         }}
       >
+        <SeasonalOverlay surface="pinentry" config={config} isDarkMode={isDarkMode} />
         {/* Header */}
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
