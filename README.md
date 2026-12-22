@@ -127,10 +127,33 @@ gopass version
 npm install
 ```
 
-### Launch Development Server
+### Run Locally
+
+`npm run dev` only starts the Vite renderer dev server (`http://localhost:5173`) — it does not launch Electron on its own.
+
+**Option 1: Hot reload (renderer HMR)**
+
+Open two terminals:
+
 ```bash
+# Terminal 1 — start Vite renderer dev server
 npm run dev
+
+# Terminal 2 — compile Electron main process and launch the app
+npm run build:electron
+npm start
 ```
+
+When Electron starts, it automatically detects `http://localhost:5173` via `checkDevServer()` and connects to Vite for hot reload. In development mode, Void also uses an isolated `userData` directory (`void-desktop-dev`) so it can run alongside an installed copy without cache-lock conflicts.
+
+**Option 2: Run from a local build**
+
+```bash
+npm run build
+npm start
+```
+
+This compiles both the Electron main process (`dist-electron/`) and the renderer bundle (`dist/`) and launches Void directly.
 
 ### Build Application & Pinentry Binary
 ```bash
@@ -140,7 +163,6 @@ npm run build
 # Build the Go pinentry-void binary into dist-pinentry/<os>-<arch>/
 npm run build:pinentry
 ```
-
 ### Compile & Build Unpacked App Directories (for Velopack `vpk pack`)
 ```bash
 # Unpacked dir for active OS

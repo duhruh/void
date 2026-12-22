@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Typography, Button, Paper } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import CopyIcon from '@mui/icons-material/ContentCopyOutlined';
 import ReRollIcon from '@mui/icons-material/AutorenewOutlined';
 import { AppConfig } from '../../main/config';
+import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 
 interface PwgenPopupProps {
   config: AppConfig;
 }
 
 export default function PwgenPopup({ config }: PwgenPopupProps) {
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
   const [password, setPassword] = useState('Generating...');
   const [copied, setCopied] = useState(false);
 
@@ -107,8 +111,10 @@ export default function PwgenPopup({ config }: PwgenPopupProps) {
           border: '1px solid var(--glass-border)',
           boxSizing: 'border-box',
           overflow: 'hidden',
+          position: 'relative',
         }}
       >
+        <SeasonalOverlay surface="pwgen" config={config} isDarkMode={isDarkMode} />
         <Typography
           variant="caption"
           sx={{

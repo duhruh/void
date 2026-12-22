@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, InputBase, List, ListItem, ListItemIcon, ListItemText, Typography, Paper } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import FolderIcon from '@mui/icons-material/FolderOpenOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
 import SearchIcon from '@mui/icons-material/SearchOutlined';
 import Fuse from 'fuse.js';
 import { AppConfig } from '../../main/config';
+import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 
 const matchesShortcut = (e: React.KeyboardEvent, shortcutStr: string): boolean => {
   if (!shortcutStr) return false;
@@ -49,6 +51,8 @@ interface QuickAccessProps {
 }
 
 export default function QuickAccess({ config }: QuickAccessProps) {
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
   const [query, setQuery] = useState('');
   const [secrets, setSecrets] = useState<string[]>([]);
   const [filtered, setFiltered] = useState<string[]>([]);
@@ -240,8 +244,10 @@ export default function QuickAccess({ config }: QuickAccessProps) {
           flexDirection: 'column',
           overflow: 'hidden',
           boxShadow: 'var(--elevation-3)',
+          position: 'relative',
         }}
       >
+        <SeasonalOverlay surface="quick-access" config={config} isDarkMode={isDarkMode} />
         {/* Search Input Area */}
         <Box
           sx={{

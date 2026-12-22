@@ -50,6 +50,9 @@ import VoidDrop from './VoidDrop';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignaling';
 import VoidAnimatedLogo from './VoidAnimatedLogo';
+import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+import HolidayTesterDialog from '../seasonal/HolidayTesterDialog';
+import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule';
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
 import { marked } from 'marked';
@@ -126,6 +129,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [helpMenuAnchor, setHelpMenuAnchor] = useState<null | HTMLElement>(null);
   const [devMenuAnchor, setDevMenuAnchor] = useState<null | HTMLElement>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [holidayTesterOpen, setHolidayTesterOpen] = useState(false);
 
   // Custom themed AlertDialog state
   const [appAlertDialog, setAppAlertDialog] = useState<{
@@ -301,7 +305,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           ...config.developer,
           enabled: isEnabled,
           simulate_updates: isEnabled ? (config.developer?.simulate_updates ?? false) : false,
-          enable_screenshots: isEnabled ? (config.developer?.enable_screenshots ?? false) : false
+          enable_screenshots: isEnabled ? (config.developer?.enable_screenshots ?? false) : false,
+          preview_holiday: isEnabled ? (config.developer?.preview_holiday ?? 'auto') : 'auto'
         }
       };
       
@@ -963,7 +968,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   console.log('Void TitleBar Status:', statusInfo);
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden', position: 'relative' }}>
+      <SeasonalOverlay surface="dashboard" config={config} isDarkMode={isDarkMode} />
       
       {/* Window custom title bar */}
       <Box
@@ -1947,6 +1953,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         onSave={handleSaveSettings}
         appVersion={appVersion}
         onCheckForUpdates={() => handleCheckForUpdates(true)}
+        onOpenHolidayTester={() => {
+          setSettingsOpen(false);
+          setHolidayTesterOpen(true);
+        }}
+      />
+
+      {/* DEVELOPER HOLIDAY TESTER DIALOG */}
+      <HolidayTesterDialog
+        open={holidayTesterOpen}
+        onClose={() => setHolidayTesterOpen(false)}
+        config={config}
+        onUpdateConfig={async (updatedConfig) => {
+          await window.config.saveConfig(updatedConfig);
+          setConfig(updatedConfig);
+        }}
       />
 
       {/* File Menu */}
@@ -2168,6 +2189,27 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         </MenuItem>
 
         <MenuItem
+          onClick={() => {
+            setDevMenuAnchor(null);
+            setHolidayTesterOpen(true);
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}
+        >
+          <Box sx={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {config.developer?.preview_holiday && config.developer.preview_holiday !== 'auto' && (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            )}
+          </Box>
+          {config.developer?.preview_holiday === 'none'
+            ? 'Holiday Easter Eggs (Forced Off)...'
+            : isHolidayId(config.developer?.preview_holiday)
+              ? `Holiday Easter Eggs (${SEASONAL_EVENTS_BY_ID[config.developer.preview_holiday].name})...`
+              : 'Holiday Easter Eggs...'}
+        </MenuItem>
+
+        <MenuItem
           onClick={async () => {
             setDevMenuAnchor(null);
             const updatedConfig = {
@@ -2176,7 +2218,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 ...config.developer,
                 enabled: false,
                 simulate_updates: false,
-                enable_screenshots: false
+                enable_screenshots: false,
+                preview_holiday: 'auto'
               }
             };
             await window.config.saveConfig(updatedConfig);
@@ -2674,9 +2717,10 @@ interface SettingsDialogProps {
   onSave: (config: AppConfig) => void;
   appVersion: string;
   onCheckForUpdates: () => void;
+  onOpenHolidayTester: () => void;
 }
 
-function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForUpdates }: SettingsDialogProps) {
+function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForUpdates, onOpenHolidayTester }: SettingsDialogProps) {
   const [localConfig, setLocalConfig] = useState<AppConfig>({ ...config });
   const [recordingField, setRecordingField] = useState<string | null>(null);
   const [pinentryStatus, setPinentryStatus] = useState<{
@@ -2833,6 +2877,26 @@ function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForU
             <FormControlLabel value="system" control={<Radio size="small" />} label="System Default" />
             <FormControlLabel value="light" control={<Radio size="small" />} label="Light Mode" />
             <FormControlLabel value="dark" control={<Radio size="small" />} label="Dark Mode" />
+          </RadioGroup>
+          <Typography variant="subtitle2" sx={{ fontWeight: 600, mt: 1.5, mb: 0.5 }}>
+            Seasonal & Holiday Effects
+          </Typography>
+          <RadioGroup
+            row
+            value={localConfig.theme.seasonal_effects ?? 'full'}
+            onChange={(e) =>
+              setLocalConfig((prev) => ({
+                ...prev,
+                theme: {
+                  ...prev.theme,
+                  seasonal_effects: e.target.value as 'full' | 'subtle' | 'off',
+                },
+              }))
+            }
+          >
+            <FormControlLabel value="full" control={<Radio size="small" />} label="Full" />
+            <FormControlLabel value="subtle" control={<Radio size="small" />} label="Subtle (Edges Only)" />
+            <FormControlLabel value="off" control={<Radio size="small" />} label="Off" />
           </RadioGroup>
         </Box>
 
@@ -3111,6 +3175,39 @@ function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForU
                 }
                 label={<Typography variant="body2">Allow screenshots and screen capturing</Typography>}
               />
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 1,
+                  mt: 0.5,
+                  p: 1.25,
+                  borderRadius: '10px',
+                  border: '1px solid var(--color-surface-variant)',
+                }}
+              >
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                    Holiday Easter Eggs Tester
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                    {localConfig.developer?.preview_holiday === 'none'
+                      ? 'Current override: Forced Off'
+                      : isHolidayId(localConfig.developer?.preview_holiday)
+                        ? `Current override: ${SEASONAL_EVENTS_BY_ID[localConfig.developer.preview_holiday].name}`
+                        : 'Current override: Auto (Real Date)'}
+                  </Typography>
+                </Box>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={onOpenHolidayTester}
+                  sx={{ textTransform: 'none', borderRadius: '8px', flexShrink: 0 }}
+                >
+                  Manage Holiday Toggles...
+                </Button>
+              </Box>
               <TextField
                 label="Signaling Database URL"
                 variant="outlined"
