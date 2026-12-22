@@ -181,10 +181,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app_changed == 'true'
     runs-on: ${{ matrix.os }}
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
-      electron_config_cache: ${{ runner.temp }}/cache/electron
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.changes.outputs.app_matrix) }}
@@ -230,6 +226,10 @@ jobs:
 
       - name: Install Dependencies
         run: npm ci
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
+          electron_config_cache: ${{ runner.temp }}/cache/electron
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
 
       - name: Run Pinentry Go Tests
         working-directory: pinentry
@@ -270,6 +270,9 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
+          electron_config_cache: ${{ runner.temp }}/cache/electron
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
 
       - name: Download Previous Release for Delta Generation
         if: startsWith(github.ref, 'refs/tags/v')
