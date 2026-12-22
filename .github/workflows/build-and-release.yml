@@ -24,7 +24,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 permissions:
   contents: write
@@ -53,9 +53,12 @@ jobs:
             PINENTRY_MATRIX='{"os":["windows-latest","ubuntu-latest"]}'
             APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
           else
+            # Use macos-15-intel to avoid GitHub's macos-latest arm64 capacity timeouts
+            # while still building & packaging both osx-arm64 and osx-x64.
+            # Revisit before macos-15-intel retires in November 2027.
             RUN_MACOS="true"
-            PINENTRY_MATRIX='{"os":["windows-latest","macos-latest","ubuntu-latest"]}'
-            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"macos-latest","vpk_os":"osx","channel":"osx","eb_args":"--mac --x64 --arm64 --dir","pack_dir":"","main_exe":"Void"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
+            PINENTRY_MATRIX='{"os":["windows-latest","macos-15-intel","ubuntu-latest"]}'
+            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx","eb_args":"--mac --x64 --arm64 --dir","pack_dir":"","main_exe":"Void"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
           fi
 
           echo "run_macos=$RUN_MACOS" >> "$GITHUB_OUTPUT"
@@ -186,6 +189,16 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/cache/electron
+            ${{ runner.temp }}/cache/electron-builder
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-electron-
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -213,6 +226,10 @@ jobs:
 
       - name: Install Dependencies
         run: npm ci
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
+          electron_config_cache: ${{ runner.temp }}/cache/electron
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
 
       - name: Run Pinentry Go Tests
         working-directory: pinentry
@@ -253,6 +270,9 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
+          electron_config_cache: ${{ runner.temp }}/cache/electron
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
 
       - name: Download Previous Release for Delta Generation
         if: startsWith(github.ref, 'refs/tags/v')
