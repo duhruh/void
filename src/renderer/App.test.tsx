@@ -11,6 +11,12 @@ vi.mock('./components/QuickAccess', () => {
   };
 });
 
+vi.mock('./components/QuickCreatePopup', () => {
+  return {
+    default: () => <div data-testid="quick-create-mock">Quick Create Mock</div>,
+  };
+});
+
 vi.mock('./components/Dashboard', () => {
   return {
     default: () => <div data-testid="dashboard-mock">Dashboard Mock</div>,
@@ -128,6 +134,19 @@ describe('App component router', () => {
     expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
     
     // Cleanup hash
+    window.location.hash = '';
+  });
+
+  it('renders QuickCreatePopup component when URL hash is quick-create', async () => {
+    window.location.hash = '#/quick-create';
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    expect(screen.getByTestId('quick-create-mock')).toBeInTheDocument();
+    expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
+
     window.location.hash = '';
   });
 

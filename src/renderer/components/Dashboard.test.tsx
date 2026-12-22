@@ -288,4 +288,82 @@ describe('Dashboard Component', () => {
 
     expect(await screen.findByText('Restart to Update')).toBeInTheDocument();
   });
+
+  it('handles dashboard:action create handoff with pre-filled draft', async () => {
+    let actionCallback: ((action: any) => void) | null = null;
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn((cb: any) => {
+        actionCallback = cb;
+        return vi.fn();
+      }),
+      openQuickCreate: vi.fn().mockResolvedValue(undefined),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(actionCallback).toBeDefined();
+
+    await act(async () => {
+      actionCallback!({
+        action: 'create',
+        draft: {
+          type: 'website',
+          domain: 'stripe.com',
+          username: 'dev@acme.com',
+          path: 'websites/stripe.com/dev@acme.com',
+          password: 'DraftPassword1234567890',
+          metadata: { username: 'dev@acme.com', url: 'https://stripe.com' },
+        },
+      });
+    });
+
+    expect(screen.getByText('Create New Secret')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Secret Path/i)).toHaveValue('websites/stripe.com/dev@acme.com');
+    expect(screen.getByDisplayValue('DraftPassword1234567890')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('dev@acme.com')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('https://stripe.com')).toBeInTheDocument();
+  });
+
+  it('handles dashboard:action edit to select secret even after mount', async () => {
+    let actionCallback: ((action: any) => void) | null = null;
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn((cb: any) => {
+        actionCallback = cb;
+        return vi.fn();
+      }),
+      openQuickCreate: vi.fn().mockResolvedValue(undefined),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      actionCallback!({ action: 'edit', path: 'personal/banking/chase' });
+    });
+
+    expect(window.gopass.showSecret).toHaveBeenCalledWith('personal/banking/chase');
+  });
+
+  it('opens Quick Create on local Ctrl+N', async () => {
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn(() => vi.fn()),
+      openQuickCreate: vi.fn().mockResolvedValue(undefined),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'n', code: 'KeyN', ctrlKey: true });
+    });
+
+    expect(window.windowControl.openQuickCreate).toHaveBeenCalled();
+  });
 });

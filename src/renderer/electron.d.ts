@@ -3,6 +3,7 @@ import { AppConfig } from '../main/config';
 import { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import { PinentryStatus } from '../main/pinentryInstaller';
 import type { UpdateStatus } from '../main/updater';
+import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 
 declare global {
   interface Window {
@@ -10,6 +11,12 @@ declare global {
       listSecrets(): Promise<string[]>;
       showSecret(path: string): Promise<SecretData>;
       insertSecret(
+        path: string,
+        password: string,
+        metadata: Record<string, string>,
+        rawBody: string
+      ): Promise<void>;
+      quickCreateSecret(
         path: string,
         password: string,
         metadata: Record<string, string>,
@@ -33,6 +40,7 @@ declare global {
       previewUpdateSplash?(): Promise<void>;
       onUpdateStatus?(callback: (status: UpdateStatus) => void): () => void;
       onUpdateProgress(callback: (progress: number) => void): () => void;
+      onSecretsChanged?(callback: (secretPath: string) => void): () => void;
     };
     config: {
       loadConfig(): Promise<AppConfig>;
@@ -41,13 +49,19 @@ declare global {
     };
     windowControl: {
       hideQuickAccess(): Promise<void>;
-      openDashboard(): Promise<void>;
+      openQuickCreate(draft?: QuickCreateDraft): Promise<void>;
+      hideQuickCreate(): Promise<void>;
+      resizeQuickCreate?(height: number): Promise<void>;
+      getQuickCreateDraft(): Promise<QuickCreateDraft | null>;
+      openDashboard(action?: DashboardAction): Promise<void>;
       minimize(): Promise<void>;
       maximize(): Promise<void>;
       close(reallyQuit?: boolean): Promise<void>;
       hidePwgen(): Promise<void>;
       selectDirectory(): Promise<string | null>;
       onShowQuickAccess(callback: () => void): () => void;
+      onShowQuickCreate(callback: (draft: QuickCreateDraft) => void): () => void;
+      onDashboardAction(callback: (action: DashboardAction) => void): () => void;
       onShowPwgen(callback: () => void): () => void;
       onSystemResume?(callback: () => void): () => void;
     };

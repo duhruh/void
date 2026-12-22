@@ -6,6 +6,12 @@ const pkg = require(path.resolve(__dirname, '../package.json'));
 const pkgVersion = pkg.version || '1.2.0';
 
 async function capture() {
+  const onlyArg = process.argv.find((arg) => arg.startsWith('--only='));
+  const onlyTargets = onlyArg
+    ? new Set(onlyArg.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean))
+    : null;
+  const shouldCapture = (name) => !onlyTargets || onlyTargets.has(name);
+
   const browser = await chromium.launch({
     args: ['--disable-web-security']
   });
@@ -91,9 +97,18 @@ async function capture() {
           rawBody: `## Secure Notes\nThis is a secure note for **${secretPath}**.\n- Markdown notes render right inside the inspector.\n- Custom Material Design 3 accents apply automatically.`,
         }),
         insertSecret: () => Promise.resolve(),
+        quickCreateSecret: () => Promise.resolve(),
         deleteSecret: () => Promise.resolve(),
         syncSecrets: () => Promise.resolve(),
-        pwgen: () => Promise.resolve('sUp3r-S3cr3t-P@ssw0rd-2026!'),
+        pwgen: (argsStr) => {
+          if (argsStr && argsStr.includes('--symbols')) {
+            return Promise.resolve('kR9m!P4x#Q7v@N2wL8bT5jH3');
+          }
+          if (argsStr && argsStr.includes('-1')) {
+            return Promise.resolve('kR9mP4xQ7vN2wL8bT5jH3cF6');
+          }
+          return Promise.resolve('sUp3r-S3cr3t-P@ssw0rd-2026!');
+        },
         listMounts: () => Promise.resolve([]),
         addMount: () => Promise.resolve(),
         removeMount: () => Promise.resolve(),
@@ -109,10 +124,19 @@ async function capture() {
         previewUpdateSplash: () => Promise.resolve(),
         onUpdateStatus: () => () => {},
         onUpdateProgress: () => () => {},
+        onSecretsChanged: () => () => {},
       };
 
       window.windowControl = {
         hideQuickAccess: () => Promise.resolve(),
+        openQuickCreate: () => Promise.resolve(),
+        hideQuickCreate: () => Promise.resolve(),
+        resizeQuickCreate: () => Promise.resolve(),
+        getQuickCreateDraft: () => Promise.resolve({
+          type: 'website',
+          domain: 'github.com',
+          username: 'alex@void.dev',
+        }),
         openDashboard: () => Promise.resolve(),
         minimize: () => Promise.resolve(),
         maximize: () => Promise.resolve(),
@@ -120,6 +144,8 @@ async function capture() {
         hidePwgen: () => Promise.resolve(),
         selectDirectory: () => Promise.resolve('/mocked/directory'),
         onShowQuickAccess: () => () => {},
+        onShowQuickCreate: () => () => {},
+        onDashboardAction: () => () => {},
         onShowPwgen: () => () => {},
         onSystemResume: () => () => {},
       };
@@ -243,212 +269,273 @@ async function capture() {
     });
   };
 
-  // 1. Dashboard View
-  const dashCtx = await createContext({ width: 1180, height: 740 });
-  const page = await dashCtx.newPage();
-  page.on('console', msg => console.log('DASHBOARD PAGE LOG:', msg.text()));
-  page.on('pageerror', err => console.log('DASHBOARD PAGE ERROR:', err.message));
+  // 1-3. Dashboard, Void Drop & Pinentry Settings
+  if (shouldCapture('dashboard') || shouldCapture('void-drop') || shouldCapture('pinentry-settings')) {
+    const dashCtx = await createContext({ width: 1180, height: 740 });
+    const page = await dashCtx.newPage();
+    page.on('console', msg => console.log('DASHBOARD PAGE LOG:', msg.text()));
+    page.on('pageerror', err => console.log('DASHBOARD PAGE ERROR:', err.message));
 
-  await mockApis(page);
-  await page.goto(`${fileUrl}#/dashboard`);
-  await page.waitForTimeout(1000);
-  try {
-    const personalFolder = page.locator('.nav-tree-item >> text="personal"');
-    await personalFolder.click();
-    await page.waitForTimeout(300);
+    await mockApis(page);
+    await page.goto(`${fileUrl}#/dashboard`);
+    await page.waitForTimeout(1000);
+    if (shouldCapture('dashboard')) {
+      try {
+        const personalFolder = page.locator('.nav-tree-item >> text="personal"');
+        await personalFolder.click();
+        await page.waitForTimeout(300);
 
-    const bankingFolder = page.locator('.nav-tree-item >> text="banking"');
-    await bankingFolder.click();
-    await page.waitForTimeout(300);
+        const bankingFolder = page.locator('.nav-tree-item >> text="banking"');
+        await bankingFolder.click();
+        await page.waitForTimeout(300);
 
-    const secretItem = page.locator('text="chase"');
-    await secretItem.click();
-    await page.waitForTimeout(500);
-  } catch (err) {
-    console.error('Error selecting elements in tree:', err);
+        const secretItem = page.locator('text="chase"');
+        await secretItem.click();
+        await page.waitForTimeout(500);
+      } catch (err) {
+        console.error('Error selecting elements in tree:', err);
+      }
+      await page.screenshot({ path: path.join(docsAssetsDir, 'dashboard.png') });
+      console.log('Captured dashboard.png');
+    }
+
+    if (shouldCapture('void-drop')) {
+      try {
+        await page.click('button[aria-label="Void Drop"]');
+        await page.mouse.move(650, 380);
+        await page.waitForTimeout(900);
+        await page.screenshot({ path: path.join(docsAssetsDir, 'void-drop.png') });
+        console.log('Captured void-drop.png');
+      } catch (err) {
+        console.error('Error switching to Void Drop tab:', err);
+      }
+    }
+
+    if (shouldCapture('pinentry-settings')) {
+      try {
+        await page.click('text="File"');
+        await page.waitForTimeout(250);
+        await page.click('[role="menuitem"]:has-text("Settings")');
+        await page.waitForTimeout(500);
+        const pinentryHeading = page.locator('text="GPG Pinentry"');
+        await pinentryHeading.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(400);
+        const dialogPaper = page.locator('.MuiDialog-paper');
+        await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'pinentry-settings.png') });
+        console.log('Captured pinentry-settings.png');
+      } catch (err) {
+        console.error('Error capturing pinentry-settings.png:', err);
+      }
+    }
+    await dashCtx.close();
   }
-  await page.screenshot({ path: path.join(docsAssetsDir, 'dashboard.png') });
-  console.log('Captured dashboard.png');
-
-  // 2. Void Drop View
-  try {
-    await page.click('button[aria-label="Void Drop"]');
-    await page.mouse.move(650, 380);
-    await page.waitForTimeout(900);
-    await page.screenshot({ path: path.join(docsAssetsDir, 'void-drop.png') });
-    console.log('Captured void-drop.png');
-  } catch (err) {
-    console.error('Error switching to Void Drop tab:', err);
-  }
-
-  // 3. Pinentry Settings Dialog View
-  try {
-    await page.click('text="File"');
-    await page.waitForTimeout(250);
-    await page.click('[role="menuitem"]:has-text("Settings")');
-    await page.waitForTimeout(500);
-    const pinentryHeading = page.locator('text="GPG Pinentry"');
-    await pinentryHeading.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
-    const dialogPaper = page.locator('.MuiDialog-paper');
-    await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'pinentry-settings.png') });
-    console.log('Captured pinentry-settings.png');
-  } catch (err) {
-    console.error('Error capturing pinentry-settings.png:', err);
-  }
-  await dashCtx.close();
 
   // 4. Quick Access View
-  const qaCtx = await createContext({ width: 600, height: 450 });
-  const pageQA = await qaCtx.newPage();
-  pageQA.on('console', msg => console.log('QA PAGE LOG:', msg.text()));
-  pageQA.on('pageerror', err => console.log('QA PAGE ERROR:', err.message));
+  if (shouldCapture('quick-access')) {
+    const qaCtx = await createContext({ width: 600, height: 450 });
+    const pageQA = await qaCtx.newPage();
+    pageQA.on('console', msg => console.log('QA PAGE LOG:', msg.text()));
+    pageQA.on('pageerror', err => console.log('QA PAGE ERROR:', err.message));
 
-  await mockApis(pageQA);
-  await pageQA.goto(`${fileUrl}#/quick-access`);
-  await pageQA.waitForTimeout(800);
-  try {
-    await pageQA.fill('input[placeholder*="Search"]', 'netflix');
-    await pageQA.waitForTimeout(400);
-  } catch (err) {
-    console.error('Error filling input in quick access:', err);
+    await mockApis(pageQA);
+    await pageQA.goto(`${fileUrl}#/quick-access`);
+    await pageQA.waitForTimeout(800);
+    try {
+      await pageQA.fill('input[placeholder*="Search"]', 'netflix');
+      await pageQA.waitForTimeout(400);
+    } catch (err) {
+      console.error('Error filling input in quick access:', err);
+    }
+    await pageQA.screenshot({ path: path.join(docsAssetsDir, 'quick-access.png'), omitBackground: true });
+    console.log('Captured quick-access.png');
+    await qaCtx.close();
   }
-  await pageQA.screenshot({ path: path.join(docsAssetsDir, 'quick-access.png'), omitBackground: true });
-  console.log('Captured quick-access.png');
-  await qaCtx.close();
+
+  // 4b. Instant Create View (Quick Access with /new domain user)
+  if (shouldCapture('instant-create')) {
+    const icCtx = await createContext({ width: 600, height: 450 });
+    const pageIC = await icCtx.newPage();
+    pageIC.on('console', msg => console.log('IC PAGE LOG:', msg.text()));
+    pageIC.on('pageerror', err => console.log('IC PAGE ERROR:', err.message));
+
+    await mockApis(pageIC);
+    await pageIC.goto(`${fileUrl}#/quick-access`);
+    await pageIC.waitForTimeout(800);
+    try {
+      await pageIC.fill('input[placeholder*="Search"]', '/new github.com alex@void.dev');
+      await pageIC.waitForTimeout(400);
+    } catch (err) {
+      console.error('Error filling input in instant create:', err);
+    }
+    await pageIC.screenshot({ path: path.join(docsAssetsDir, 'instant-create.png'), omitBackground: true });
+    console.log('Captured instant-create.png');
+    await icCtx.close();
+  }
+
+  // 4c. Quick Create Popup View
+  if (shouldCapture('quick-create')) {
+    const qcCtx = await createContext({ width: 560, height: 420 });
+    const pageQC = await qcCtx.newPage();
+    pageQC.on('console', msg => console.log('QC PAGE LOG:', msg.text()));
+    pageQC.on('pageerror', err => console.log('QC PAGE ERROR:', err.message));
+
+    await mockApis(pageQC);
+    await pageQC.goto(`${fileUrl}#/quick-create`);
+    await pageQC.waitForTimeout(800);
+    const measuredHeight = await pageQC.evaluate(() => {
+      const card = document.querySelector('.glass-panel');
+      if (!card) return 420;
+      return Math.ceil(card.getBoundingClientRect().height) + 16;
+    });
+    await pageQC.setViewportSize({ width: 560, height: measuredHeight });
+    await pageQC.waitForTimeout(300);
+    await pageQC.screenshot({ path: path.join(docsAssetsDir, 'quick-create.png'), omitBackground: true });
+    console.log(`Captured quick-create.png (560x${measuredHeight} @2x)`);
+    await qcCtx.close();
+  }
 
   // 5. Pwgen View
-  const pwCtx = await createContext({ width: 400, height: 220 });
-  const pagePw = await pwCtx.newPage();
-  pagePw.on('console', msg => console.log('PWGEN PAGE LOG:', msg.text()));
-  pagePw.on('pageerror', err => console.log('PWGEN PAGE ERROR:', err.message));
+  if (shouldCapture('pwgen')) {
+    const pwCtx = await createContext({ width: 400, height: 220 });
+    const pagePw = await pwCtx.newPage();
+    pagePw.on('console', msg => console.log('PWGEN PAGE LOG:', msg.text()));
+    pagePw.on('pageerror', err => console.log('PWGEN PAGE ERROR:', err.message));
 
-  await mockApis(pagePw);
-  await pagePw.goto(`${fileUrl}#/pwgen`);
-  await pagePw.waitForTimeout(800);
-  await pagePw.screenshot({ path: path.join(docsAssetsDir, 'pwgen.png'), omitBackground: true });
-  console.log('Captured pwgen.png');
-  await pwCtx.close();
+    await mockApis(pagePw);
+    await pagePw.goto(`${fileUrl}#/pwgen`);
+    await pagePw.waitForTimeout(800);
+    await pagePw.screenshot({ path: path.join(docsAssetsDir, 'pwgen.png'), omitBackground: true });
+    console.log('Captured pwgen.png');
+    await pwCtx.close();
+  }
 
   // 6. Pinentry Unlock View
-  const pinCtx = await createContext({ width: 460, height: 360 });
-  const pagePin = await pinCtx.newPage();
-  pagePin.on('console', msg => console.log('PINENTRY PAGE LOG:', msg.text()));
-  pagePin.on('pageerror', err => console.log('PINENTRY PAGE ERROR:', err.message));
+  if (shouldCapture('pinentry')) {
+    const pinCtx = await createContext({ width: 460, height: 360 });
+    const pagePin = await pinCtx.newPage();
+    pagePin.on('console', msg => console.log('PINENTRY PAGE LOG:', msg.text()));
+    pagePin.on('pageerror', err => console.log('PINENTRY PAGE ERROR:', err.message));
 
-  await mockApis(pagePin, {
-    pinentryPrompt: {
-      action: 'getpin',
-      title: 'Void Pinentry — Unlock GPG Key',
-      desc: 'Please enter the passphrase to unlock this OpenPGP key:\n"David Rivera <david@duhruh.com>"\nID 8A4F9C2E1B7D0356 (4096-bit RSA)',
-      prompt: 'Passphrase:',
-      error: '',
-      okLabel: '_Unlock',
-      cancelLabel: '_Cancel',
-      notOkLabel: '',
-      repeatPrompt: '',
-      repeatError: '',
-      qualityBar: '',
-      keyInfo: 'n/8A4F9C2E1B7D0356',
-    },
-  });
-  await pagePin.goto(`${fileUrl}#/pinentry`);
-  await pagePin.waitForTimeout(600);
-  try {
-    await pagePin.fill('input[type="password"]', 'correct-horse-battery-staple');
-    await pagePin.waitForTimeout(400);
-  } catch (err) {
-    console.error('Error filling pinentry password:', err);
+    await mockApis(pagePin, {
+      pinentryPrompt: {
+        action: 'getpin',
+        title: 'Void Pinentry — Unlock GPG Key',
+        desc: 'Please enter the passphrase to unlock this OpenPGP key:\n"David Rivera <david@duhruh.com>"\nID 8A4F9C2E1B7D0356 (4096-bit RSA)',
+        prompt: 'Passphrase:',
+        error: '',
+        okLabel: '_Unlock',
+        cancelLabel: '_Cancel',
+        notOkLabel: '',
+        repeatPrompt: '',
+        repeatError: '',
+        qualityBar: '',
+        keyInfo: 'n/8A4F9C2E1B7D0356',
+      },
+    });
+    await pagePin.goto(`${fileUrl}#/pinentry`);
+    await pagePin.waitForTimeout(600);
+    try {
+      await pagePin.fill('input[type="password"]', 'correct-horse-battery-staple');
+      await pagePin.waitForTimeout(400);
+    } catch (err) {
+      console.error('Error filling pinentry password:', err);
+    }
+    await pagePin.screenshot({ path: path.join(docsAssetsDir, 'pinentry.png'), omitBackground: true });
+    console.log('Captured pinentry.png');
+    await pinCtx.close();
   }
-  await pagePin.screenshot({ path: path.join(docsAssetsDir, 'pinentry.png'), omitBackground: true });
-  console.log('Captured pinentry.png');
-  await pinCtx.close();
 
   // 7. Pinentry New Passphrase / Quality Meter View
-  const pinCreateCtx = await createContext({ width: 460, height: 450 });
-  const pagePinCreate = await pinCreateCtx.newPage();
-  pagePinCreate.on('console', msg => console.log('PINENTRY-CREATE PAGE LOG:', msg.text()));
-  pagePinCreate.on('pageerror', err => console.log('PINENTRY-CREATE PAGE ERROR:', err.message));
+  if (shouldCapture('pinentry-create')) {
+    const pinCreateCtx = await createContext({ width: 460, height: 450 });
+    const pagePinCreate = await pinCreateCtx.newPage();
+    pagePinCreate.on('console', msg => console.log('PINENTRY-CREATE PAGE LOG:', msg.text()));
+    pagePinCreate.on('pageerror', err => console.log('PINENTRY-CREATE PAGE ERROR:', err.message));
 
-  await mockApis(pagePinCreate, {
-    pinentryPrompt: {
-      action: 'getpin',
-      title: 'Void Pinentry — New Passphrase',
-      desc: 'Please enter a new passphrase to protect your OpenPGP key:\n"David Rivera <david@duhruh.com>"',
-      prompt: 'New Passphrase:',
-      error: '',
-      okLabel: '_Set Passphrase',
-      cancelLabel: '_Cancel',
-      notOkLabel: '',
-      repeatPrompt: 'Repeat Passphrase:',
-      repeatError: 'Passphrases do not match',
-      qualityBar: 'Passphrase Quality:',
-      keyInfo: 'n/8A4F9C2E1B7D0356',
-    },
-  });
-  await pagePinCreate.goto(`${fileUrl}#/pinentry`);
-  await pagePinCreate.waitForTimeout(600);
-  try {
-    const pwInputs = pagePinCreate.locator('input[type="password"]');
-    await pwInputs.nth(0).fill('V0id-Str0ng!Passphrase#2026');
-    await pwInputs.nth(1).fill('V0id-Str0ng!Passphrase#2026');
-    await pagePinCreate.waitForTimeout(400);
-  } catch (err) {
-    console.error('Error filling pinentry-create passwords:', err);
+    await mockApis(pagePinCreate, {
+      pinentryPrompt: {
+        action: 'getpin',
+        title: 'Void Pinentry — New Passphrase',
+        desc: 'Please enter a new passphrase to protect your OpenPGP key:\n"David Rivera <david@duhruh.com>"',
+        prompt: 'New Passphrase:',
+        error: '',
+        okLabel: '_Set Passphrase',
+        cancelLabel: '_Cancel',
+        notOkLabel: '',
+        repeatPrompt: 'Repeat Passphrase:',
+        repeatError: 'Passphrases do not match',
+        qualityBar: 'Passphrase Quality:',
+        keyInfo: 'n/8A4F9C2E1B7D0356',
+      },
+    });
+    await pagePinCreate.goto(`${fileUrl}#/pinentry`);
+    await pagePinCreate.waitForTimeout(600);
+    try {
+      const pwInputs = pagePinCreate.locator('input[type="password"]');
+      await pwInputs.nth(0).fill('V0id-Str0ng!Passphrase#2026');
+      await pwInputs.nth(1).fill('V0id-Str0ng!Passphrase#2026');
+      await pagePinCreate.waitForTimeout(400);
+    } catch (err) {
+      console.error('Error filling pinentry-create passwords:', err);
+    }
+    await pagePinCreate.screenshot({ path: path.join(docsAssetsDir, 'pinentry-create.png'), omitBackground: true });
+    console.log('Captured pinentry-create.png');
+    await pinCreateCtx.close();
   }
-  await pagePinCreate.screenshot({ path: path.join(docsAssetsDir, 'pinentry-create.png'), omitBackground: true });
-  console.log('Captured pinentry-create.png');
-  await pinCreateCtx.close();
 
   // 8. Pinentry Confirm Dialog View
-  const pinConfirmCtx = await createContext({ width: 460, height: 300 });
-  const pagePinConfirm = await pinConfirmCtx.newPage();
-  pagePinConfirm.on('console', msg => console.log('PINENTRY-CONFIRM PAGE LOG:', msg.text()));
-  pagePinConfirm.on('pageerror', err => console.log('PINENTRY-CONFIRM PAGE ERROR:', err.message));
+  if (shouldCapture('pinentry-confirm')) {
+    const pinConfirmCtx = await createContext({ width: 460, height: 300 });
+    const pagePinConfirm = await pinConfirmCtx.newPage();
+    pagePinConfirm.on('console', msg => console.log('PINENTRY-CONFIRM PAGE LOG:', msg.text()));
+    pagePinConfirm.on('pageerror', err => console.log('PINENTRY-CONFIRM PAGE ERROR:', err.message));
 
-  await mockApis(pagePinConfirm, {
-    pinentryPrompt: {
-      action: 'confirm',
-      title: 'Void Pinentry — Confirm Action',
-      desc: 'Allow access to secret key for signing?\n"David Rivera <david@duhruh.com>"\nID 8A4F9C2E1B7D0356',
-      prompt: '',
-      error: '',
-      okLabel: '_Allow',
-      cancelLabel: '_Cancel',
-      notOkLabel: '_Deny',
-      repeatPrompt: '',
-      repeatError: '',
-      qualityBar: '',
-      keyInfo: 'n/8A4F9C2E1B7D0356',
-    },
-  });
-  await pagePinConfirm.goto(`${fileUrl}#/pinentry`);
-  await pagePinConfirm.waitForTimeout(600);
-  await pagePinConfirm.screenshot({ path: path.join(docsAssetsDir, 'pinentry-confirm.png'), omitBackground: true });
-  console.log('Captured pinentry-confirm.png');
-  await pinConfirmCtx.close();
+    await mockApis(pagePinConfirm, {
+      pinentryPrompt: {
+        action: 'confirm',
+        title: 'Void Pinentry — Confirm Action',
+        desc: 'Allow access to secret key for signing?\n"David Rivera <david@duhruh.com>"\nID 8A4F9C2E1B7D0356',
+        prompt: '',
+        error: '',
+        okLabel: '_Allow',
+        cancelLabel: '_Cancel',
+        notOkLabel: '_Deny',
+        repeatPrompt: '',
+        repeatError: '',
+        qualityBar: '',
+        keyInfo: 'n/8A4F9C2E1B7D0356',
+      },
+    });
+    await pagePinConfirm.goto(`${fileUrl}#/pinentry`);
+    await pagePinConfirm.waitForTimeout(600);
+    await pagePinConfirm.screenshot({ path: path.join(docsAssetsDir, 'pinentry-confirm.png'), omitBackground: true });
+    console.log('Captured pinentry-confirm.png');
+    await pinConfirmCtx.close();
+  }
 
   // 9. Update Splash View
-  const splashCtx = await createContext({ width: 340, height: 380 });
-  const pageSplash = await splashCtx.newPage();
-  pageSplash.on('console', msg => console.log('SPLASH PAGE LOG:', msg.text()));
-  pageSplash.on('pageerror', err => console.log('SPLASH PAGE ERROR:', err.message));
+  if (shouldCapture('update-splash')) {
+    const splashCtx = await createContext({ width: 340, height: 380 });
+    const pageSplash = await splashCtx.newPage();
+    pageSplash.on('console', msg => console.log('SPLASH PAGE LOG:', msg.text()));
+    pageSplash.on('pageerror', err => console.log('SPLASH PAGE ERROR:', err.message));
 
-  await mockApis(pageSplash, {
-    updateStatus: {
-      phase: 'downloading',
-      currentVersion: '1.1.6',
-      targetVersion: pkgVersion,
-      progress: 68,
-      message: `Downloading Void v${pkgVersion}...`,
-      isManagedInstall: true,
-    },
-  });
-  await pageSplash.goto(`${fileUrl}#/splash`);
-  await pageSplash.waitForTimeout(700);
-  await pageSplash.screenshot({ path: path.join(docsAssetsDir, 'update-splash.png'), omitBackground: true });
-  console.log('Captured update-splash.png');
-  await splashCtx.close();
+    await mockApis(pageSplash, {
+      updateStatus: {
+        phase: 'downloading',
+        currentVersion: '1.1.6',
+        targetVersion: pkgVersion,
+        progress: 68,
+        message: `Downloading Void v${pkgVersion}...`,
+        isManagedInstall: true,
+      },
+    });
+    await pageSplash.goto(`${fileUrl}#/splash`);
+    await pageSplash.waitForTimeout(700);
+    await pageSplash.screenshot({ path: path.join(docsAssetsDir, 'update-splash.png'), omitBackground: true });
+    console.log('Captured update-splash.png');
+    await splashCtx.close();
+  }
 
   await browser.close();
 }

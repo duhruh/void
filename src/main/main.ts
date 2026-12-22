@@ -14,6 +14,7 @@ import {
 initVelopackApp();
 
 import { loadConfig, saveConfig, AppConfig } from './config';
+import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import { PinentryServer, PinentryRequest, PinentryResponse } from './pinentryServer';
 import {
   reconcilePinentry,
@@ -47,9 +48,12 @@ if (process.platform === 'darwin') {
 }
 
 let quickAccessWindow: BrowserWindow | null = null;
+let quickCreateWindow: BrowserWindow | null = null;
+let pendingQuickCreateDraft: QuickCreateDraft | null = null;
 let dashboardWindow: BrowserWindow | null = null;
 let dashboardReady = false;
 let pendingShowDashboard = false;
+let pendingDashboardAction: DashboardAction | null = null;
 let pwgenWindow: BrowserWindow | null = null;
 let pinentryWindow: BrowserWindow | null = null;
 let pinentryServer: PinentryServer | null = null;
@@ -130,6 +134,9 @@ function updateAppIcons() {
   if (quickAccessWindow) {
     quickAccessWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
+  if (quickCreateWindow) {
+    quickCreateWindow.setIcon(nativeImage.createFromPath(winIconPath));
+  }
   if (pwgenWindow) {
     pwgenWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
@@ -143,6 +150,9 @@ function updateContentProtection() {
   const protect = isE2E ? false : !(currentConfig?.developer?.enabled && currentConfig?.developer?.enable_screenshots);
   if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
     quickAccessWindow.setContentProtection(protect);
+  }
+  if (quickCreateWindow && !quickCreateWindow.isDestroyed()) {
+    quickCreateWindow.setContentProtection(protect);
   }
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     dashboardWindow.setContentProtection(protect);
@@ -205,6 +215,7 @@ function createTray() {
   
   const contextMenu = Menu.buildFromTemplate([
     { label: 'Quick Access', click: () => toggleQuickAccess() },
+    { label: 'Quick Create', click: () => showQuickCreate() },
     { label: 'Dashboard', click: () => showDashboard() },
     { type: 'separator' },
     { label: 'Quit', click: () => quitApp() }
@@ -253,6 +264,47 @@ function createQuickAccessWindow(useDevServer: boolean) {
     if (currentConfig.application.hide_on_blur) {
       quickAccessWindow?.hide();
     }
+  });
+}
+
+function createQuickCreateWindow(useDevServer: boolean) {
+  const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
+  quickCreateWindow = new BrowserWindow({
+    width: 560,
+    height: 385,
+    frame: false,
+    resizable: false,
+    alwaysOnTop: true,
+    show: false,
+    skipTaskbar: false,
+    transparent: true,
+    title: 'Void — Quick Create',
+    icon: nativeImage.createFromPath(iconPath),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  updateContentProtection();
+
+  const devServerUrl = 'http://localhost:5173/#/quick-create';
+  const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}#/quick-create`;
+
+  if (useDevServer && !app.isPackaged) {
+    quickCreateWindow.loadURL(devServerUrl);
+  } else {
+    quickCreateWindow.loadURL(localFilePath);
+  }
+
+  // Intentionally persistent: do NOT hide on blur so users can click back to their browser.
+  quickCreateWindow.on('close', (e) => {
+    if (!(app as any).isQuitting && process.env.E2E_TEST !== 'true') {
+      e.preventDefault();
+      quickCreateWindow?.hide();
+    }
+    return false;
   });
 }
 
@@ -538,7 +590,34 @@ function toggleQuickAccess() {
   }
 }
 
-function showDashboard() {
+function showQuickCreate(draft?: QuickCreateDraft) {
+  if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
+    quickAccessWindow.hide();
+  }
+  if (!quickCreateWindow || quickCreateWindow.isDestroyed()) return;
+
+  pendingQuickCreateDraft = draft || {};
+  const win = quickCreateWindow;
+
+  const deliver = () => {
+    if (win.isDestroyed()) return;
+    centerWindowOnCursorDisplay(win);
+    win.webContents.send('quick-create:show', pendingQuickCreateDraft);
+    win.show();
+    win.focus();
+  };
+
+  if (win.webContents.isLoading && win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', deliver);
+  } else {
+    deliver();
+  }
+}
+
+function showDashboard(action?: DashboardAction) {
+  if (action) {
+    pendingDashboardAction = action;
+  }
   if (!dashboardWindow || dashboardWindow.isDestroyed()) return;
   if (!dashboardReady && process.env.VITEST !== 'true' && process.env.E2E_TEST !== 'true') {
     pendingShowDashboard = true;
@@ -558,6 +637,12 @@ function showDashboard() {
   // Force window to foreground (bypasses OS focus-stealing prevention during silent updater relaunches)
   dashboardWindow.setAlwaysOnTop(true);
   dashboardWindow.setAlwaysOnTop(false);
+
+  if (pendingDashboardAction) {
+    const actionToSend = pendingDashboardAction;
+    pendingDashboardAction = null;
+    dashboardWindow.webContents.send('dashboard:action', actionToSend);
+  }
 }
 
 function registerGlobalShortcut() {
@@ -623,6 +708,18 @@ function setupIpcHandlers() {
     }
   });
 
+  ipcMain.handle('gopass:quick-create', async (_, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string) => {
+    await insertSecret(secretPath, password, metadata, rawBody);
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+      dashboardWindow.webContents.send('gopass:secrets-changed', secretPath);
+    }
+    if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+      quickAccessWindow.webContents.send('gopass:secrets-changed', secretPath);
+    }
+    // Always sync after Quick Create / Instant Create regardless of auto_sync_on_write
+    syncSecrets().catch(err => console.error('Sync after quick create failed:', err));
+  });
+
   ipcMain.handle('gopass:delete', async (_, secretPath: string) => {
     await deleteSecret(secretPath);
     if (currentConfig.gopass_core.auto_sync_on_write) {
@@ -672,6 +769,7 @@ function setupIpcHandlers() {
 
     // Broadcast config change to all windows
     quickAccessWindow?.webContents.send('config:changed', currentConfig);
+    quickCreateWindow?.webContents.send('config:changed', currentConfig);
     pwgenWindow?.webContents.send('config:changed', currentConfig);
     dashboardWindow?.webContents.send('config:changed', currentConfig);
     pinentryWindow?.webContents.send('config:changed', currentConfig);
@@ -709,8 +807,32 @@ function setupIpcHandlers() {
     quickAccessWindow?.hide();
   });
 
-  ipcMain.handle('win:open-dashboard', async () => {
-    showDashboard();
+  ipcMain.handle('win:open-quick-create', async (_, draft?: QuickCreateDraft) => {
+    showQuickCreate(draft);
+  });
+
+  ipcMain.handle('win:hide-quick-create', async () => {
+    quickCreateWindow?.hide();
+  });
+
+  ipcMain.handle('win:resize-quick-create', async (_, height: number) => {
+    if (!quickCreateWindow || quickCreateWindow.isDestroyed()) return;
+    if (!Number.isFinite(height)) return;
+    const clamped = Math.max(280, Math.min(620, Math.round(height)));
+    const bounds = quickCreateWindow.getBounds();
+    if (bounds.height !== clamped) {
+      quickCreateWindow.setResizable(true);
+      quickCreateWindow.setBounds({ ...bounds, height: clamped });
+      quickCreateWindow.setResizable(false);
+    }
+  });
+
+  ipcMain.handle('quick-create:get-draft', async () => {
+    return pendingQuickCreateDraft;
+  });
+
+  ipcMain.handle('win:open-dashboard', async (_, action?: DashboardAction) => {
+    showDashboard(action);
   });
 
   ipcMain.handle('win:minimize', async () => {
@@ -1148,6 +1270,7 @@ app.whenReady().then(async () => {
   }
   createTray();
   createQuickAccessWindow(useDevServer);
+  createQuickCreateWindow(useDevServer);
   createDashboardWindow(useDevServer);
   createPwgenWindow(useDevServer);
   createPinentryWindow(useDevServer);

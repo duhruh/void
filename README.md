@@ -28,6 +28,9 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
 
 - **🔐 Void Pinentry (`pinentry-void`)**: Bundled, zero-dependency Go Assuan pinentry shim that replaces outdated OS GPG prompts for `gopass`, `git`, and `gpg` with a matching glassmorphic MD3 popup—featuring auto-provisioning with `gpg-agent --gpgconf-test` rollback, ephemeral `--pinentry-only` auto-launch, smart OS/headless fallback, hardened localhost token IPC, Caps Lock warnings, and a live passphrase quality meter. See the dedicated **[Void Pinentry README](pinentry/README.md)** for full details and architecture diagrams.
 - **🔍 Quick Access Search Overlay**: Toggle a Raycast/Alfred-like floating bar using `Ctrl+Shift+P` (`Cmd+Shift+P`) to fuzzy-search and copy passwords, usernames, and TOTP codes instantly.
+- **⚡ Fast & Instant Secret Creation**:
+  - **Quick Create Popup** (`Ctrl+N` / `Ctrl+Shift+N` in-app): A persistent, draggable floating popup that stays open when clicking back to your browser, with side-by-side domain & username fields matching `gopass new` defaults (`websites/` & `pins/` prefixes handled automatically), 24-char passwords with one-click Special characters / Passphrase / PIN toggles, duplicate warnings, Full Editor handoff, and automatic sync.
+  - **Instant Create Command**: Type `/new domain user` directly in Quick Access and hit Enter to generate, save with metadata, copy to clipboard, and sync in the background.
 - **🎲 Password Generator Overlay**: Press `Ctrl+Shift+G` (`Cmd+Shift+G`) to pop up a compact password generator card, `Space` to re-roll, and `Enter` to copy and close.
 - **🎛️ Three-Pane Dashboard**:
   - **Pane 1**: Live folder/directory tree structure with multi-store mount switching.
@@ -67,12 +70,22 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
   <img src="docs/assets/quick-access.png" alt="Void Quick Access Search" width="520">
 </p>
 
-### 5. Password Generator Popup
+### 5. Quick Create Popup (Fast Create)
+<p align="center">
+  <img src="docs/assets/quick-create.png" alt="Void Quick Create Popup" width="540">
+</p>
+
+### 6. Instant Create Command
+<p align="center">
+  <img src="docs/assets/instant-create.png" alt="Void Instant Create Command" width="520">
+</p>
+
+### 7. Password Generator Popup
 <p align="center">
   <img src="docs/assets/pwgen.png" alt="Void Password Generator" width="400">
 </p>
 
-### 6. Animated Update Splash
+### 8. Animated Update Splash
 <p align="center">
   <img src="docs/assets/update-splash.png" alt="Void Animated Update Splash" width="340">
 </p>
@@ -107,6 +120,8 @@ Open **File > Settings** (or click the gear icon in the sidebar) to configure **
 | **Copy Username (In-App)** | `Alt+U` | `⌥+U` |
 | **Copy TOTP (In-App)** | `Alt+O` | `⌥+O` |
 | **Edit Secret (In-App)** | `Alt+E` | `⌥+E` |
+| **Quick Create Popup (In-App)** | `Ctrl+N` / `Ctrl+Shift+N` | `Cmd+N` / `Cmd+Shift+N` |
+| **Instant Create (In Quick Access)** | `/new domain user` | `/new domain user` |
 
 ---
 
