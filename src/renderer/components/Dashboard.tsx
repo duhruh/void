@@ -20,8 +20,6 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
-  RadioGroup,
-  Radio,
   Tooltip,
   Menu,
   MenuItem,
@@ -38,6 +36,8 @@ import EyeIcon from '@mui/icons-material/VisibilityOutlined';
 import EyeOffIcon from '@mui/icons-material/VisibilityOffOutlined';
 import SyncIcon from '@mui/icons-material/SyncOutlined';
 import SettingsIcon from '@mui/icons-material/SettingsOutlined';
+import CodeIcon from '@mui/icons-material/CodeOutlined';
+import TuneIcon from '@mui/icons-material/TuneOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import PeopleIcon from '@mui/icons-material/PeopleOutlineOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
@@ -47,12 +47,12 @@ import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
 import type { UpdateStatus } from '../../main/updater';
 import VoidDrop from './VoidDrop';
-import SecurityPostureCard from './SecurityPostureCard';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignaling';
 import VoidAnimatedLogo from './VoidAnimatedLogo';
+import SettingsView from './SettingsView';
+import DeveloperView, { type DeveloperCategory } from './DeveloperView';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
-import HolidayTesterDialog from '../seasonal/HolidayTesterDialog';
 import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule';
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
@@ -131,16 +131,29 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   // Sync / App state
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'vault' | 'drop'>('vault');
+  const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'settings' | 'developer'>('vault');
+  const [developerCategory, setDeveloperCategory] = useState<DeveloperCategory>('debug');
+  const [seasonalIdleOverride, setSeasonalIdleOverride] = useState<number | null>(null);
+  const [settingsSaveState, setSettingsSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  const configRef = React.useRef<AppConfig>(config);
+  configRef.current = config;
+  const configSaveQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+  const savedIndicatorTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedIndicatorTimerRef.current) {
+        clearTimeout(savedIndicatorTimerRef.current);
+      }
+    };
+  }, []);
 
   // Custom Menu Bar States
   const [fileMenuAnchor, setFileMenuAnchor] = useState<null | HTMLElement>(null);
   const [editMenuAnchor, setEditMenuAnchor] = useState<null | HTMLElement>(null);
   const [helpMenuAnchor, setHelpMenuAnchor] = useState<null | HTMLElement>(null);
-  const [devMenuAnchor, setDevMenuAnchor] = useState<null | HTMLElement>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [holidayTesterOpen, setHolidayTesterOpen] = useState(false);
 
   // Custom themed AlertDialog state
   const [appAlertDialog, setAppAlertDialog] = useState<{
@@ -298,6 +311,70 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     }, 3000);
   };
 
+  const handleUpdateConfig = React.useCallback(
+    (updater: (prev: AppConfig) => AppConfig) => {
+      const nextConfig = updater(configRef.current);
+      configRef.current = nextConfig;
+      setConfig(nextConfig);
+      setSettingsSaveState('saving');
+      if (savedIndicatorTimerRef.current) {
+        clearTimeout(savedIndicatorTimerRef.current);
+        savedIndicatorTimerRef.current = null;
+      }
+
+      const savePromise = configSaveQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (window.config?.saveConfig) {
+            await window.config.saveConfig(nextConfig);
+          }
+        })
+        .then(() => {
+          setSettingsSaveState('saved');
+          if (savedIndicatorTimerRef.current) {
+            clearTimeout(savedIndicatorTimerRef.current);
+          }
+          savedIndicatorTimerRef.current = setTimeout(() => {
+            setSettingsSaveState('idle');
+            savedIndicatorTimerRef.current = null;
+          }, 2000);
+        })
+        .catch((err) => {
+          console.error('Failed to auto-save config:', err);
+          setSettingsSaveState('idle');
+        });
+
+      configSaveQueueRef.current = savePromise;
+      return savePromise;
+    },
+    [setConfig]
+  );
+
+  // Guard: leave Developer tab if Developer Mode is turned off externally
+  useEffect(() => {
+    if (!config.developer?.enabled && activeTab === 'developer') {
+      setActiveTab('vault');
+      setSeasonalIdleOverride(null);
+    }
+  }, [config.developer?.enabled, activeTab]);
+
+  const handleDisableDeveloperMode = async () => {
+    await handleUpdateConfig((prev) => ({
+      ...prev,
+      developer: {
+        ...prev.developer,
+        enabled: false,
+        simulate_updates: false,
+        enable_screenshots: false,
+        preview_holiday: 'auto',
+      },
+    }));
+    setUpdateInfo({ updateAvailable: false });
+    setSeasonalIdleOverride(null);
+    setActiveTab('vault');
+    showToast('Developer Mode Disabled.');
+  };
+
   const handleLogoClick = async () => {
     const now = Date.now();
     let clicks = 1;
@@ -309,25 +386,26 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
     if (clicks >= 10) {
       setLogoClicks(0);
-      const isEnabled = !config.developer?.enabled;
-      const updatedConfig = {
-        ...config,
+      const isEnabled = !configRef.current.developer?.enabled;
+      await handleUpdateConfig((prev) => ({
+        ...prev,
         developer: {
-          ...config.developer,
+          ...prev.developer,
           enabled: isEnabled,
-          simulate_updates: isEnabled ? (config.developer?.simulate_updates ?? false) : false,
-          enable_screenshots: isEnabled ? (config.developer?.enable_screenshots ?? false) : false,
-          preview_holiday: isEnabled ? (config.developer?.preview_holiday ?? 'auto') : 'auto'
-        }
-      };
-      
-      await window.config.saveConfig(updatedConfig);
-      setConfig(updatedConfig);
-      
+          simulate_updates: isEnabled ? (prev.developer?.simulate_updates ?? false) : false,
+          enable_screenshots: isEnabled ? (prev.developer?.enable_screenshots ?? false) : false,
+          preview_holiday: isEnabled ? (prev.developer?.preview_holiday ?? 'auto') : 'auto',
+        },
+      }));
+
       if (!isEnabled) {
         setUpdateInfo({ updateAvailable: false });
+        setSeasonalIdleOverride(null);
+        if (activeTab === 'developer') {
+          setActiveTab('vault');
+        }
       }
-      
+
       showToast(isEnabled 
         ? "Developer Mode Enabled! Developer options unlocked." 
         : "Developer Mode Disabled."
@@ -459,10 +537,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     };
   }, []);
 
-  // Local Ctrl+N / Ctrl+Shift+N shortcut to open Quick Create (disabled while Settings is open)
+  // Local Ctrl+N / Ctrl+Shift+N shortcut to open Quick Create (disabled while on Settings or Developer view)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (settingsOpen) return;
+      if (activeTab === 'settings' || activeTab === 'developer') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         window.windowControl?.openQuickCreate?.();
@@ -470,7 +548,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen]);
+  }, [activeTab]);
 
   // Detect binary file secrets
   const isFileSecret = useMemo(() => {
@@ -915,18 +993,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     setRecipients(['GPG ID: David Rivera <d@duhruh.me> (Key: 60F4A2597C4CA693)']);
   };
 
-  // Settings modification
-  const handleSaveSettings = async (newConfig: AppConfig) => {
-    if (window.config) {
-      await window.config.saveConfig(newConfig);
-      setConfig(newConfig);
-      setSettingsOpen(false);
-
-      if (newConfig.developer?.simulate_updates) {
-        handleCheckForUpdates(false);
-      } else {
-        setUpdateInfo({ updateAvailable: false });
-      }
+  const handleSimulateUpdatesChange = (enabled: boolean) => {
+    if (enabled) {
+      handleCheckForUpdates(false);
+    } else {
+      setUpdateInfo({ updateAvailable: false });
     }
   };
 
@@ -1018,6 +1089,12 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Helper to format center status bar text and action mode
   const getStatusInfo = () => {
+    if (activeTab === 'settings') {
+      return { status: 'Settings', pathText: 'Preferences' };
+    }
+    if (activeTab === 'developer') {
+      return { status: 'Developer', pathText: 'Developer Tools' };
+    }
     if (isCreatingNew) {
       return { status: 'Creating', pathText: newSecretPath || 'New Secret' };
     }
@@ -1040,7 +1117,12 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden', position: 'relative' }}>
-      <SeasonalOverlay surface="dashboard" config={config} isDarkMode={isDarkMode} />
+      <SeasonalOverlay
+        surface="dashboard"
+        config={config}
+        isDarkMode={isDarkMode}
+        forcedIdleLevel={config.developer?.enabled ? seasonalIdleOverride : null}
+      />
       
       {/* Window custom title bar */}
       <Box
@@ -1127,30 +1209,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             >
               Help
             </Button>
-            {config.developer?.enabled && (
-              <Button
-                size="small"
-                onClick={(e) => setDevMenuAnchor(e.currentTarget)}
-                sx={{
-                  px: 1.5,
-                  py: 0.25,
-                  minWidth: 'auto',
-                  fontSize: '12px',
-                  color: 'var(--color-primary)',
-                  borderRadius: '6px',
-                  height: '26px',
-                  fontWeight: 600,
-                  textTransform: 'none',
-                  backgroundColor: 'transparent',
-                  '&:hover': {
-                    backgroundColor: 'rgba(103, 80, 164, 0.08)',
-                    color: 'var(--color-primary)',
-                  }
-                }}
-              >
-                Developer
-              </Button>
-            )}
             {config.developer?.enabled &&
               config.developer?.preview_holiday &&
               config.developer.preview_holiday !== 'auto' &&
@@ -1158,7 +1216,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 <Button
                   size="small"
                   data-testid="holiday-preview-indicator"
-                  onClick={() => setHolidayTesterOpen(true)}
+                  onClick={() => {
+                    setDeveloperCategory('holidays');
+                    setActiveTab('developer');
+                  }}
                   sx={{
                     ml: 0.5,
                     px: 1.25,
@@ -1309,6 +1370,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         >
           <Tooltip title="Secrets Vault" placement="right">
             <IconButton
+              aria-label="Secrets Vault"
               onClick={() => setActiveTab('vault')}
               sx={{
                 borderRadius: '12px',
@@ -1327,6 +1389,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
           <Tooltip title="Void Drop" placement="right">
             <IconButton
+              aria-label="Void Drop"
               onClick={() => setActiveTab('drop')}
               sx={{
                 borderRadius: '12px',
@@ -1342,6 +1405,57 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               <AttachFileIcon sx={{ fontSize: '20px' }} />
             </IconButton>
           </Tooltip>
+
+          {/* Bottom pinned nav controls */}
+          <Box
+            sx={{
+              mt: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+          >
+            {config.developer?.enabled && (
+              <Tooltip title="Developer" placement="right">
+                <IconButton
+                  aria-label="Developer"
+                  onClick={() => setActiveTab('developer')}
+                  sx={{
+                    borderRadius: '12px',
+                    width: '40px',
+                    height: '40px',
+                    backgroundColor: activeTab === 'developer' ? 'var(--color-primary-container)' : 'transparent',
+                    color: activeTab === 'developer' ? 'var(--color-on-primary-container)' : 'var(--color-primary)',
+                    '&:hover': {
+                      backgroundColor: activeTab === 'developer' ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                    },
+                  }}
+                >
+                  <CodeIcon sx={{ fontSize: '20px' }} />
+                </IconButton>
+              </Tooltip>
+            )}
+
+            <Tooltip title="Settings" placement="right">
+              <IconButton
+                aria-label="Settings"
+                onClick={() => setActiveTab('settings')}
+                sx={{
+                  borderRadius: '12px',
+                  width: '40px',
+                  height: '40px',
+                  backgroundColor: activeTab === 'settings' ? 'var(--color-primary-container)' : 'transparent',
+                  color: activeTab === 'settings' ? 'var(--color-on-primary-container)' : 'var(--color-on-surface-variant)',
+                  '&:hover': {
+                    backgroundColor: activeTab === 'settings' ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                  },
+                }}
+              >
+                <SettingsIcon sx={{ fontSize: '20px' }} />
+              </IconButton>
+            </Tooltip>
+          </Box>
         </Box>
 
         {/* Main Content Area Container */}
@@ -1372,9 +1486,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           <Typography variant="h6" sx={{ fontWeight: 600, flex: 1 }}>
             gopass
           </Typography>
-          <IconButton size="small" onClick={() => setSettingsOpen(true)}>
-            <SettingsIcon fontSize="small" />
-          </IconButton>
         </Box>
 
         {/* Store Selector */}
@@ -1404,13 +1515,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               </option>
             ))}
           </TextField>
-          <IconButton 
-            size="small" 
-            onClick={() => setManageMountsOpen(true)}
-            sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '8px', p: '6px' }}
-          >
-            <SettingsIcon fontSize="small" />
-          </IconButton>
+          <Tooltip title="Manage Mounts / Stores">
+            <IconButton 
+              size="small" 
+              aria-label="Manage Mounts"
+              onClick={() => setManageMountsOpen(true)}
+              sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '8px', p: '6px' }}
+            >
+              <TuneIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
         </Box>
 
         <Box sx={{ padding: '0 16px 12px 16px' }}>
@@ -2060,32 +2174,33 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         >
           <VoidDrop config={config} setConfig={setConfig} />
         </Box>
+        {activeTab === 'settings' && (
+          <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+            <SettingsView
+              config={config}
+              onUpdateConfig={handleUpdateConfig}
+              appVersion={appVersion}
+              onCheckForUpdates={() => handleCheckForUpdates(true)}
+              saveState={settingsSaveState}
+            />
+          </Box>
+        )}
+        {activeTab === 'developer' && config.developer?.enabled && (
+          <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+            <DeveloperView
+              config={config}
+              onUpdateConfig={handleUpdateConfig}
+              onSimulateUpdatesChange={handleSimulateUpdatesChange}
+              onDisableDeveloperMode={handleDisableDeveloperMode}
+              seasonalIdleOverride={seasonalIdleOverride}
+              onSeasonalIdleOverrideChange={setSeasonalIdleOverride}
+              saveState={settingsSaveState}
+              category={developerCategory}
+              onCategoryChange={setDeveloperCategory}
+            />
+          </Box>
+        )}
       </Box>
-
-      {/* SETTINGS DIALOG */}
-      <SettingsDialog
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        config={config}
-        onSave={handleSaveSettings}
-        appVersion={appVersion}
-        onCheckForUpdates={() => handleCheckForUpdates(true)}
-        onOpenHolidayTester={() => {
-          setSettingsOpen(false);
-          setHolidayTesterOpen(true);
-        }}
-      />
-
-      {/* DEVELOPER HOLIDAY TESTER DIALOG */}
-      <HolidayTesterDialog
-        open={holidayTesterOpen}
-        onClose={() => setHolidayTesterOpen(false)}
-        config={config}
-        onUpdateConfig={async (updatedConfig) => {
-          await window.config.saveConfig(updatedConfig);
-          setConfig(updatedConfig);
-        }}
-      />
 
       {/* File Menu */}
       <Menu
@@ -2103,7 +2218,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         }}
       >
         <MenuItem
-          onClick={() => { setFileMenuAnchor(null); handleAddNewSecret(); }}
+          onClick={() => { setFileMenuAnchor(null); setActiveTab('vault'); handleAddNewSecret(); }}
           sx={{ fontSize: '13px', py: 1, px: 2 }}
         >
           New Secret
@@ -2115,7 +2230,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           Git Sync
         </MenuItem>
         <MenuItem
-          onClick={() => { setFileMenuAnchor(null); setSettingsOpen(true); }}
+          onClick={() => { setFileMenuAnchor(null); setActiveTab('settings'); }}
           sx={{ fontSize: '13px', py: 1, px: 2 }}
         >
           Settings
@@ -2214,143 +2329,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           sx={{ fontSize: '13px', py: 1, px: 2 }}
         >
           About
-        </MenuItem>
-      </Menu>
-
-      {/* Developer Menu */}
-      <Menu
-        anchorEl={devMenuAnchor}
-        open={Boolean(devMenuAnchor)}
-        onClose={() => setDevMenuAnchor(null)}
-        sx={{
-          '& .MuiPaper-root': {
-            backgroundColor: 'var(--color-surface)',
-            border: '1px solid var(--glass-border)',
-            boxShadow: 'var(--elevation-2)',
-            borderRadius: '8px',
-            mt: 0.5,
-          }
-        }}
-      >
-        <MenuItem
-          onClick={async () => {
-            setDevMenuAnchor(null);
-            const isSimulateEnabled = !config.developer?.simulate_updates;
-            const updatedConfig = {
-              ...config,
-              developer: {
-                ...config.developer,
-                simulate_updates: isSimulateEnabled
-              }
-            };
-            await window.config.saveConfig(updatedConfig);
-            setConfig(updatedConfig);
-
-            if (isSimulateEnabled) {
-              handleCheckForUpdates(false);
-            } else {
-              setUpdateInfo({ updateAvailable: false });
-            }
-          }}
-          sx={{ fontSize: '13px', py: 1, px: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}
-        >
-          <Box sx={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            {config.developer?.simulate_updates && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-          </Box>
-          Simulate application updates
-        </MenuItem>
-
-        <MenuItem
-          onClick={() => {
-            setDevMenuAnchor(null);
-            if (window.gopass?.previewUpdateSplash) {
-              window.gopass.previewUpdateSplash().catch((err) => {
-                console.error('Failed to preview update splash:', err);
-              });
-            }
-          }}
-          sx={{ fontSize: '13px', py: 1, px: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}
-        >
-          <Box sx={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <polygon points="5 3 19 12 5 21 5 3" />
-            </svg>
-          </Box>
-          Preview update splash
-        </MenuItem>
-        
-        <MenuItem
-          onClick={async () => {
-            setDevMenuAnchor(null);
-            const isScreenshotsEnabled = !config.developer?.enable_screenshots;
-            const updatedConfig = {
-              ...config,
-              developer: {
-                ...config.developer,
-                enable_screenshots: isScreenshotsEnabled
-              }
-            };
-            await window.config.saveConfig(updatedConfig);
-            setConfig(updatedConfig);
-          }}
-          sx={{ fontSize: '13px', py: 1, px: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}
-        >
-          <Box sx={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            {config.developer?.enable_screenshots && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-          </Box>
-          Allow screenshots
-        </MenuItem>
-
-        <MenuItem
-          onClick={() => {
-            setDevMenuAnchor(null);
-            setHolidayTesterOpen(true);
-          }}
-          sx={{ fontSize: '13px', py: 1, px: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}
-        >
-          <Box sx={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            {config.developer?.preview_holiday && config.developer.preview_holiday !== 'auto' && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-          </Box>
-          {config.developer?.preview_holiday === 'none'
-            ? 'Holiday Easter Eggs (Forced Off)...'
-            : isHolidayId(config.developer?.preview_holiday)
-              ? `Holiday Easter Eggs (${SEASONAL_EVENTS_BY_ID[config.developer.preview_holiday].name})...`
-              : 'Holiday Easter Eggs...'}
-        </MenuItem>
-
-        <MenuItem
-          onClick={async () => {
-            setDevMenuAnchor(null);
-            const updatedConfig = {
-              ...config,
-              developer: {
-                ...config.developer,
-                enabled: false,
-                simulate_updates: false,
-                enable_screenshots: false,
-                preview_holiday: 'auto'
-              }
-            };
-            await window.config.saveConfig(updatedConfig);
-            setConfig(updatedConfig);
-            setUpdateInfo({ updateAvailable: false });
-            showToast("Developer Mode Disabled.");
-          }}
-          sx={{ fontSize: '13px', py: 1, px: 2, color: '#ba1a1a' }}
-        >
-          Disable Developer Mode
         </MenuItem>
       </Menu>
 
@@ -2827,622 +2805,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       `}</style>
       </Box>
     </Box>
-  );
-}
-
-// Subcomponent: Settings Dialog for customization
-interface SettingsDialogProps {
-  open: boolean;
-  onClose: () => void;
-  config: AppConfig;
-  onSave: (config: AppConfig) => void;
-  appVersion: string;
-  onCheckForUpdates: () => void;
-  onOpenHolidayTester: () => void;
-}
-
-function SettingsDialog({ open, onClose, config, onSave, appVersion, onCheckForUpdates, onOpenHolidayTester }: SettingsDialogProps) {
-  const [localConfig, setLocalConfig] = useState<AppConfig>({ ...config });
-  const [recordingField, setRecordingField] = useState<string | null>(null);
-  const [pinentryStatus, setPinentryStatus] = useState<{
-    gpgAvailable: boolean;
-    active: boolean;
-    binaryExists: boolean;
-    binaryPath: string;
-    error?: string;
-  } | null>(null);
-  const [testingPinentry, setTestingPinentry] = useState(false);
-  const [pinentryTestMsg, setPinentryTestMsg] = useState('');
-
-  useEffect(() => {
-    setLocalConfig({ ...config });
-    setRecordingField(null);
-    setPinentryTestMsg('');
-    if (open && window.pinentry?.getStatus) {
-      window.pinentry.getStatus().then(setPinentryStatus).catch(() => setPinentryStatus(null));
-    }
-  }, [config, open]);
-
-  useEffect(() => {
-    if (!recordingField) return;
-
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-
-      const keys: string[] = [];
-      if (e.ctrlKey) keys.push('Control');
-      if (e.altKey) keys.push('Alt');
-      if (e.shiftKey) keys.push('Shift');
-      if (e.metaKey) keys.push('Command');
-
-      const key = e.key;
-      const isModifierOnly = ['Control', 'Alt', 'Shift', 'Meta', 'CapsLock'].includes(key);
-
-      if (!isModifierOnly) {
-        let electronKey = key;
-        if (key === ' ') {
-          electronKey = 'Space';
-        } else if (key === 'Escape') {
-          setRecordingField(null);
-          return;
-        } else if (key.length === 1) {
-          electronKey = key.toUpperCase();
-        } else {
-          electronKey = key.charAt(0).toUpperCase() + key.slice(1);
-        }
-
-        keys.push(electronKey);
-        const combined = keys.join('+');
-
-        setLocalConfig((prev) => ({
-          ...prev,
-          application: {
-            ...prev.application,
-            [recordingField]: combined
-          },
-        }));
-        setRecordingField(null);
-      }
-    };
-
-    window.addEventListener('keydown', handleGlobalKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', handleGlobalKeyDown, true);
-    };
-  }, [recordingField]);
-
-  const handleModeChange = (mode: 'system' | 'light' | 'dark') => {
-    setLocalConfig((prev) => ({
-      ...prev,
-      theme: { ...prev.theme, mode },
-    }));
-  };
-
-  const handleToggleSync = (val: boolean) => {
-    setLocalConfig((prev) => ({
-      ...prev,
-      gopass_core: { ...prev.gopass_core, auto_sync_on_write: val },
-    }));
-  };
-
-  const handleToggleStartupDashboard = (val: boolean) => {
-    setLocalConfig((prev) => ({
-      ...prev,
-      application: { ...prev.application, show_dashboard_on_startup: val },
-    }));
-  };
-
-  const handleResetToDefaults = () => {
-    setLocalConfig((prev) => ({
-      ...prev,
-      application: {
-        ...prev.application,
-        global_hotkey: 'CommandOrControl+Shift+P',
-        shortcut_copy_password: 'Control+C',
-        shortcut_copy_username: 'Alt+U',
-        shortcut_copy_totp: 'Alt+O',
-        shortcut_edit_secret: 'Alt+E',
-        global_pwgen_hotkey: 'CommandOrControl+Shift+G',
-        pwgen_arguments: '20',
-      }
-    }));
-  };
-
-  const renderShortcutField = (label: string, field: string) => {
-    const isRecordingThis = recordingField === field;
-    const value = (localConfig.application as any)[field] || '';
-    
-    return (
-      <Box key={field} sx={{ mb: 2 }}>
-        <Typography variant="caption" sx={{ fontWeight: 600, color: 'var(--color-outline)', display: 'block', mb: 0.5 }}>
-          {label}
-        </Typography>
-        <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
-          <TextField
-            fullWidth
-            size="small"
-            value={isRecordingThis ? 'Press key combination (or Esc to cancel)...' : value}
-            InputProps={{
-              readOnly: true,
-            }}
-            error={isRecordingThis}
-            helperText={isRecordingThis ? 'Listening...' : ''}
-          />
-          <Button
-            variant={isRecordingThis ? 'contained' : 'outlined'}
-            color={isRecordingThis ? 'error' : 'primary'}
-            onClick={() => setRecordingField(isRecordingThis ? null : field)}
-            sx={{ height: '40px', minWidth: '100px', borderRadius: '8px', textTransform: 'none' }}
-          >
-            {isRecordingThis ? 'Stop' : 'Record'}
-          </Button>
-        </Box>
-      </Box>
-    );
-  };
-
-  return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ fontFamily: 'var(--font-heading)' }}>Settings</DialogTitle>
-      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 3, pt: 1 }}>
-        
-        {/* Theme Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Theme Mode</Typography>
-          <RadioGroup
-            row
-            value={localConfig.theme.mode}
-            onChange={(e) => handleModeChange(e.target.value as any)}
-          >
-            <FormControlLabel value="system" control={<Radio size="small" />} label="System Default" />
-            <FormControlLabel value="light" control={<Radio size="small" />} label="Light Mode" />
-            <FormControlLabel value="dark" control={<Radio size="small" />} label="Dark Mode" />
-          </RadioGroup>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mt: 1.5, mb: 0.5 }}>
-            Seasonal & Holiday Effects
-          </Typography>
-          <RadioGroup
-            row
-            value={localConfig.theme.seasonal_effects ?? 'full'}
-            onChange={(e) =>
-              setLocalConfig((prev) => ({
-                ...prev,
-                theme: {
-                  ...prev.theme,
-                  seasonal_effects: e.target.value as 'full' | 'subtle' | 'off',
-                },
-              }))
-            }
-          >
-            <FormControlLabel value="full" control={<Radio size="small" />} label="Full" />
-            <FormControlLabel value="subtle" control={<Radio size="small" />} label="Subtle (Edges Only)" />
-            <FormControlLabel value="off" control={<Radio size="small" />} label="Off" />
-          </RadioGroup>
-        </Box>
-
-        {/* Sync Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Synchronization</Typography>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                checked={localConfig.gopass_core.auto_sync_on_write}
-                onChange={(e) => handleToggleSync(e.target.checked)}
-              />
-            }
-            label={<Typography variant="body2">Auto Git Sync on changes (write/delete)</Typography>}
-          />
-        </Box>
-
-        {/* Onboarding Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Startup Behavior</Typography>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-            <FormControlLabel
-              control={
-                <Switch
-                  size="small"
-                  checked={localConfig.application.show_dashboard_on_startup}
-                  onChange={(e) => handleToggleStartupDashboard(e.target.checked)}
-                />
-              }
-              label={<Typography variant="body2">Show Dashboard on application startup</Typography>}
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  size="small"
-                  checked={localConfig.application.start_at_login}
-                  onChange={(e) =>
-                    setLocalConfig((prev) => ({
-                      ...prev,
-                      application: { ...prev.application, start_at_login: e.target.checked },
-                    }))
-                  }
-                />
-              }
-              label={<Typography variant="body2">Start Void on system startup (Login)</Typography>}
-            />
-          </Box>
-        </Box>
-
-        {/* Keyboard Shortcuts */}
-        <Box>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Keyboard Shortcuts</Typography>
-            <Button size="small" onClick={handleResetToDefaults} sx={{ textTransform: 'none' }}>
-              Reset to Defaults
-            </Button>
-          </Box>
-          {renderShortcutField('Toggle Quick Access (Global)', 'global_hotkey')}
-          {renderShortcutField('Toggle Password Generator (Global)', 'global_pwgen_hotkey')}
-          {renderShortcutField('Copy Password (Inside Quick Access)', 'shortcut_copy_password')}
-          {renderShortcutField('Copy Username (Inside Quick Access)', 'shortcut_copy_username')}
-          {renderShortcutField('Copy TOTP (Inside Quick Access)', 'shortcut_copy_totp')}
-          {renderShortcutField('Edit Secret (Inside Quick Access)', 'shortcut_edit_secret')}
-        </Box>
-
-        {/* Password Generator Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Password Generator</Typography>
-          <TextField
-            fullWidth
-            size="small"
-            label="gopass pwgen Arguments"
-            value={localConfig.application.pwgen_arguments}
-            onChange={(e) =>
-              setLocalConfig((prev) => ({
-                ...prev,
-                application: { ...prev.application, pwgen_arguments: e.target.value },
-              }))
-            }
-          />
-        </Box>
-
-        {/* Binary path settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>gopass Core</Typography>
-          <TextField
-            fullWidth
-            size="small"
-            label="Executable Path"
-            value={localConfig.gopass_core.executable_path}
-            onChange={(e) =>
-              setLocalConfig((prev) => ({
-                ...prev,
-                gopass_core: { ...prev.gopass_core, executable_path: e.target.value },
-              }))
-            }
-          />
-        </Box>
-
-        {/* GPG Pinentry Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>GPG Pinentry</Typography>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-            <FormControlLabel
-              control={
-                <Switch
-                  size="small"
-                  checked={localConfig.pinentry?.enabled !== false}
-                  onChange={(e) =>
-                    setLocalConfig((prev) => ({
-                      ...prev,
-                      pinentry: {
-                        enabled: e.target.checked,
-                        launch_when_closed: prev.pinentry?.launch_when_closed !== false,
-                        installed_version: prev.pinentry?.installed_version || '',
-                        binary_path: prev.pinentry?.binary_path || '',
-                        previous_pinentry: prev.pinentry?.previous_pinentry,
-                      },
-                    }))
-                  }
-                />
-              }
-              label={<Typography variant="body2">Use Void Pinentry as default GPG prompt</Typography>}
-            />
-            <Box sx={{ pl: 3 }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    disabled={localConfig.pinentry?.enabled === false}
-                    checked={localConfig.pinentry?.launch_when_closed !== false}
-                    onChange={(e) =>
-                      setLocalConfig((prev) => ({
-                        ...prev,
-                        pinentry: {
-                          enabled: prev.pinentry?.enabled !== false,
-                          launch_when_closed: e.target.checked,
-                          installed_version: prev.pinentry?.installed_version || '',
-                          binary_path: prev.pinentry?.binary_path || '',
-                          previous_pinentry: prev.pinentry?.previous_pinentry,
-                        },
-                      }))
-                    }
-                  />
-                }
-                label={<Typography variant="body2">Auto-launch Void when closed</Typography>}
-              />
-              <Typography variant="caption" sx={{ display: 'block', color: 'var(--color-on-surface-variant)', pl: 4.5, mt: -0.5 }}>
-                Always show the Void prompt even if Void isn&apos;t running in the tray; otherwise fall back to your previous system pinentry.
-              </Typography>
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mt: 0.5 }}>
-              <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                {!pinentryStatus
-                  ? 'Status: Unknown'
-                  : !pinentryStatus.gpgAvailable
-                    ? 'Status: GPG not detected'
-                    : pinentryStatus.active
-                      ? 'Status: Active'
-                      : pinentryStatus.binaryExists
-                        ? 'Status: Inactive'
-                        : 'Status: Not installed'}
-                {pinentryStatus?.error ? ` (${pinentryStatus.error})` : ''}
-              </Typography>
-              <Button
-                size="small"
-                variant="outlined"
-                disabled={testingPinentry || !pinentryStatus?.gpgAvailable}
-                onClick={async () => {
-                  if (!window.pinentry?.testPrompt) return;
-                  setTestingPinentry(true);
-                  setPinentryTestMsg('');
-                  try {
-                    const res = await window.pinentry.testPrompt();
-                    setPinentryTestMsg(res.ok ? 'Prompt launched.' : res.error || 'Test failed.');
-                  } finally {
-                    setTestingPinentry(false);
-                  }
-                }}
-                sx={{ textTransform: 'none', borderRadius: '8px' }}
-              >
-                {testingPinentry ? 'Testing...' : 'Test Prompt'}
-              </Button>
-            </Box>
-            {pinentryTestMsg && (
-              <Typography variant="caption" sx={{ color: 'var(--color-primary)' }}>
-                {pinentryTestMsg}
-              </Typography>
-            )}
-          </Box>
-        </Box>
-
-        {/* YubiKey & GPG Security Posture Audit */}
-        <SecurityPostureCard open={open} />
-
-        {/* Void Drop Security Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Void Drop Security</Typography>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-            <Box>
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={Boolean(localConfig.void_drop_security?.strict_ram_only)}
-                    onChange={(e) =>
-                      setLocalConfig((prev) => ({
-                        ...prev,
-                        void_drop_security: {
-                          ...prev.void_drop_security,
-                          strict_ram_only: e.target.checked,
-                        },
-                      }))
-                    }
-                  />
-                }
-                label={<Typography variant="body2">Strict RAM-only Void Drops (do not survive app restarts)</Typography>}
-              />
-              <Typography variant="caption" sx={{ display: 'block', color: 'var(--color-on-surface-variant)', pl: 4.5, mt: -0.5 }}>
-                When off, active drops are stored in OS-keychain-encrypted <code>void-drops.enc</code> (never in <code>config.json</code>) so they survive restarts.
-              </Typography>
-            </Box>
-            <Box>
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={Boolean(localConfig.void_drop_security?.purge_on_lock_or_suspend)}
-                    onChange={(e) =>
-                      setLocalConfig((prev) => ({
-                        ...prev,
-                        void_drop_security: {
-                          ...prev.void_drop_security,
-                          purge_on_lock_or_suspend: e.target.checked,
-                        },
-                      }))
-                    }
-                  />
-                }
-                label={<Typography variant="body2">Purge active Void Drops on screen lock or sleep</Typography>}
-              />
-              <Typography variant="caption" sx={{ display: 'block', color: 'var(--color-on-surface-variant)', pl: 4.5, mt: -0.5 }}>
-                When enabled, locking your screen or suspending your device immediately wipes active drops and closes tunnels.
-              </Typography>
-            </Box>
-          </Box>
-        </Box>
-
-        {/* Clipboard Timeout Settings */}
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Clipboard</Typography>
-          <TextField
-            fullWidth
-            size="small"
-            type="number"
-            label="Purge Clipboard delay (seconds)"
-            value={localConfig.application.clipboard_purge_delay_seconds}
-            onChange={(e) =>
-              setLocalConfig((prev) => ({
-                ...prev,
-                application: {
-                  ...prev.application,
-                  clipboard_purge_delay_seconds: parseInt(e.target.value) || 45,
-                },
-              }))
-            }
-          />
-        </Box>
-
-        {/* App Version & Updates */}
-        <Box sx={{ borderTop: '1px solid var(--glass-border)', pt: 2 }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>App Version & Updates</Typography>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
-              Current Version: v{appVersion}
-            </Typography>
-            <Button 
-              size="small" 
-              variant="outlined" 
-              onClick={() => {
-                onClose();
-                onCheckForUpdates();
-              }} 
-              sx={{ textTransform: 'none', borderRadius: '8px' }}
-            >
-              Check for Updates Now
-            </Button>
-          </Box>
-        </Box>
-
-        {/* Developer Settings (Hidden unless Developer Mode is unlocked) */}
-        {localConfig.developer?.enabled && (
-          <Box sx={{ borderTop: '1px solid var(--glass-border)', pt: 2 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1, color: 'var(--color-primary)' }}>
-              Developer Settings
-            </Typography>
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={localConfig.developer?.simulate_updates || false}
-                    onChange={(e) =>
-                      setLocalConfig((prev) => ({
-                        ...prev,
-                        developer: {
-                          ...prev.developer,
-                          simulate_updates: e.target.checked
-                        }
-                      }))
-                    }
-                  />
-                }
-                label={<Typography variant="body2">Simulate application updates (VOID_DEBUG_UPDATE)</Typography>}
-              />
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={localConfig.developer?.enable_screenshots || false}
-                    onChange={(e) =>
-                      setLocalConfig((prev) => ({
-                        ...prev,
-                        developer: {
-                          ...prev.developer,
-                          enable_screenshots: e.target.checked
-                        }
-                      }))
-                    }
-                  />
-                }
-                label={<Typography variant="body2">Allow screenshots and screen capturing</Typography>}
-              />
-              <Box
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 1,
-                  mt: 0.5,
-                  p: 1.25,
-                  borderRadius: '10px',
-                  border: '1px solid var(--color-surface-variant)',
-                }}
-              >
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                    Holiday Easter Eggs Tester
-                  </Typography>
-                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                    {localConfig.developer?.preview_holiday === 'none'
-                      ? 'Current override: Forced Off'
-                      : isHolidayId(localConfig.developer?.preview_holiday)
-                        ? `Current override: ${SEASONAL_EVENTS_BY_ID[localConfig.developer.preview_holiday].name}`
-                        : 'Current override: Auto (Real Date)'}
-                  </Typography>
-                </Box>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={onOpenHolidayTester}
-                  sx={{ textTransform: 'none', borderRadius: '8px', flexShrink: 0 }}
-                >
-                  Manage Holiday Toggles...
-                </Button>
-              </Box>
-              <TextField
-                label="Signaling Database URL"
-                variant="outlined"
-                fullWidth
-                size="small"
-                value={localConfig.developer?.signaling_database_url || ''}
-                onChange={(e) =>
-                  setLocalConfig((prev) => ({
-                    ...prev,
-                    developer: {
-                      ...prev.developer,
-                      signaling_database_url: e.target.value
-                    }
-                  }))
-                }
-                sx={{
-                  mt: 1.5,
-                  '& .MuiInputBase-input': {
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '13px',
-                  }
-                }}
-              />
-              <TextField
-                label="Firebase Web API Key (Anonymous Auth)"
-                variant="outlined"
-                fullWidth
-                size="small"
-                placeholder="AIza..."
-                value={localConfig.developer?.signaling_api_key || ''}
-                onChange={(e) =>
-                  setLocalConfig((prev) => ({
-                    ...prev,
-                    developer: {
-                      ...prev.developer,
-                      signaling_api_key: e.target.value
-                    }
-                  }))
-                }
-                helperText="Optional. When set, Void uses Firebase Anonymous Auth and embeds the Web API key in drop link # fragments."
-                sx={{
-                  mt: 1.5,
-                  '& .MuiInputBase-input': {
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '13px',
-                  }
-                }}
-              />
-            </Box>
-          </Box>
-        )}
-
-      </DialogContent>
-      <DialogActions sx={{ padding: '16px 24px' }}>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" onClick={() => onSave(localConfig)}>Save</Button>
-      </DialogActions>
-    </Dialog>
   );
 }
 

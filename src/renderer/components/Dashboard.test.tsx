@@ -90,6 +90,30 @@ describe('Dashboard Component', () => {
       installUpdate: vi.fn().mockResolvedValue(undefined),
       onUpdateProgress: vi.fn().mockReturnValue(vi.fn()),
     };
+
+    window.config = {
+      loadConfig: vi.fn().mockResolvedValue(mockConfig),
+      saveConfig: vi.fn().mockResolvedValue(undefined),
+      onConfigChanged: vi.fn().mockReturnValue(vi.fn()),
+    };
+
+    window.pinentry = {
+      getActivePrompt: vi.fn().mockResolvedValue(null),
+      onPrompt: vi.fn().mockReturnValue(vi.fn()),
+      respond: vi.fn().mockResolvedValue(undefined),
+      getStatus: vi.fn().mockResolvedValue({
+        enabled: true,
+        launchWhenClosed: true,
+        gpgAvailable: true,
+        active: true,
+        binaryExists: true,
+        binaryPath: '/mock/pinentry',
+        installedVersion: '1.0.2',
+        configuredPinentry: '/mock/pinentry',
+        homedir: '/mock/.gnupg',
+      }),
+      testPrompt: vi.fn().mockResolvedValue({ ok: true }),
+    };
   });
 
   it('renders navigation folders tree and secret list in pane 2', async () => {
@@ -405,7 +429,230 @@ describe('Dashboard Component', () => {
       fireEvent.click(indicator);
     });
 
-    expect(await screen.findByText('Holiday Easter Eggs Tester')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Holiday Easter Eggs' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Toggle Christmas')).toBeInTheDocument();
+  });
+
+  it('moves Settings button to left nav rail and opens dedicated auto-saving Settings view', async () => {
+    function StatefulDashboard({ initialConfig }: { initialConfig: any }) {
+      const [cfg, setCfg] = React.useState(initialConfig);
+      return <Dashboard config={cfg} setConfig={setCfg} />;
+    }
+
+    await act(async () => {
+      render(<StatefulDashboard initialConfig={mockConfig} />);
+    });
+
+    // Vault header "gopass" should no longer have a Settings cog button next to it
+    const gopassHeading = screen.getByText('gopass');
+    expect(gopassHeading.parentElement?.querySelector('button')).toBeNull();
+
+    // Settings button should be in the left nav rail
+    const settingsButtons = screen.getAllByRole('button', { name: 'Settings' });
+    expect(settingsButtons).toHaveLength(1);
+
+    // Open Settings via left nav rail
+    await act(async () => {
+      fireEvent.click(settingsButtons[0]);
+    });
+
+    // Should NOT render as a MUI Dialog, and should NOT have Save/Cancel buttons
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+    expect(screen.getByText('Theme Mode')).toBeInTheDocument();
+    expect(screen.getByText('General & Startup')).toBeInTheDocument();
+
+    // Auto-save: discrete radio click saves immediately
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Dark Mode'));
+    });
+
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        theme: expect.objectContaining({ mode: 'dark' }),
+      })
+    );
+
+    // Switch to General & Startup category and test toggle + blur auto-save
+    await act(async () => {
+      fireEvent.click(screen.getByText('General & Startup'));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText(/Auto Git Sync on changes/i));
+    });
+
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gopass_core: expect.objectContaining({ auto_sync_on_write: false }),
+      })
+    );
+
+    const delayInput = screen.getByLabelText(/Purge Clipboard delay/i);
+    await act(async () => {
+      fireEvent.focus(delayInput);
+      fireEvent.change(delayInput, { target: { value: '90' } });
+      fireEvent.blur(delayInput);
+    });
+
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        application: expect.objectContaining({ clipboard_purge_delay_seconds: 90 }),
+      })
+    );
+
+    // Switch to Security category and confirm SecurityPostureCard + Void Drop Security render and auto-save
+    await act(async () => {
+      fireEvent.click(screen.getByText('Security'));
+    });
+    expect(screen.getByTestId('security-posture-card')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText(/Strict RAM-only Void Drops/i));
+    });
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        void_drop_security: expect.objectContaining({ strict_ram_only: true }),
+      })
+    );
+  });
+
+  it('opens dedicated Settings view from File -> Settings menu', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('File'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
+    });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByText('Theme Mode')).toBeInTheDocument();
+  });
+
+  it('keeps Developer out of the top bar and reveals it in the left nav rail with embedded Holiday Tester', async () => {
+    const devConfig = {
+      ...mockConfig,
+      developer: {
+        enabled: true,
+        simulate_updates: false,
+        enable_screenshots: false,
+        preview_holiday: 'auto',
+      },
+    };
+
+    function StatefulDashboard({ initialConfig }: { initialConfig: any }) {
+      const [cfg, setCfg] = React.useState(initialConfig);
+      return <Dashboard config={cfg} setConfig={setCfg} />;
+    }
+
+    await act(async () => {
+      render(<StatefulDashboard initialConfig={devConfig} />);
+    });
+
+    // No Developer button in the top titlebar
+    const titlebar = document.querySelector('.window-titlebar');
+    expect(titlebar?.textContent).not.toContain('Developer');
+
+    // Developer button IS in the left nav rail
+    const devNavBtn = screen.getByRole('button', { name: 'Developer' });
+    expect(devNavBtn).toBeInTheDocument();
+
+    // Open Developer view
+    await act(async () => {
+      fireEvent.click(devNavBtn);
+    });
+
+    expect(screen.getByRole('heading', { name: 'Updates & Security' })).toBeInTheDocument();
+    expect(screen.getByText('Void Drop Signaling')).toBeInTheDocument();
+    expect(screen.getByText('Holiday Easter Eggs')).toBeInTheDocument();
+
+    // Switch to embedded Holiday Easter Eggs tester
+    await act(async () => {
+      fireEvent.click(screen.getByText('Holiday Easter Eggs'));
+    });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Toggle Christmas')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Idle (100%)' })).toBeInTheDocument();
+
+    // Disable Developer Mode hides nav button and returns to Vault
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disable Developer Mode' }));
+    });
+
+    expect(screen.queryByRole('button', { name: 'Developer' })).not.toBeInTheDocument();
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        developer: expect.objectContaining({ enabled: false }),
+      })
+    );
+  });
+
+  it('reveals Developer nav button after 10 clicks on the Void logo', async () => {
+    function StatefulDashboard({ initialConfig }: { initialConfig: any }) {
+      const [cfg, setCfg] = React.useState(initialConfig);
+      return <Dashboard config={cfg} setConfig={setCfg} />;
+    }
+
+    await act(async () => {
+      render(<StatefulDashboard initialConfig={mockConfig} />);
+    });
+
+    expect(screen.queryByRole('button', { name: 'Developer' })).not.toBeInTheDocument();
+
+    const logo = screen.getByAltText('Logo');
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        fireEvent.click(logo);
+      });
+    }
+
+    expect(screen.getByRole('button', { name: 'Developer' })).toBeInTheDocument();
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        developer: expect.objectContaining({ enabled: true }),
+      })
+    );
+  });
+
+  it('disables Ctrl+N Quick Create shortcut while on Settings or Developer view', async () => {
+    const devConfig = {
+      ...mockConfig,
+      developer: { enabled: true },
+    };
+
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn(() => vi.fn()),
+      openQuickCreate: vi.fn().mockResolvedValue(undefined),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={devConfig} setConfig={mockSetConfig} />);
+    });
+
+    // Settings view suppresses Ctrl+N
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'n', code: 'KeyN', ctrlKey: true });
+    });
+    expect(window.windowControl.openQuickCreate).not.toHaveBeenCalled();
+
+    // Developer view suppresses Ctrl+N
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Developer' }));
+    });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'n', code: 'KeyN', ctrlKey: true });
+    });
+    expect(window.windowControl.openQuickCreate).not.toHaveBeenCalled();
   });
 
   it('resolves dropped file paths via windowControl.getPathForFile under sandbox mode', async () => {
