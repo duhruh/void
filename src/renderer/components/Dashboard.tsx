@@ -356,11 +356,43 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     loadSecretsList();
     loadMountsList();
     
-    // Check if Quick Access focused a secret
+    // Check if Quick Access focused a secret on initial mount
     const focused = localStorage.getItem('focused-secret-path');
     if (focused) {
       localStorage.removeItem('focused-secret-path');
       selectSecret(focused);
+    }
+
+    const cleanups: Array<() => void> = [];
+
+    if (window.windowControl?.onDashboardAction) {
+      const unsubscribeAction = window.windowControl.onDashboardAction((action) => {
+        setActiveTab('vault');
+        if (action.action === 'edit') {
+          selectSecret(action.path);
+        } else if (action.action === 'create') {
+          const draft = action.draft;
+          setIsCreatingNew(true);
+          setIsEditing(true);
+          setSelectedSecretPath(null);
+          setPendingImportFile(null);
+          setNewSecretPath(draft?.path || '');
+          setActiveSecret({
+            password: draft?.password || '',
+            metadata: draft?.metadata ? { ...draft.metadata } : { username: '' },
+            rawBody: '',
+          });
+          setShowPassword(true);
+        }
+      });
+      if (unsubscribeAction) cleanups.push(unsubscribeAction);
+    }
+
+    if (window.gopass?.onSecretsChanged) {
+      const unsubscribeSecrets = window.gopass.onSecretsChanged(() => {
+        loadSecretsList();
+      });
+      if (unsubscribeSecrets) cleanups.push(unsubscribeSecrets);
     }
 
     if (window.gopass) {
@@ -387,9 +419,27 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         clearInterval(interval);
         unsubscribeProgress();
         if (unsubscribeStatus) unsubscribeStatus();
+        cleanups.forEach(fn => fn());
       };
     }
+
+    return () => {
+      cleanups.forEach(fn => fn());
+    };
   }, []);
+
+  // Local Ctrl+N / Ctrl+Shift+N shortcut to open Quick Create (disabled while Settings is open)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        window.windowControl?.openQuickCreate?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen]);
 
   // Detect binary file secrets
   const isFileSecret = useMemo(() => {

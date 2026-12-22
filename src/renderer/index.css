@@ -286,6 +286,17 @@ input, textarea, button {
   -webkit-app-region: no-drag;
 }
 
+/* Quick Create floating popup drag region */
+.quick-create-drag-bar {
+  -webkit-app-region: drag;
+  cursor: move;
+}
+
+.quick-create-no-drag {
+  -webkit-app-region: no-drag;
+  cursor: default;
+}
+
 /* Markdown rendering styling */
 .markdown-body {
   font-family: var(--font-body);

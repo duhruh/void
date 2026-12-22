@@ -179,19 +179,28 @@ describe('Main Process Entry', () => {
 
     // Verify Tray and Windows are created
     expect(Tray).toHaveBeenCalled();
-    expect(BrowserWindow).toHaveBeenCalledTimes(4); // Quick Access, Dashboard, Pwgen, Pinentry
+    expect(BrowserWindow).toHaveBeenCalledTimes(5); // Quick Access, Quick Create, Dashboard, Pwgen, Pinentry
     expect(globalShortcut.register).toHaveBeenCalledWith('CommandOrControl+Shift+P', expect.any(Function));
     expect(globalShortcut.register).toHaveBeenCalledWith('CommandOrControl+Shift+G', expect.any(Function));
+    expect(globalShortcut.register).not.toHaveBeenCalledWith('CommandOrControl+N', expect.any(Function));
+    expect(globalShortcut.register).not.toHaveBeenCalledWith('CommandOrControl+Shift+N', expect.any(Function));
+    expect(globalShortcut.register).not.toHaveBeenCalledWith('Control+N', expect.any(Function));
+    expect(globalShortcut.register).not.toHaveBeenCalledWith('Control+Shift+N', expect.any(Function));
 
     // Verify IPC handlers are registered
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:list', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:show', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:insert', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:quick-create', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:delete', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:sync', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('config:load', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('config:save', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('win:hide-quick-access', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('win:open-quick-create', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('win:hide-quick-create', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('win:resize-quick-create', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('quick-create:get-draft', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('win:open-dashboard', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:pwgen', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('win:hide-pwgen', expect.any(Function));

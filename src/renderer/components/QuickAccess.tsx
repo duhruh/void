@@ -1,10 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, InputBase, List, ListItem, ListItemIcon, ListItemText, Typography, Paper } from '@mui/material';
 import FolderIcon from '@mui/icons-material/FolderOpenOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
 import SearchIcon from '@mui/icons-material/SearchOutlined';
+import AddCircleIcon from '@mui/icons-material/AddCircleOutlineOutlined';
+import FlashOnIcon from '@mui/icons-material/FlashOnOutlined';
+import WarningAmberIcon from '@mui/icons-material/WarningAmberOutlined';
 import Fuse from 'fuse.js';
 import { AppConfig } from '../../main/config';
+import {
+  DEFAULT_PASSWORD_LENGTH,
+  QuickAccessCommand,
+  QuickCreateDraft,
+  buildPwgenArgs,
+  extractGeneratedPassword,
+  parseQuickAccessCommand,
+} from '../utils/quickCreate';
 
 const matchesShortcut = (e: React.KeyboardEvent, shortcutStr: string): boolean => {
   if (!shortcutStr) return false;
@@ -53,8 +64,14 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const [secrets, setSecrets] = useState<string[]>([]);
   const [filtered, setFiltered] = useState<string[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [isCreatingInstant, setIsCreatingInstant] = useState(false);
+  const [commandError, setCommandError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+
+  const activeCommand = useMemo(() => parseQuickAccessCommand(query), [query]);
+  const instantDuplicate =
+    activeCommand?.kind === 'instant-create' && secrets.includes(activeCommand.path);
 
   // Load secret paths on startup
   const fetchSecrets = async () => {
@@ -72,24 +89,46 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   useEffect(() => {
     fetchSecrets();
 
+    const cleanups: Array<() => void> = [];
+
     // Listen to focus / show events from main process
     if (window.windowControl) {
       const unsub = window.windowControl.onShowQuickAccess(() => {
         setQuery('');
+        setCommandError('');
+        setIsCreatingInstant(false);
         setSelectedIndex(0);
         fetchSecrets();
         setTimeout(() => {
           inputRef.current?.focus();
         }, 50);
       });
-      return unsub;
+      if (unsub) cleanups.push(unsub);
     }
+
+    if (window.gopass?.onSecretsChanged) {
+      const unsubSecrets = window.gopass.onSecretsChanged(() => {
+        fetchSecrets();
+      });
+      if (unsubSecrets) cleanups.push(unsubSecrets);
+    }
+
+    return () => {
+      cleanups.forEach(fn => fn());
+    };
   }, []);
 
   // Update fuzzy filtering on query change
   useEffect(() => {
+    setCommandError('');
     if (!query) {
       setFiltered(secrets.slice(0, 50));
+      setSelectedIndex(0);
+      return;
+    }
+
+    if (activeCommand) {
+      setFiltered([]);
       setSelectedIndex(0);
       return;
     }
@@ -111,7 +150,69 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
     setFiltered(results);
     setSelectedIndex(0);
-  }, [query, secrets]);
+  }, [query, secrets, activeCommand]);
+
+  const openQuickCreateWithDraft = async (draft?: QuickCreateDraft) => {
+    if (!window.windowControl) return;
+    if (window.windowControl.openQuickCreate) {
+      await window.windowControl.openQuickCreate(draft);
+    }
+    if (window.windowControl.hideQuickAccess) {
+      await window.windowControl.hideQuickAccess();
+    }
+  };
+
+  const executeCommand = async (cmd: QuickAccessCommand) => {
+    if (cmd.kind === 'open-quick-create') {
+      await openQuickCreateWithDraft({
+        type: 'website',
+        domain: cmd.domain,
+        username: cmd.username,
+      });
+      return;
+    }
+
+    // Avoid silently overwriting an existing secret on instant create
+    if (secrets.includes(cmd.path)) {
+      await openQuickCreateWithDraft({
+        type: 'website',
+        domain: cmd.domain,
+        username: cmd.username,
+      });
+      return;
+    }
+
+    if (isCreatingInstant || !window.gopass || !window.windowControl) return;
+    setIsCreatingInstant(true);
+    setCommandError('');
+    try {
+      const rawGenerated = await window.gopass.pwgen(
+        buildPwgenArgs({
+          length: DEFAULT_PASSWORD_LENGTH,
+          useSymbols: false,
+          usePassphrase: false,
+        })
+      );
+      const generatedPwd = extractGeneratedPassword(rawGenerated, false);
+      await window.gopass.quickCreateSecret(
+        cmd.path,
+        generatedPwd,
+        { username: cmd.username, url: cmd.url },
+        ''
+      );
+      if (window.clipboard) {
+        await window.clipboard.writeText(generatedPwd, true);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(generatedPwd);
+      }
+      await window.windowControl.hideQuickAccess();
+    } catch (err: any) {
+      console.error('Instant create failed:', err);
+      setCommandError(err?.message || 'Instant create failed');
+    } finally {
+      setIsCreatingInstant(false);
+    }
+  };
 
   const copyToClipboardAndClose = async (path: string, type: 'password' | 'username' | 'totp' = 'password') => {
     if (!window.gopass || !window.windowControl) return;
@@ -151,6 +252,24 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
   // Keyboard Navigation
   const handleKeyDown = async (e: React.KeyboardEvent) => {
+    // Local Ctrl+N / Ctrl+Shift+N (Cmd on macOS): open Quick Create even when search has 0 results
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      if (activeCommand) {
+        await openQuickCreateWithDraft({
+          type: 'website',
+          domain: activeCommand.domain,
+          username: activeCommand.username,
+        });
+      } else {
+        const trimmed = query.trim();
+        await openQuickCreateWithDraft(
+          trimmed && !trimmed.startsWith('/') ? { type: 'website', domain: trimmed } : { type: 'website' }
+        );
+      }
+      return;
+    }
+
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSelectedIndex(prev => (prev < filtered.length - 1 ? prev + 1 : prev));
@@ -164,13 +283,9 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      
-      // Support Command insertion: if user types /new, trigger Dashboard creation view
-      if (query.trim().toLowerCase() === '/new') {
-        if (window.windowControl) {
-          await window.windowControl.openDashboard();
-          await window.windowControl.hideQuickAccess();
-        }
+
+      if (activeCommand) {
+        await executeCommand(activeCommand);
         return;
       }
 
@@ -198,8 +313,10 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       } else if (matchesShortcut(e, scEdit)) {
         e.preventDefault();
         if (window.windowControl) {
-          localStorage.setItem('focused-secret-path', activePath);
-          await window.windowControl.openDashboard();
+          if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+            localStorage.setItem('focused-secret-path', activePath);
+          }
+          await window.windowControl.openDashboard({ action: 'edit', path: activePath });
           await window.windowControl.hideQuickAccess();
         }
       }
@@ -271,10 +388,77 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
         {/* Results list */}
         <Box sx={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
-          {filtered.length === 0 ? (
-            <Box sx={{ padding: '32px', textAlign: 'center' }}>
+          {activeCommand ? (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              <List disablePadding>
+                <ListItem
+                  disablePadding
+                  onClick={() => executeCommand(activeCommand)}
+                  sx={{
+                    padding: '10px 16px',
+                    borderRadius: '12px',
+                    cursor: isCreatingInstant ? 'wait' : 'pointer',
+                    backgroundColor: instantDuplicate
+                      ? 'rgba(245, 158, 11, 0.14)'
+                      : 'var(--color-primary-container)',
+                    color: instantDuplicate
+                      ? '#f59e0b'
+                      : 'var(--color-on-primary-container)',
+                    border: instantDuplicate
+                      ? '1px solid rgba(245, 158, 11, 0.4)'
+                      : '1px solid transparent',
+                  }}
+                >
+                  <ListItemIcon
+                    sx={{
+                      minWidth: 40,
+                      color: instantDuplicate ? '#f59e0b' : 'var(--color-primary)',
+                    }}
+                  >
+                    {instantDuplicate ? (
+                      <WarningAmberIcon />
+                    ) : activeCommand.kind === 'instant-create' ? (
+                      <FlashOnIcon />
+                    ) : (
+                      <AddCircleIcon />
+                    )}
+                  </ListItemIcon>
+                  <ListItemText
+                    primary={
+                      isCreatingInstant
+                        ? `Creating ${activeCommand.label}...`
+                        : activeCommand.label
+                    }
+                    secondary={
+                      instantDuplicate
+                        ? 'Already exists — press Enter to open Quick Create instead of overwriting'
+                        : activeCommand.description
+                    }
+                    primaryTypographyProps={{ fontWeight: 600, fontSize: '14px' }}
+                    secondaryTypographyProps={{
+                      fontSize: '11.5px',
+                      color: instantDuplicate ? '#f59e0b' : 'var(--color-primary)',
+                    }}
+                  />
+                </ListItem>
+              </List>
+              {commandError && (
+                <Typography
+                  variant="caption"
+                  role="alert"
+                  sx={{ px: 2, color: '#ff6b6b', fontWeight: 500 }}
+                >
+                  {commandError}
+                </Typography>
+              )}
+            </Box>
+          ) : filtered.length === 0 ? (
+            <Box sx={{ padding: '32px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 1 }}>
               <Typography variant="body2" sx={{ color: 'var(--color-outline)' }}>
                 No secrets found matching "{query}"
+              </Typography>
+              <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
+                Press <strong>Ctrl+N</strong> to create one in Quick Create
               </Typography>
             </Box>
           ) : (
@@ -336,12 +520,14 @@ export default function QuickAccess({ config }: QuickAccessProps) {
             borderTop: '1px solid var(--color-surface-variant)',
           }}
         >
-          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'flex', gap: 2 }}>
-            <span>Type <strong>/new</strong> to create</span>
+          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+            <span><strong>Ctrl+N</strong> Quick Create</span>
             <span>•</span>
-            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_password || 'Control+C')}</strong> Copy Pass</span>
+            <span><strong>/new</strong> domain user</span>
             <span>•</span>
-            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_username || 'Alt+U')}</strong> Username</span>
+            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_password || 'Control+C')}</strong> Pass</span>
+            <span>•</span>
+            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_username || 'Alt+U')}</strong> User</span>
             <span>•</span>
             <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_totp || 'Alt+O')}</strong> TOTP</span>
             <span>•</span>

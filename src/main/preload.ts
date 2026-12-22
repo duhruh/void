@@ -4,6 +4,7 @@ import { AppConfig } from './config';
 import { PinentryRequest, PinentryResponse } from './pinentryServer';
 import { PinentryStatus } from './pinentryInstaller';
 import type { UpdateStatus } from './updater';
+import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 
 contextBridge.exposeInMainWorld('gopass', {
   listSecrets: (): Promise<string[]> => ipcRenderer.invoke('gopass:list'),
@@ -14,6 +15,12 @@ contextBridge.exposeInMainWorld('gopass', {
     metadata: Record<string, string>,
     rawBody: string
   ): Promise<void> => ipcRenderer.invoke('gopass:insert', path, password, metadata, rawBody),
+  quickCreateSecret: (
+    path: string,
+    password: string,
+    metadata: Record<string, string>,
+    rawBody: string
+  ): Promise<void> => ipcRenderer.invoke('gopass:quick-create', path, password, metadata, rawBody),
   deleteSecret: (path: string): Promise<void> => ipcRenderer.invoke('gopass:delete', path),
   syncSecrets: (): Promise<void> => ipcRenderer.invoke('gopass:sync'),
   pwgen: (argsStr: string): Promise<string> => ipcRenderer.invoke('gopass:pwgen', argsStr),
@@ -43,6 +50,13 @@ contextBridge.exposeInMainWorld('gopass', {
     return () => {
       ipcRenderer.removeListener('gopass:update:progress', listener);
     };
+  },
+  onSecretsChanged: (callback: (secretPath: string) => void) => {
+    const listener = (_event: any, secretPath: string) => callback(secretPath);
+    ipcRenderer.on('gopass:secrets-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('gopass:secrets-changed', listener);
+    };
   }
 });
 
@@ -60,7 +74,17 @@ contextBridge.exposeInMainWorld('config', {
 
 contextBridge.exposeInMainWorld('windowControl', {
   hideQuickAccess: (): Promise<void> => ipcRenderer.invoke('win:hide-quick-access'),
-  openDashboard: (): Promise<void> => ipcRenderer.invoke('win:open-dashboard'),
+  openQuickCreate: (draft?: QuickCreateDraft): Promise<void> =>
+    draft !== undefined
+      ? ipcRenderer.invoke('win:open-quick-create', draft)
+      : ipcRenderer.invoke('win:open-quick-create'),
+  hideQuickCreate: (): Promise<void> => ipcRenderer.invoke('win:hide-quick-create'),
+  resizeQuickCreate: (height: number): Promise<void> => ipcRenderer.invoke('win:resize-quick-create', height),
+  getQuickCreateDraft: (): Promise<QuickCreateDraft | null> => ipcRenderer.invoke('quick-create:get-draft'),
+  openDashboard: (action?: DashboardAction): Promise<void> =>
+    action !== undefined
+      ? ipcRenderer.invoke('win:open-dashboard', action)
+      : ipcRenderer.invoke('win:open-dashboard'),
   minimize: (): Promise<void> => ipcRenderer.invoke('win:minimize'),
   maximize: (): Promise<void> => ipcRenderer.invoke('win:maximize'),
   close: (reallyQuit?: boolean): Promise<void> => ipcRenderer.invoke('win:close', reallyQuit),
@@ -71,6 +95,20 @@ contextBridge.exposeInMainWorld('windowControl', {
     ipcRenderer.on('quick-access:show', listener);
     return () => {
       ipcRenderer.removeListener('quick-access:show', listener);
+    };
+  },
+  onShowQuickCreate: (callback: (draft: QuickCreateDraft) => void) => {
+    const listener = (_event: any, draft: QuickCreateDraft) => callback(draft);
+    ipcRenderer.on('quick-create:show', listener);
+    return () => {
+      ipcRenderer.removeListener('quick-create:show', listener);
+    };
+  },
+  onDashboardAction: (callback: (action: DashboardAction) => void) => {
+    const listener = (_event: any, action: DashboardAction) => callback(action);
+    ipcRenderer.on('dashboard:action', listener);
+    return () => {
+      ipcRenderer.removeListener('dashboard:action', listener);
     };
   },
   onShowPwgen: (callback: () => void) => {
