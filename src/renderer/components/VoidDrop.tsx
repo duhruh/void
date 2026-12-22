@@ -99,11 +99,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     config.developer?.signaling_api_key || ''
   );
   const [diagSaving, setDiagSaving] = useState(false);
-  const [rulesTab, setRulesTab] = useState<'auth' | 'open'>('auth');
+  const [rulesTab, setRulesTab] = useState<'auth' | 'open'>(
+    config.developer?.signaling_api_key ? 'auth' : 'open'
+  );
   const [rulesCopied, setRulesCopied] = useState(false);
   const [selfTest, setSelfTest] = useState<SelfTestState>({ running: false });
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
   const configRef = useRef<AppConfig>(config);
   configRef.current = config;
 
@@ -112,6 +114,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const seenExternalIdsRef = useRef<Set<string>>(new Set());
+  const cleanupInFlightRef = useRef<Set<string>>(new Set());
   const managerRef = useRef<VoidDropManager | null>(null);
 
   const signalingDbUrl = config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
@@ -123,6 +126,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     if (diagnosticsOpen) {
       setDiagDbUrl(configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL);
       setDiagApiKey(configRef.current.developer?.signaling_api_key || '');
+      setRulesTab(configRef.current.developer?.signaling_api_key ? 'auth' : 'open');
     }
   }, [diagnosticsOpen]);
 
@@ -153,6 +157,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           accessCount: d.accessCount,
           consumedAt: d.consumedAt,
           lastError: d.lastError,
+          remoteCleaned: d.remoteCleaned,
         };
       });
 
@@ -342,12 +347,39 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     }
   }, []);
 
+  const cleanupRemoteDrops = useCallback(
+    (drops: ActiveDrop[]) => {
+      if (typeof fetch !== 'function') return;
+      const manager = getOrCreateManager();
+      const now = Date.now();
+      for (const d of drops) {
+        if (d.remoteCleaned) continue;
+        if (d.status !== 'consumed' && now <= d.expiresAt) continue;
+        if (cleanupInFlightRef.current.has(d.sessionId)) continue;
+
+        cleanupInFlightRef.current.add(d.sessionId);
+        manager
+          .cleanupRemoteSession(d.sessionId)
+          .then((cleaned) => {
+            if (cleaned) {
+              updateDropState(d.sessionId, { remoteCleaned: true }, true);
+            }
+          })
+          .finally(() => {
+            cleanupInFlightRef.current.delete(d.sessionId);
+          });
+      }
+    },
+    [getOrCreateManager, updateDropState]
+  );
+
   // Hydrate persisted drops & watch for newly added external drops (e.g., Vault shares)
   useEffect(() => {
     const persisted = config.void_drops || [];
     const manager = getOrCreateManager();
     const toAdd: ActiveDrop[] = [];
     const toHost: ActiveDrop[] = [];
+    const toCleanup: ActiveDrop[] = [];
 
     for (const d of persisted) {
       if (seenExternalIdsRef.current.has(d.sessionId)) continue;
@@ -364,7 +396,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       const item: ActiveDrop = { ...d, status, lastError };
       toAdd.push(item);
 
-      if (!isExpired && d.status !== 'consumed' && d.status !== 'failed') {
+      if ((isExpired || d.status === 'consumed') && !d.remoteCleaned) {
+        toCleanup.push(item);
+      } else if (!isExpired && d.status !== 'consumed' && d.status !== 'failed') {
         toHost.push(item);
       }
     }
@@ -377,6 +411,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         activeDropsRef.current = next;
         setActiveDrops(next);
       }
+      if (toCleanup.length > 0) {
+        cleanupRemoteDrops(toCleanup);
+      }
       for (const drop of toHost) {
         if (typeof fetch === 'function') {
           manager.hostDrop(drop).catch((err) => {
@@ -385,7 +422,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         }
       }
     }
-  }, [config.void_drops, getOrCreateManager]);
+  }, [config.void_drops, getOrCreateManager, cleanupRemoteDrops]);
 
   // Countdown tick & automatic expiry cleanup
   const [, setTick] = useState(0);
@@ -399,7 +436,11 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       const next = activeDropsRef.current.map((d) => {
         if (d.status !== 'consumed' && d.status !== 'failed' && now > d.expiresAt) {
           changed = true;
-          manager?.stopDrop(d.sessionId, true);
+          manager?.stopDrop(d.sessionId, true).then((cleaned) => {
+            if (cleaned) {
+              updateDropState(d.sessionId, { remoteCleaned: true }, true);
+            }
+          });
           return { ...d, status: 'failed' as const, lastError: 'Drop link expired.' };
         }
         return d;
@@ -412,7 +453,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [persistDrops]);
+  }, [persistDrops, updateDropState]);
 
   // Auto-reconnect on network online & OS sleep/wake resume
   useEffect(() => {
@@ -421,6 +462,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       if (!manager) return;
       runHealthCheck().then((res) => {
         if (res?.ok) {
+          cleanupRemoteDrops(activeDropsRef.current);
           manager.reconnectAll(activeDropsRef.current).catch(() => {});
         }
       });
@@ -435,7 +477,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         unsubResume();
       }
     };
-  }, [runHealthCheck]);
+  }, [runHealthCheck, cleanupRemoteDrops]);
 
   // Cleanup all active peer connections & watchers on unmount
   useEffect(() => {
@@ -493,6 +535,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       return;
     }
     const manager = getOrCreateManager();
+    cleanupRemoteDrops(activeDropsRef.current);
     const eligible = activeDropsRef.current.filter(
       (d) => d.status !== 'consumed' && Date.now() < d.expiresAt
     );
@@ -501,6 +544,14 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
   const handleClearFinished = async () => {
     const now = Date.now();
+    const toRemove = activeDropsRef.current.filter(
+      (d) => d.status === 'consumed' || d.status === 'failed' || now >= d.expiresAt
+    );
+    for (const d of toRemove) {
+      if (!d.remoteCleaned) {
+        managerRef.current?.cleanupRemoteSession(d.sessionId).catch(() => {});
+      }
+    }
     const keep = activeDropsRef.current.filter(
       (d) => d.status !== 'consumed' && d.status !== 'failed' && now < d.expiresAt
     );
@@ -566,7 +617,6 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     const isFile = mode === 'file';
     const payloadName = isFile ? file!.name : 'Note';
     const payloadSize = isFile ? file!.size : new TextEncoder().encode(text).byteLength;
-    const expiresAt = Date.now() + lifetime;
 
     try {
       const aesKeyHex = generateAesKeyHex();
@@ -583,12 +633,15 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         gpgApi: window.gpg,
       });
 
+      const created = Date.now();
+      const expiresAt = created + lifetime;
+
       const newDrop: ActiveDrop = {
         sessionId,
         name: payloadName,
         isFile,
         size: payloadSize,
-        created: Date.now(),
+        created,
         expiresAt,
         url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
         status: 'pending',
@@ -1428,6 +1481,11 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               <Tab value="auth" label="Anonymous Auth Rules" sx={{ minHeight: 32, py: 0.5, fontSize: '12px' }} />
               <Tab value="open" label="Open Capability Rules" sx={{ minHeight: 32, py: 0.5, fontSize: '12px' }} />
             </Tabs>
+            <Typography variant="caption" sx={{ display: 'block', mb: 1, color: 'var(--color-on-surface-variant)' }}>
+              {rulesTab === 'open'
+                ? 'Works out of the box with no API key; enforces 24h max TTL, strict schema/size limits, and allows cleaning up expired sessions.'
+                : 'Same strict schema/TTL rules plus requires enabling Anonymous Sign-In in Firebase Authentication and setting your Firebase Web API Key above.'}
+            </Typography>
             <Box
               component="pre"
               sx={{

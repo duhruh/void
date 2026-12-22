@@ -221,6 +221,7 @@ describe('VoidDropManager', () => {
     await vi.waitFor(() => {
       expect(onDropDelivered).toHaveBeenCalledTimes(1);
       expect(signaling.deleteSession).toHaveBeenCalledWith(drop.sessionId);
+      expect(onDropUpdate).toHaveBeenCalledWith(drop.sessionId, { remoteCleaned: true });
     });
 
     manager.destroy();
@@ -272,6 +273,7 @@ describe('VoidDropManager', () => {
     await vi.waitFor(() => {
       expect(onDropDelivered).toHaveBeenCalledTimes(1);
       expect(signaling.deleteSession).toHaveBeenCalledWith(drop.sessionId);
+      expect(onDropUpdate).toHaveBeenCalledWith(drop.sessionId, { remoteCleaned: true });
     });
 
     manager.destroy();
@@ -344,6 +346,65 @@ describe('VoidDropManager', () => {
     );
     expect(onSignalingStatus).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'auth_error' })
+    );
+    manager.destroy();
+  });
+
+  it('cleanupRemoteSession returns true on success and false on failure', async () => {
+    const signaling = makeMockSignaling();
+    const manager = new VoidDropManager({
+      signaling,
+      callbacks: { onDropUpdate: vi.fn(), onDropDelivered: vi.fn() },
+    });
+
+    expect(await manager.cleanupRemoteSession('sess-ok')).toBe(true);
+    expect(signaling.deleteSession).toHaveBeenCalledWith('sess-ok');
+
+    signaling.deleteSession.mockRejectedValueOnce(new Error('network down'));
+    expect(await manager.cleanupRemoteSession('sess-fail')).toBe(false);
+    manager.destroy();
+  });
+
+  it('sanitizes sender ICE candidates before calling postPeerCandidate', async () => {
+    const signaling = makeMockSignaling();
+    const manager = new VoidDropManager({
+      signaling,
+      callbacks: { onDropUpdate: vi.fn(), onDropDelivered: vi.fn() },
+      heartbeatIntervalMs: 60000,
+    });
+
+    const drop = makeDrop();
+    await manager.hostDrop(drop);
+
+    signaling.emitPeers({
+      peerX: { offer: { type: 'offer', sdp: 'v=0' } },
+    });
+    await vi.waitFor(() => expect(signaling.putPeerAnswer).toHaveBeenCalledTimes(1));
+
+    const pc = MockRTCPeerConnection.instances[0];
+    pc.onicecandidate?.({
+      candidate: {
+        toJSON: () => ({
+          candidate: 'candidate:1 1 udp 2122260223 10.0.0.2 5000 typ host',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+          usernameFragment: 'ufrag1',
+          extraVendorProp: 'should-be-stripped',
+          address: '10.0.0.2',
+        }),
+      },
+    });
+
+    expect(signaling.postPeerCandidate).toHaveBeenCalledWith(
+      drop.sessionId,
+      'peerX',
+      'sender',
+      {
+        candidate: 'candidate:1 1 udp 2122260223 10.0.0.2 5000 typ host',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+        usernameFragment: 'ufrag1',
+      }
     );
     manager.destroy();
   });
