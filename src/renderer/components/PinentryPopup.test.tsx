@@ -26,7 +26,7 @@ describe('PinentryPopup Component', () => {
       auto_sync_on_write: true,
       default_store: 'root',
     },
-    theme: { mode: 'dark' },
+    theme: { mode: 'dark', seasonal_effects: 'off' },
   } as any;
 
   let promptHandler: ((req: PinentryRequest) => void) | null = null;

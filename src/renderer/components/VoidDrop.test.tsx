@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import VoidDrop from './VoidDrop';
 import type { AppConfig } from '../../main/config';
@@ -355,7 +355,9 @@ describe('VoidDrop Component', () => {
     expect(await screen.findByText('Vault Shared Secret')).toBeInTheDocument();
 
     // Simulate lock-screen purge broadcasting empty list
-    onChangedCb?.([]);
+    act(() => {
+      onChangedCb?.([]);
+    });
     await waitFor(() => {
       expect(screen.queryByText('Vault Shared Secret')).not.toBeInTheDocument();
     });

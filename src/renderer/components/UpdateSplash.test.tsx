@@ -34,7 +34,7 @@ describe('UpdateSplash Component', () => {
     });
 
     await act(async () => {
-      render(<UpdateSplash isDarkMode={true} />);
+      render(<UpdateSplash isDarkMode={true} config={{ theme: { mode: 'dark', seasonal_effects: 'off' } } as any} />);
     });
 
     expect(screen.getByTestId('update-splash')).toBeInTheDocument();
@@ -57,7 +57,7 @@ describe('UpdateSplash Component', () => {
 
   it('renders checking state with Void wordmark and version pill', async () => {
     await act(async () => {
-      render(<UpdateSplash isDarkMode={true} />);
+      render(<UpdateSplash isDarkMode={true} config={{ theme: { mode: 'dark', seasonal_effects: 'off' } } as any} />);
     });
 
     expect(screen.getByTestId('update-splash')).toBeInTheDocument();
@@ -68,7 +68,7 @@ describe('UpdateSplash Component', () => {
 
   it('transitions through downloading, ready, installing, up-to-date, and error phases', async () => {
     await act(async () => {
-      render(<UpdateSplash isDarkMode={true} />);
+      render(<UpdateSplash isDarkMode={true} config={{ theme: { mode: 'dark', seasonal_effects: 'off' } } as any} />);
     });
 
     expect(statusListener).toBeTruthy();
@@ -128,7 +128,7 @@ describe('UpdateSplash Component', () => {
 
   it('shows version transition and animated loading bar during installing and post-update messages', async () => {
     await act(async () => {
-      render(<UpdateSplash isDarkMode={true} />);
+      render(<UpdateSplash isDarkMode={true} config={{ theme: { mode: 'dark', seasonal_effects: 'off' } } as any} />);
     });
 
     await act(async () => {

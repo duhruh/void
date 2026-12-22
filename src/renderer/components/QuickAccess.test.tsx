@@ -19,7 +19,7 @@ describe('QuickAccess Component', () => {
       auto_sync_on_write: true,
       default_store: 'root',
     },
-    theme: { mode: 'system' }
+    theme: { mode: 'system', seasonal_effects: 'off' }
   } as any;
 
   beforeEach(() => {

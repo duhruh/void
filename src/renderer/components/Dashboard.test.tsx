@@ -1,3 +1,5 @@
+vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?raw', () => ({ default: '' }));
+
 vi.mock('react-pdf', () => {
   return {
     Document: ({ children }: any) => <div data-testid="mock-pdf-document">{children}</div>,
@@ -37,7 +39,7 @@ describe('Dashboard Component', () => {
       auto_sync_on_write: true,
       default_store: 'root',
     },
-    theme: { mode: 'system' }
+    theme: { mode: 'system', seasonal_effects: 'off' }
   } as any;
 
   const mockSetConfig = vi.fn();
@@ -63,6 +65,7 @@ describe('Dashboard Component', () => {
 
     window.clipboard = undefined as any;
     window.vault = undefined;
+    window.windowControl = undefined as any;
     window.gopass = {
       listSecrets: vi.fn().mockResolvedValue([
         'personal/banking/chase',

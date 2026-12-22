@@ -10,6 +10,7 @@ describe('PwgenPopup Component', () => {
     application: {
       pwgen_arguments: '20 -n',
     },
+    theme: { mode: 'system', seasonal_effects: 'off' },
   } as any;
 
   beforeEach(() => {

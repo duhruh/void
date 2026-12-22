@@ -19,7 +19,7 @@ describe('QuickCreatePopup Component', () => {
       auto_sync_on_write: false,
       default_store: 'root',
     },
-    theme: { mode: 'system' },
+    theme: { mode: 'system', seasonal_effects: 'off' },
   } as any;
 
   let draftToReturn: any = {};

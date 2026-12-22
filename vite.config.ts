@@ -21,7 +21,24 @@ export default defineConfig({
   },
   test: {
     globals: true,
-    environment: 'jsdom',
+    environment: 'node',
+    environmentMatchGlobs: [
+      ['src/renderer/**/*.test.tsx', 'jsdom'],
+      ['src/renderer/utils/markdownSanitizer.test.ts', 'jsdom'],
+      ['src/renderer/seasonal/frostRenderer.test.ts', 'jsdom'],
+    ],
+    setupFiles: ['./src/test/setup.ts'],
+    testTimeout: 15000,
+    ...(process.env.CI && process.platform === 'darwin'
+      ? {
+          poolOptions: {
+            threads: {
+              minThreads: 1,
+              maxThreads: 2,
+            },
+          },
+        }
+      : {}),
     exclude: [
       '**/node_modules/**',
       '**/dist/**',
