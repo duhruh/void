@@ -9,6 +9,8 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
+      - 'scripts/capture-screenshots.js'
+      - 'scripts/generate-icons.js'
   pull_request:
     branches:
       - main
@@ -105,9 +107,9 @@ jobs:
           echo "Changed files:"
           echo "$FILES"
 
-          RELEVANT="$(printf '%s\n' "$FILES" | grep -viE '(^$|^docs/|\.md$)' || true)"
+          RELEVANT="$(printf '%s\n' "$FILES" | grep -viE '(^$|^docs/|\.md$|^scripts/(capture-screenshots|generate-icons)\.js$)' || true)"
           if [[ -z "$RELEVANT" ]]; then
-            echo "Docs/Markdown-only change detected — skipping builds and tests."
+            echo "Docs/Markdown/marketing-script-only change detected — skipping builds and tests."
             echo "app_changed=false" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -402,4 +404,4 @@ jobs:
             exit 0
           fi
 
-          echo "Docs/Markdown-only change detected — builds and tests skipped."
+          echo "Docs/Markdown/marketing-script-only change detected — builds and tests skipped."
