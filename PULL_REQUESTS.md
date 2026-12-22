@@ -44,9 +44,7 @@ Two active repository rulesets (with **no bypass actors**) enforce these guardra
   - **Restrict deletions**, **Block force pushes**, and **Require linear history**.
   - **Require a pull request before merging**: squash-only merge method, `0` required approvals (suitable for solo merging while still gating merges behind PRs), and **Require conversation resolution**.
   - **Require status checks to pass** (with **Require branches to be up to date before merging** enabled):
-    - `Build & Release on ubuntu-latest` (GitHub Actions)
-    - `Build & Release on macos-latest` (GitHub Actions)
-    - `Build & Release on windows-latest` (GitHub Actions)
+    - `CI Gate` (GitHub Actions) — enforces all three OS build/test jobs (`Build & Release on ubuntu-latest`, `Build & Release on macos-latest`, `Build & Release on windows-latest`) when non-Markdown files change, and passes immediately when a PR only touches `*.md` files.
 - **`Protect release tags`** (tag ruleset targeting `refs/tags/v*`):
   - **Restrict deletions**, **Restrict updates**, and **Block force pushes** so published release tags remain immutable.
 
@@ -152,7 +150,7 @@ Only begin this stage once the user explicitly asks to merge or confirms the PR 
 
 ### 4. Monitor CI & Pre-Merge Checks
 
-1. Watch the PR checks triggered by `.github/workflows/build-and-release.yml` across `ubuntu-latest`, `macos-latest`, and `windows-latest`:
+1. Watch the PR checks triggered by `.github/workflows/build-and-release.yml` (`CI Gate`, plus `ubuntu-latest`, `macos-latest`, and `windows-latest` on non-Markdown changes):
    ```bash
    gh pr checks -R duhruh/void <number> --watch
    ```

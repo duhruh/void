@@ -6,16 +6,59 @@ on:
       - main
     tags:
       - 'v*'
+    paths-ignore:
+      - '**/*.md'
   pull_request:
     branches:
       - main
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
+  changes:
+    name: Detect Changed Files
+    runs-on: ubuntu-latest
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+    steps:
+      - name: Check if non-Markdown files changed
+        id: filter
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "Event is ${{ github.event_name }} — running full build and tests."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          FILES="$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | .filename, (.previous_filename // empty)')"
+          if [[ -z "$FILES" ]]; then
+            echo "No changed files returned from API — failing closed and running full build and tests."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$FILES"
+
+          NON_MD="$(printf '%s\n' "$FILES" | grep -viE '\.md$' || true)"
+          if [[ -n "$NON_MD" ]]; then
+            echo "Non-Markdown files changed:"
+            echo "$NON_MD"
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Markdown-only PR detected — skipping builds and tests."
+            echo "code_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test-and-build:
     name: Build & Release on ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -203,3 +246,29 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, test-and-build]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Evaluate CI gate
+        shell: bash
+        run: |
+          if [[ "${{ needs.changes.result }}" != "success" ]]; then
+            echo "Change detection job failed (result: ${{ needs.changes.result }})."
+            exit 1
+          fi
+
+          if [[ "${{ needs.changes.outputs.code_changed }}" != "true" ]]; then
+            echo "Markdown-only change detected — builds and tests skipped."
+            exit 0
+          fi
+
+          if [[ "${{ needs.test-and-build.result }}" != "success" ]]; then
+            echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
+            exit 1
+          fi
+
+          echo "All required build & test jobs succeeded."
