@@ -255,7 +255,8 @@ describe('VoidDropManager', () => {
     MockRTCPeerConnection.instances[0].ondatachannel?.({ channel: dc1 });
     dc1.onopen?.();
 
-    await new Promise((r) => setTimeout(r, 120));
+    await vi.waitFor(() => expect(dc1.sent.length).toBeGreaterThanOrEqual(3));
+    await vi.waitFor(() => expect(dc1.readyState).toBe('closed'));
     expect(onDropDelivered).not.toHaveBeenCalled();
     expect(signaling.deleteSession).not.toHaveBeenCalled();
 

@@ -596,6 +596,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const [, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => {
+      const hasActiveDrops = activeDropsRef.current.some(
+        (d) => d.status !== 'consumed' && d.status !== 'failed'
+      );
+      if (!hasActiveDrops) {
+        return;
+      }
+
       setTick((t) => t + 1);
       const now = Date.now();
       let changed = false;

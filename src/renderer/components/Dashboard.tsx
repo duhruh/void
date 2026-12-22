@@ -67,8 +67,15 @@ import pdfWorkerRaw from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
 
 if (typeof window !== 'undefined') {
   try {
-    const blob = new Blob([pdfWorkerRaw], { type: 'application/javascript' });
-    pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(blob);
+    if (typeof URL.createObjectURL === 'function') {
+      const blob = new Blob([pdfWorkerRaw], { type: 'application/javascript' });
+      pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(blob);
+    } else {
+      pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/build/pdf.worker.min.mjs',
+        import.meta.url
+      ).toString();
+    }
   } catch (e) {
     console.error('Failed to create worker blob URL, falling back to URL:', e);
     pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -1113,7 +1120,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   const statusInfo = getStatusInfo();
-  console.log('Void TitleBar Status:', statusInfo);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden', position: 'relative' }}>
