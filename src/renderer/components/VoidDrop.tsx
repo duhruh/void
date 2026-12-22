@@ -99,6 +99,7 @@ function clearDropSecretsInMemory(d: ActiveDrop): ActiveDrop {
     preparedGpgPayload: undefined,
     signature: undefined,
     filePath: undefined,
+    fileToken: undefined,
   };
 }
 
@@ -600,6 +601,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       let changed = false;
       const manager = managerRef.current;
 
+      const expiredTokens: string[] = [];
       const next = activeDropsRef.current.map((d) => {
         if (d.status !== 'consumed' && d.status !== 'failed' && now > d.expiresAt) {
           changed = true;
@@ -611,6 +613,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           if (window.voidDrop?.remove && ramDropIdsRef.current.has(d.sessionId)) {
             ramDropIdsRef.current.delete(d.sessionId);
             window.voidDrop.remove(d.sessionId).catch(() => {});
+          }
+          if (d.fileToken) {
+            expiredTokens.push(d.fileToken);
           }
           return clearDropSecretsInMemory({
             ...d,
@@ -624,6 +629,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       if (changed) {
         activeDropsRef.current = next;
         setActiveDrops(next);
+        for (const tok of expiredTokens) {
+          releaseUnusedToken(tok, next);
+        }
         persistDrops(next);
       }
     }, 1000);
