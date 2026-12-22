@@ -1,7 +1,7 @@
-import { SecretData } from '../main/gopass';
-import { AppConfig } from '../main/config';
-import { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
-import { PinentryStatus } from '../main/pinentryInstaller';
+import type { SecretData } from '../main/gopass';
+import type { AppConfig } from '../main/config';
+import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
+import type { PinentryStatus } from '../main/pinentryInstaller';
 import type { UpdateStatus } from '../main/updater';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 
@@ -59,6 +59,8 @@ declare global {
       close(reallyQuit?: boolean): Promise<void>;
       hidePwgen(): Promise<void>;
       selectDirectory(): Promise<string | null>;
+      openExternal(url: string): Promise<boolean>;
+      getPathForFile?(file: File): string;
       onShowQuickAccess(callback: () => void): () => void;
       onShowQuickCreate(callback: (draft: QuickCreateDraft) => void): () => void;
       onDashboardAction(callback: (action: DashboardAction) => void): () => void;

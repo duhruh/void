@@ -55,7 +55,7 @@ import HolidayTesterDialog from '../seasonal/HolidayTesterDialog';
 import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule';
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
-import { marked } from 'marked';
+import { renderSafeMarkdown, isSafeExternalUrl } from '../utils/markdownSanitizer';
 import { Document, Page, pdfjs } from 'react-pdf';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeftOutlined';
 import ChevronRightIcon from '@mui/icons-material/ChevronRightOutlined';
@@ -927,7 +927,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
-      const filePath = (file as any).path;
+      const filePath = window.windowControl?.getPathForFile?.(file) || (file as any).path;
       if (filePath) {
         setPendingImportFile({
           path: filePath,
@@ -1958,6 +1958,19 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     </Typography>
                     <Box
                       className="markdown-body"
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement | null;
+                        const anchor = target?.closest?.('a') as HTMLAnchorElement | null;
+                        if (!anchor) return;
+                        const href = anchor.getAttribute('href');
+                        if (!href) return;
+                        e.preventDefault();
+                        if (isSafeExternalUrl(href)) {
+                          window.windowControl.openExternal(href).catch((err) => {
+                            console.error('Failed to open external URL:', err);
+                          });
+                        }
+                      }}
                       sx={{
                         border: '1px solid var(--color-surface-variant)',
                         borderRadius: '12px',
@@ -1968,7 +1981,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                         lineHeight: '1.6'
                       }}
                       dangerouslySetInnerHTML={{
-                        __html: marked.parse(activeSecret.rawBody || '') as string
+                        __html: renderSafeMarkdown(activeSecret.rawBody || '')
                       }}
                     />
                   </Box>

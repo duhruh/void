@@ -405,4 +405,53 @@ describe('Dashboard Component', () => {
 
     expect(await screen.findByText('Holiday Easter Eggs Tester')).toBeInTheDocument();
   });
+
+  it('resolves dropped file paths via windowControl.getPathForFile under sandbox mode', async () => {
+    const getPathForFile = vi.fn().mockReturnValue('C:\\Users\\test\\secret.pdf');
+    let actionCallback: ((action: any) => void) | null = null;
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      onDashboardAction: vi.fn((cb: any) => {
+        actionCallback = cb;
+        return vi.fn();
+      }),
+      openQuickCreate: vi.fn().mockResolvedValue(undefined),
+      getPathForFile,
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      actionCallback!({
+        action: 'create',
+        draft: {
+          type: 'website',
+          domain: 'example.com',
+          username: 'alice',
+          path: '',
+          password: 'pw',
+          metadata: {},
+        },
+      });
+    });
+
+    const pathInput = screen.getByLabelText(/Secret Path/i);
+    const dropContainer = pathInput.closest('div')?.parentElement?.parentElement as HTMLElement;
+    expect(dropContainer).toBeTruthy();
+
+    const droppedFile = new File(['binary-data'], 'secret.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      fireEvent.drop(dropContainer, {
+        dataTransfer: {
+          files: [droppedFile],
+        },
+      });
+    });
+
+    expect(getPathForFile).toHaveBeenCalledWith(droppedFile);
+    expect(pathInput).toHaveValue('secret.pdf');
+    expect(screen.getAllByText('secret.pdf').length).toBeGreaterThan(0);
+  });
 });
