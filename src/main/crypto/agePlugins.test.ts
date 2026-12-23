@@ -3,11 +3,14 @@ import {
   AGE_PLUGIN_SPECS,
   YUBIKEY_PQ_CAVEAT,
   detectAgePlugins,
+  formatC2spResponse,
+  formatC2spStanza,
   getAgePluginSpec,
   identifyIdentityPlugin,
   identifyRecipientPlugin,
   isTouchPrompt,
   parseAgePluginPromptLine,
+  parseC2spStanzas,
   type AgePluginCommandRunner,
 } from './agePlugins';
 
@@ -19,8 +22,10 @@ describe('agePlugins', () => {
     const yubikey = getAgePluginSpec('yubikey');
     expect(yubikey.binary).toBe('age-plugin-yubikey');
     expect(yubikey.pqCaveat).toBe(YUBIKEY_PQ_CAVEAT);
+    expect(yubikey.pqCaveat).toMatch(/age1tagpq1/i);
     expect(yubikey.pqCaveat).toMatch(/ML-KEM/i);
-    expect(yubikey.pqCaveat).toMatch(/PIN-protected software-hybrid/i);
+    expect(yubikey.pqCaveat).toMatch(/PIN-protected/i);
+    expect(yubikey.pqCaveat).toMatch(/touch policy/i);
   });
 
   it('identifies hardware plugin recipients and identities by prefix', () => {
@@ -136,5 +141,76 @@ describe('agePlugins', () => {
     expect(parseAgePluginPromptLine('unrelated log line')).toBeNull();
     expect(isTouchPrompt('Please tap your security key')).toBe(true);
     expect(isTouchPrompt('Regular status output')).toBe(false);
+  });
+
+  it('round-trips C2SP age-plugin multi-line stanzas and ok/fail responses', () => {
+    // request-secret with multi-line > 64 char base64 body
+    const longPrompt =
+      'Please enter the 8-digit PIN for your YubiKey OpenPGP/PIV slot to unlock the vault identity.';
+    const requestStanza = formatC2spStanza('request-secret', [], longPrompt);
+    const parsedReq = parseC2spStanzas(requestStanza, 'yubikey');
+    expect(parsedReq.remainder).toBe('');
+    expect(parsedReq.stanzas).toHaveLength(1);
+    expect(parsedReq.stanzas[0].tag).toBe('request-secret');
+    expect(parsedReq.stanzas[0].text).toBe(longPrompt);
+    expect(parsedReq.stanzas[0].prompt).toMatchObject({
+      kind: 'request-secret',
+      message: longPrompt,
+      plugin: 'yubikey',
+    });
+
+    // Exact 48-byte body -> 64-char base64 line followed by empty terminating line
+    const exact48 = 'A'.repeat(48);
+    const exactStanza = formatC2spStanza('msg', [], exact48);
+    expect(exactStanza.endsWith('\n\n')).toBe(true);
+    const parsedExact = parseC2spStanzas(exactStanza);
+    expect(parsedExact.remainder).toBe('');
+    expect(parsedExact.stanzas[0].text).toBe(exact48);
+    expect(parsedExact.stanzas[0].prompt).toMatchObject({ kind: 'msg', message: exact48 });
+
+    // confirm with base64 yes/no args and touch msg stanza in one stream
+    const yesArg = Buffer.from('Allow', 'utf8').toString('base64').replace(/=+$/, '');
+    const noArg = Buffer.from('Deny', 'utf8').toString('base64').replace(/=+$/, '');
+    const stream =
+      formatC2spStanza('confirm', [yesArg, noArg], 'Approve decryption?') +
+      formatC2spStanza('msg', [], 'Touch your YubiKey now');
+    const parsedStream = parseC2spStanzas(stream);
+    expect(parsedStream.stanzas).toHaveLength(2);
+    expect(parsedStream.stanzas[0].prompt).toMatchObject({
+      kind: 'confirm',
+      confirmLabel: 'Allow',
+      rejectLabel: 'Deny',
+      message: 'Approve decryption?',
+    });
+    expect(parsedStream.stanzas[1].prompt).toMatchObject({
+      kind: 'touch',
+      message: 'Touch your YubiKey now',
+      plugin: 'yubikey',
+    });
+
+    // Responses: ok with secret body, ok with arg, fail
+    const okSecret = formatC2spResponse({ kind: 'ok', body: '123456' });
+    const parsedOkSecret = parseC2spStanzas(okSecret);
+    expect(parsedOkSecret.stanzas[0]).toMatchObject({ tag: 'ok', args: [], text: '123456' });
+
+    const okYes = formatC2spResponse({ kind: 'ok', args: ['yes'] });
+    expect(okYes).toBe('-> ok yes\n\n');
+    expect(parseC2spStanzas(okYes).stanzas[0]).toMatchObject({ tag: 'ok', args: ['yes'], text: '' });
+
+    const fail = formatC2spResponse({ kind: 'fail' });
+    expect(fail).toBe('-> fail\n\n');
+    expect(parseC2spStanzas(fail).stanzas[0]).toMatchObject({ tag: 'fail', args: [], text: '' });
+
+    // Streaming partial stanza returns remainder without throwing
+    const partial = '-> request-secret\n' + Buffer.from('Enter PIN', 'utf8').toString('base64').replace(/=+$/, '');
+    const partialResult = parseC2spStanzas(partial);
+    expect(partialResult.stanzas).toHaveLength(0);
+    expect(partialResult.remainder).toBe(partial);
+
+    // Rejects malformed stanza headers and non-base64 body lines
+    expect(() => parseC2spStanzas('not-a-stanza\n\n')).toThrow(/Malformed C2SP/i);
+    expect(() => parseC2spStanzas('-> msg\n!!!invalid!!!\n\n')).toThrow(/non-base64/i);
+    expect(() => parseC2spStanzas(`-> msg\n${'a'.repeat(65)}\n\n`)).toThrow(/exceeds 64/i);
+    expect(() => formatC2spStanza('ok', ['bad arg'])).toThrow(/Invalid C2SP/i);
   });
 });

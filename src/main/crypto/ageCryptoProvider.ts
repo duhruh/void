@@ -1,7 +1,9 @@
 import { execFile, spawn } from 'child_process';
 import { randomBytes } from 'crypto';
+import type { Stats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { CryptoProviderError } from '../core/errors';
 import type {
   AccessContext,
@@ -43,6 +45,9 @@ export interface AgeSpawnOptions {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   timeoutMs?: number;
+  killGraceMs?: number;
+  maxStdoutBytes?: number;
+  maxStderrBytes?: number;
   onStderrLine?: (line: string) => void;
 }
 
@@ -52,6 +57,7 @@ export interface AgeSpawnResult {
   stderr: string;
   timedOut?: boolean;
   aborted?: boolean;
+  outputLimitExceeded?: 'stdout' | 'stderr';
   error?: NodeJS.ErrnoException;
 }
 
@@ -71,6 +77,7 @@ export interface AgeFsDeps {
   unlink: (filePath: string) => Promise<void>;
   mkdir: (dirPath: string, options: { recursive: boolean }) => Promise<string | undefined>;
   exists: (filePath: string) => Promise<boolean>;
+  stat: (filePath: string) => Promise<Pick<Stats, 'isFile'>>;
 }
 
 export interface AgeCryptoProviderConfig {
@@ -82,6 +89,8 @@ export interface AgeCryptoProviderConfig {
   encryptTimeoutMs?: number;
   decryptTimeoutMs?: number;
   probeTimeoutMs?: number;
+  maxStdoutBytes?: number;
+  maxStderrBytes?: number;
   runner?: AgeCommandRunner;
   pluginDetector?: (deps?: DetectAgePluginsDeps) => Promise<AgePluginInfo[]>;
   fsDeps?: Partial<AgeFsDeps>;
@@ -91,6 +100,10 @@ export interface AgeCryptoProviderConfig {
 const DEFAULT_PROBE_TIMEOUT_MS = 5000;
 const DEFAULT_ENCRYPT_TIMEOUT_MS = 30_000;
 const DEFAULT_DECRYPT_TIMEOUT_MS = 60_000;
+export const DEFAULT_MAX_STDOUT_BYTES = 52 * 1024 * 1024; // 52 MiB
+export const DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024; // 1 MiB
+export const DEFAULT_SIGKILL_GRACE_MS = 2000;
+const MAX_INLINE_RECIPIENT_ARGS_BYTES = 16 * 1024; // Stay safely under Windows 32 KB CreateProcess limit.
 
 export function zeroizeBuffer(buf: Uint8Array | Buffer | null | undefined): void {
   if (!buf || buf.byteLength === 0) {
@@ -113,6 +126,7 @@ const defaultFsDeps: AgeFsDeps = {
       return false;
     }
   },
+  stat: (filePath) => fs.stat(filePath),
 };
 
 function mergeFsDeps(overrides?: Partial<AgeFsDeps>): AgeFsDeps {
@@ -158,11 +172,15 @@ function defaultExec(
   });
 }
 
-function defaultSpawn(
+export function defaultSpawn(
   binary: string,
   args: string[],
   options: AgeSpawnOptions
 ): Promise<AgeSpawnResult> {
+  const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES;
+  const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
+  const killGraceMs = options.killGraceMs ?? DEFAULT_SIGKILL_GRACE_MS;
+
   return new Promise((resolve) => {
     const child = spawn(binary, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -171,16 +189,31 @@ function defaultSpawn(
     });
 
     const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
     const stderrChunks: string[] = [];
+    let stderrBytes = 0;
+    const stderrDecoder = new StringDecoder('utf8');
     let stderrRemainder = '';
     let settled = false;
     let timedOut = false;
     let aborted = false;
+    let outputLimitExceeded: 'stdout' | 'stderr' | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let killed = false;
+
+    const zeroizeStdoutChunks = (): void => {
+      for (const chunk of stdoutChunks) {
+        zeroizeBuffer(chunk);
+      }
+      stdoutChunks.length = 0;
+      stdoutBytes = 0;
+    };
 
     const finish = (result: AgeSpawnResult): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       if (options.signal && onAbort) {
         options.signal.removeEventListener('abort', onAbort);
       }
@@ -188,10 +221,24 @@ function defaultSpawn(
     };
 
     const killChild = (): void => {
+      if (killed) return;
+      killed = true;
       try {
         child.kill('SIGTERM');
       } catch {
         // Process already exited.
+      }
+      if (killGraceMs >= 0 && !settled) {
+        killTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }, killGraceMs);
+        if (typeof killTimer.unref === 'function') {
+          killTimer.unref();
+        }
       }
     };
 
@@ -218,49 +265,104 @@ function defaultSpawn(
     }
 
     child.stdout.on('data', (chunk: Buffer) => {
+      if (outputLimitExceeded === 'stdout') {
+        zeroizeBuffer(chunk);
+        return;
+      }
+      if (stdoutBytes + chunk.byteLength > maxStdoutBytes) {
+        outputLimitExceeded = 'stdout';
+        zeroizeBuffer(chunk);
+        zeroizeStdoutChunks();
+        killChild();
+        return;
+      }
       stdoutChunks.push(chunk);
+      stdoutBytes += chunk.byteLength;
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      stderrChunks.push(text);
-      if (options.onStderrLine) {
-        stderrRemainder += text;
-        const lines = stderrRemainder.split(/\r?\n/);
-        stderrRemainder = lines.pop() ?? '';
-        for (const line of lines) {
-          options.onStderrLine(line);
+      if (outputLimitExceeded === 'stderr') {
+        return;
+      }
+      const nextBytes = stderrBytes + chunk.byteLength;
+      const effectiveChunk =
+        nextBytes > maxStderrBytes
+          ? chunk.subarray(0, Math.max(0, maxStderrBytes - stderrBytes))
+          : chunk;
+      stderrBytes += effectiveChunk.byteLength;
+
+      if (effectiveChunk.byteLength > 0) {
+        const text = stderrDecoder.write(effectiveChunk);
+        if (text.length > 0) {
+          stderrChunks.push(text);
+          if (options.onStderrLine) {
+            stderrRemainder += text;
+            const lines = stderrRemainder.split(/\r?\n/);
+            stderrRemainder = lines.pop() ?? '';
+            for (const line of lines) {
+              options.onStderrLine(line);
+            }
+          }
         }
+      }
+
+      if (nextBytes > maxStderrBytes) {
+        outputLimitExceeded = 'stderr';
+        stderrRemainder = '';
+        zeroizeStdoutChunks();
+        killChild();
       }
     });
 
     child.on('error', (error: NodeJS.ErrnoException) => {
-      for (const chunk of stdoutChunks) {
-        zeroizeBuffer(chunk);
-      }
+      zeroizeStdoutChunks();
       finish({
         exitCode: 1,
         stdout: new Uint8Array(0),
         stderr: stderrChunks.join(''),
         timedOut,
         aborted,
+        ...(outputLimitExceeded ? { outputLimitExceeded } : {}),
         error,
       });
     });
 
     child.on('close', (code) => {
-      if (options.onStderrLine && stderrRemainder.length > 0) {
+      const trailing = stderrDecoder.end();
+      if (trailing.length > 0 && outputLimitExceeded !== 'stderr') {
+        stderrChunks.push(trailing);
+        if (options.onStderrLine) {
+          stderrRemainder += trailing;
+        }
+      }
+      if (options.onStderrLine && stderrRemainder.length > 0 && outputLimitExceeded !== 'stderr') {
         options.onStderrLine(stderrRemainder);
         stderrRemainder = '';
       }
-      const total = stdoutChunks.reduce((sum, c) => sum + c.byteLength, 0);
-      const combined = new Uint8Array(total);
+
+      if (outputLimitExceeded) {
+        zeroizeStdoutChunks();
+        finish({
+          exitCode: code ?? 1,
+          stdout: new Uint8Array(0),
+          stderr: stderrChunks.join(''),
+          timedOut,
+          aborted,
+          outputLimitExceeded,
+        });
+        return;
+      }
+
+      const combined = new Uint8Array(stdoutBytes);
       let offset = 0;
       for (const chunk of stdoutChunks) {
         combined.set(chunk, offset);
         offset += chunk.byteLength;
         zeroizeBuffer(chunk);
       }
+      stdoutChunks.length = 0;
+      stdoutBytes = 0;
+
       finish({
         exitCode: code ?? 1,
         stdout: combined,
@@ -286,15 +388,23 @@ const defaultCommandRunner: AgeCommandRunner = {
   spawn: defaultSpawn,
 };
 
-function parseSemver(version: string | undefined): [number, number, number] | null {
+interface ParsedSemver {
+  tuple: [number, number, number];
+  prerelease?: string;
+}
+
+function parseSemver(version: string | undefined): ParsedSemver | null {
   if (!version) {
     return null;
   }
-  const match = version.match(/v?(\d+)\.(\d+)(?:\.(\d+))?/);
+  const match = version.match(/v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/);
   if (!match) {
     return null;
   }
-  return [Number(match[1]), Number(match[2]), Number(match[3] ?? '0')];
+  return {
+    tuple: [Number(match[1]), Number(match[2]), Number(match[3] ?? '0')],
+    ...(match[4] ? { prerelease: match[4] } : {}),
+  };
 }
 
 function compareSemver(a: [number, number, number], b: [number, number, number]): number {
@@ -308,6 +418,26 @@ function extractVersion(output: string): string | undefined {
   return match ? match[1] : undefined;
 }
 
+const PQ_HELP_TOKEN_RE = /\b(age1pq1|ml-?kem[-_ ]?768|mlkem768x25519|post-quantum)\b/i;
+const PQ_HELP_NEGATED_BEFORE_RE =
+  /(?:\bnon-|\b(?:no|not|without|lack(?:s|ing)?|disable[sd]?|does\s+not\s+support|doesn't\s+support|don't\s+support|unsupported)\s+(?:\w+\s+){0,2})(?:age1pq1|ml-?kem[-_ ]?768|mlkem768x25519|post-quantum)\b/i;
+const PQ_HELP_NEGATED_AFTER_RE =
+  /\b(?:age1pq1|ml-?kem[-_ ]?768|mlkem768x25519|post-quantum)\b(?:\s+\w+){0,3}\s+(?:not\s+supported|unsupported|disabled|unavailable)\b/i;
+
+function helpTextAdvertisesPQ(helpText: string, requireExplicitAge1pq1 = false): boolean {
+  const tokenRe = requireExplicitAge1pq1 ? /\bage1pq1\b/i : PQ_HELP_TOKEN_RE;
+  for (const line of helpText.split(/\r?\n/)) {
+    if (!tokenRe.test(line)) {
+      continue;
+    }
+    if (PQ_HELP_NEGATED_BEFORE_RE.test(line) || PQ_HELP_NEGATED_AFTER_RE.test(line)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * Determines whether the detected `age`/`rage` binary version natively supports
  * hybrid post-quantum recipients (`age1pq1...`, ML-KEM-768 + X25519).
@@ -317,31 +447,50 @@ export function supportsAgePQVersion(
   version?: string,
   helpText?: string
 ): boolean {
-  if (helpText && /\b(age1pq1|ml-?kem[-_ ]?768|mlkem768x25519|post-quantum)\b/i.test(helpText)) {
+  const parsed = parseSemver(version);
+  const baseName = path.basename(binary).toLowerCase().replace(/\.exe$/, '');
+
+  // Treat prerelease builds at the exact PQ floor carefully: require explicit age1pq1 in helpText.
+  if (parsed?.prerelease) {
+    const floor: [number, number, number] | null =
+      baseName === 'age' ? [1, 3, 0] : baseName === 'rage' ? [0, 13, 0] : null;
+    if (floor && compareSemver(parsed.tuple, floor) === 0) {
+      return Boolean(helpText && helpTextAdvertisesPQ(helpText, true));
+    }
+  }
+
+  if (helpText && helpTextAdvertisesPQ(helpText)) {
     return true;
   }
-  const parsed = parseSemver(version);
   if (!parsed) {
     return false;
   }
-  const baseName = path.basename(binary).toLowerCase().replace(/\.exe$/, '');
   if (baseName === 'age') {
-    return compareSemver(parsed, [1, 3, 0]) >= 0;
+    const cmp = compareSemver(parsed.tuple, [1, 3, 0]);
+    return cmp > 0 || (cmp === 0 && !parsed.prerelease);
   }
   if (baseName === 'rage') {
-    return compareSemver(parsed, [0, 12, 0]) >= 0;
+    const cmp = compareSemver(parsed.tuple, [0, 13, 0]);
+    return cmp > 0 || (cmp === 0 && !parsed.prerelease);
   }
   return false;
 }
 
-const VALID_RECIPIENT_BODY = /^[a-z0-9]{4,}$/;
+// Strict lowercase bech32 charset (BIP-173): excludes 1, b, i, o.
+const VALID_RECIPIENT_BODY = /^[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{4,}$/;
+const CONTROL_CHARS_RE = /[\r\n\0]/;
+
+function isValidBech32Case(value: string): boolean {
+  return value === value.toLowerCase() || value === value.toUpperCase();
+}
 
 /**
  * Parses a single line from an `.age-recipients` file into a structured `RecipientInfo`.
  * Ignores blank lines and `#` comment lines; supports inline trailing comments (`# label`).
+ * Enforces strict bech32 charset and BIP-173 single-case normalization.
  */
 export function parseAgeRecipient(line: string): RecipientInfo | null {
-  if (typeof line !== 'string') {
+  if (typeof line !== 'string' || CONTROL_CHARS_RE.test(line)) {
     return null;
   }
   const trimmed = line.trim();
@@ -360,12 +509,42 @@ export function parseAgeRecipient(line: string): RecipientInfo | null {
     }
   }
 
-  if (!recipientPart || /\s/.test(recipientPart)) {
+  if (!recipientPart || /\s/.test(recipientPart) || !isValidBech32Case(recipientPart)) {
     return null;
   }
 
   const normalized = recipientPart.toLowerCase();
   const labelProp = label ? { label } : {};
+
+  if (normalized.startsWith('age1tagpq1')) {
+    const body = normalized.slice('age1tagpq1'.length);
+    if (!VALID_RECIPIENT_BODY.test(body)) {
+      return null;
+    }
+    return {
+      id: normalized,
+      ...labelProp,
+      kind: 'age-pq',
+      algorithm: 'mlkem768-p256-tag',
+      isPostQuantum: true,
+      isHardwareBacked: true,
+    };
+  }
+
+  if (normalized.startsWith('age1tag1')) {
+    const body = normalized.slice('age1tag1'.length);
+    if (!VALID_RECIPIENT_BODY.test(body)) {
+      return null;
+    }
+    return {
+      id: normalized,
+      ...labelProp,
+      kind: 'age-plugin',
+      algorithm: 'p256-tag',
+      isPostQuantum: false,
+      isHardwareBacked: true,
+    };
+  }
 
   if (normalized.startsWith('age1pq1')) {
     const body = normalized.slice('age1pq1'.length);
@@ -373,7 +552,7 @@ export function parseAgeRecipient(line: string): RecipientInfo | null {
       return null;
     }
     return {
-      id: recipientPart,
+      id: normalized,
       ...labelProp,
       kind: 'age-pq',
       algorithm: 'mlkem768-x25519',
@@ -390,7 +569,7 @@ export function parseAgeRecipient(line: string): RecipientInfo | null {
       return null;
     }
     return {
-      id: recipientPart,
+      id: normalized,
       ...labelProp,
       kind: 'age-plugin',
       algorithm: pluginName,
@@ -405,7 +584,7 @@ export function parseAgeRecipient(line: string): RecipientInfo | null {
       return null;
     }
     return {
-      id: recipientPart,
+      id: normalized,
       ...labelProp,
       kind: 'age',
       algorithm: 'x25519',
@@ -415,6 +594,28 @@ export function parseAgeRecipient(line: string): RecipientInfo | null {
   }
 
   return null;
+}
+
+function validateRecipientForSerialization(recipient: RecipientInfo): RecipientInfo {
+  if (!recipient || typeof recipient.id !== 'string') {
+    throw new CryptoProviderError('Invalid age recipient: missing id.');
+  }
+  if (CONTROL_CHARS_RE.test(recipient.id) || recipient.id.includes('#') || /\s/.test(recipient.id)) {
+    throw new CryptoProviderError('Invalid age recipient: contains disallowed whitespace, comment, or control characters.');
+  }
+  if (recipient.label !== undefined) {
+    if (typeof recipient.label !== 'string' || CONTROL_CHARS_RE.test(recipient.label)) {
+      throw new CryptoProviderError('Invalid age recipient label: must not contain newline or NUL characters.');
+    }
+  }
+  const parsed = parseAgeRecipient(recipient.id);
+  if (!parsed) {
+    throw new CryptoProviderError(`Invalid age recipient: ${recipient.id}`);
+  }
+  return {
+    ...parsed,
+    ...(recipient.label ? { label: recipient.label } : {}),
+  };
 }
 
 export function parseAgeRecipientsFile(content: string): RecipientInfo[] {
@@ -434,9 +635,10 @@ export function parseAgeRecipientsFile(content: string): RecipientInfo[] {
 }
 
 export function formatAgeRecipientsFile(recipients: RecipientInfo[]): string {
-  const lines = recipients.map((recipient) =>
-    recipient.label ? `${recipient.id} # ${recipient.label}` : recipient.id
-  );
+  const lines = recipients.map((recipient) => {
+    const validated = validateRecipientForSerialization(recipient);
+    return validated.label ? `${validated.id} # ${validated.label}` : validated.id;
+  });
   return `${lines.join('\n')}\n`;
 }
 
@@ -457,18 +659,13 @@ export async function writeRecipientsFile(
   if (!Array.isArray(recipients) || recipients.length === 0) {
     throw new CryptoProviderError('Cannot write an empty .age-recipients file.');
   }
-  for (const recipient of recipients) {
-    if (!parseAgeRecipient(recipient.id)) {
-      throw new CryptoProviderError(`Invalid age recipient: ${recipient.id}`);
-    }
-  }
+  const content = formatAgeRecipientsFile(recipients);
 
   const fsDeps = mergeFsDeps(fsDepsOverrides);
   const dir = path.dirname(filePath);
   await fsDeps.mkdir(dir, { recursive: true });
 
   const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(8).toString('hex')}`;
-  const content = formatAgeRecipientsFile(recipients);
 
   try {
     await fsDeps.writeFile(tmpPath, content, 'utf8');
@@ -500,6 +697,8 @@ export class AgeCryptoProvider implements CryptoProvider {
   private readonly encryptTimeoutMs: number;
   private readonly decryptTimeoutMs: number;
   private readonly probeTimeoutMs: number;
+  private readonly maxStdoutBytes: number;
+  private readonly maxStderrBytes: number;
   private readonly platform: NodeJS.Platform;
   private promptHandler?: AgePromptHandler;
   private cachedBinaryInfo: AgeBinaryInfo | null = null;
@@ -513,6 +712,8 @@ export class AgeCryptoProvider implements CryptoProvider {
     this.encryptTimeoutMs = config.encryptTimeoutMs ?? DEFAULT_ENCRYPT_TIMEOUT_MS;
     this.decryptTimeoutMs = config.decryptTimeoutMs ?? DEFAULT_DECRYPT_TIMEOUT_MS;
     this.probeTimeoutMs = config.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    this.maxStdoutBytes = config.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES;
+    this.maxStderrBytes = config.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
     this.runner = config.runner ?? defaultCommandRunner;
     this.pluginDetector = config.pluginDetector ?? detectAgePlugins;
     this.fsDeps = mergeFsDeps(config.fsDeps);
@@ -595,14 +796,7 @@ export class AgeCryptoProvider implements CryptoProvider {
       throw new CryptoProviderError('At least one age recipient is required to encrypt.');
     }
 
-    const validatedRecipients: RecipientInfo[] = [];
-    for (const recipient of recipients) {
-      const parsed = parseAgeRecipient(recipient.id);
-      if (!parsed) {
-        throw new CryptoProviderError(`Invalid age recipient: ${recipient.id}`);
-      }
-      validatedRecipients.push(parsed);
-    }
+    const validatedRecipients = recipients.map((recipient) => validateRecipientForSerialization(recipient));
 
     const binaryInfo = await this.detectBinary();
     if (!binaryInfo.available || !binaryInfo.binary) {
@@ -618,24 +812,99 @@ export class AgeCryptoProvider implements CryptoProvider {
       );
     }
 
+    const inlineArgsBytes = validatedRecipients.reduce((sum, r) => sum + r.id.length + 4, 0);
+    if (inlineArgsBytes > MAX_INLINE_RECIPIENT_ARGS_BYTES) {
+      // Avoid OS argv limits (e.g., Windows 32 KB CreateProcess limit with 16+ ~2 KB age1pq1 keys).
+      const os = await import('os');
+      const tmpRecipientsPath = path.join(
+        os.tmpdir(),
+        `void-age-recipients-${process.pid}-${randomBytes(8).toString('hex')}.txt`
+      );
+      try {
+        await this.fsDeps.writeFile(tmpRecipientsPath, formatAgeRecipientsFile(validatedRecipients), 'utf8');
+        return await this.runEncrypt(binaryInfo.binary, ['--encrypt', '-R', tmpRecipientsPath], plaintext);
+      } finally {
+        try {
+          await this.fsDeps.unlink(tmpRecipientsPath);
+        } catch {
+          // Best-effort cleanup of public-key recipients file.
+        }
+      }
+    }
+
     const args = [
       '--encrypt',
       ...validatedRecipients.flatMap((recipient) => ['-r', recipient.id]),
     ];
+    return this.runEncrypt(binaryInfo.binary, args, plaintext);
+  }
 
+  /**
+   * Encrypts plaintext using an on-disk `.age-recipients` file via `-R <path>`,
+   * avoiding OS command-line length limits (e.g. Windows 32 KB `argv` limit with
+   * ~16+ ~2,000-char `age1pq1...` recipients).
+   */
+  async encryptWithRecipientsFile(
+    plaintext: Uint8Array,
+    recipientsFilePath: string
+  ): Promise<Uint8Array> {
+    if (typeof recipientsFilePath !== 'string' || CONTROL_CHARS_RE.test(recipientsFilePath)) {
+      throw new CryptoProviderError('Invalid recipients file path.');
+    }
+    const trimmedPath = recipientsFilePath.trim();
+    if (!trimmedPath || trimmedPath === '-' || trimmedPath.startsWith('-')) {
+      throw new CryptoProviderError('Invalid recipients file path: must not be empty or start with "-".');
+    }
+
+    const recipients = await this.readRecipients(trimmedPath);
+    if (recipients.length === 0) {
+      throw new CryptoProviderError(`No valid recipients found in ${trimmedPath}.`);
+    }
+
+    const binaryInfo = await this.detectBinary();
+    if (!binaryInfo.available || !binaryInfo.binary) {
+      throw new CryptoProviderError(
+        'No age-compatible binary (age or rage) was found on PATH. Install age v1.3+ for hybrid PQ support.'
+      );
+    }
+
+    const hasPQRecipient = recipients.some((r) => r.kind === 'age-pq');
+    if (hasPQRecipient && !binaryInfo.supportsPQ) {
+      throw new CryptoProviderError(
+        `Detected ${binaryInfo.binary}${binaryInfo.version ? ` v${binaryInfo.version}` : ''} does not support hybrid post-quantum recipients (age1pq1...). Upgrade to age v1.3+ or a PQ-capable rage build.`
+      );
+    }
+
+    return this.runEncrypt(binaryInfo.binary, ['--encrypt', '-R', trimmedPath], plaintext);
+  }
+
+  private async runEncrypt(
+    binary: string,
+    args: string[],
+    plaintext: Uint8Array
+  ): Promise<Uint8Array> {
     const transientPlaintext = new Uint8Array(plaintext.byteLength);
     transientPlaintext.set(plaintext);
 
     try {
-      const result = await this.runner.spawn(binaryInfo.binary, args, {
+      const result = await this.runner.spawn(binary, args, {
         stdin: transientPlaintext,
         timeoutMs: this.encryptTimeoutMs,
+        maxStdoutBytes: this.maxStdoutBytes,
+        maxStderrBytes: this.maxStderrBytes,
       });
+
+      if (result.outputLimitExceeded) {
+        zeroizeBuffer(result.stdout);
+        throw new CryptoProviderError(
+          `age encryption aborted: ${result.outputLimitExceeded} output exceeded maximum limit.`
+        );
+      }
 
       if (result.error?.code === 'ENOENT') {
         zeroizeBuffer(result.stdout);
         throw new CryptoProviderError(
-          `Encryption binary '${binaryInfo.binary}' could not be executed.`,
+          `Encryption binary '${binary}' could not be executed.`,
           result.error
         );
       }
@@ -666,14 +935,65 @@ export class AgeCryptoProvider implements CryptoProvider {
     }
   }
 
+  private async validateIdentityArg(identity: IdentityRef): Promise<string> {
+    if (!identity || typeof identity.id !== 'string') {
+      throw new CryptoProviderError('A valid age identity reference is required to decrypt.');
+    }
+
+    const raw = identity.metadata?.identityFile ?? identity.id;
+    if (typeof raw !== 'string') {
+      throw new CryptoProviderError('A valid age identity reference is required to decrypt.');
+    }
+    if (CONTROL_CHARS_RE.test(raw) || CONTROL_CHARS_RE.test(identity.id)) {
+      throw new CryptoProviderError('Invalid age identity: control characters are not allowed.');
+    }
+
+    const identityArg = raw.trim();
+    if (identityArg.length === 0) {
+      throw new CryptoProviderError('A valid age identity reference is required to decrypt.');
+    }
+    if (identityArg === '-' || identityArg.startsWith('-')) {
+      throw new CryptoProviderError(
+        `Invalid age identity '${identityArg}': values starting with '-' are rejected to prevent flag injection.`
+      );
+    }
+    if (identityArg.toLowerCase().startsWith('plugin:')) {
+      throw new CryptoProviderError(
+        `Synthetic plugin reference '${identityArg}' is not a decryptable identity file. Configure an identity or plugin stub file path.`
+      );
+    }
+    if (identityArg.toUpperCase().startsWith('AGE-SECRET-KEY-')) {
+      throw new CryptoProviderError(
+        'Inline AGE-SECRET-KEY-* values cannot be passed to age -i (would expose private key in process argv). Store the key in a file with 0600 permissions.'
+      );
+    }
+    if (identityArg.toUpperCase().startsWith('AGE-PLUGIN-')) {
+      const isFile = await this.isExistingRegularFile(identityArg);
+      if (!isFile) {
+        throw new CryptoProviderError(
+          `Inline AGE-PLUGIN-* identity '${identityArg}' does not resolve to an existing regular file on disk.`
+        );
+      }
+    }
+
+    return identityArg;
+  }
+
+  private async isExistingRegularFile(filePath: string): Promise<boolean> {
+    try {
+      const st = await this.fsDeps.stat(filePath);
+      return st.isFile();
+    } catch {
+      return false;
+    }
+  }
+
   async decrypt(
     ciphertext: Uint8Array,
     identity: IdentityRef,
     ctx: AccessContext = {}
   ): Promise<Uint8Array> {
-    if (!identity || typeof identity.id !== 'string' || identity.id.trim().length === 0) {
-      throw new CryptoProviderError('A valid age identity reference is required to decrypt.');
-    }
+    const identityArg = await this.validateIdentityArg(identity);
 
     if (ctx.signal?.aborted) {
       throw new CryptoProviderError('age decryption was aborted before starting.');
@@ -686,7 +1006,6 @@ export class AgeCryptoProvider implements CryptoProvider {
       );
     }
 
-    const identityArg = identity.metadata?.identityFile?.trim() || identity.id.trim();
     const args = ['--decrypt', '-i', identityArg];
 
     const transientCiphertext = new Uint8Array(ciphertext.byteLength);
@@ -699,30 +1018,65 @@ export class AgeCryptoProvider implements CryptoProvider {
     }
 
     let promptRejected = false;
+    let unsupportedPromptKind: 'request-secret' | 'confirm' | undefined;
     let promptError: unknown;
-    const pendingPrompts: Promise<void>[] = [];
+    let promptChain: Promise<void> = Promise.resolve();
+
+    const failUnsupportedInteractive = (kind: 'request-secret' | 'confirm'): void => {
+      if (!unsupportedPromptKind) {
+        unsupportedPromptKind = kind;
+      }
+      abortController.abort();
+    };
 
     const onStderrLine = (line: string): void => {
-      if (!this.promptHandler) {
-        return;
-      }
       const pluginHint = identity.plugin ?? identifyIdentityPlugin(identity.id) ?? undefined;
       const parsedPrompt = parseAgePluginPromptLine(line, pluginHint);
       if (!parsedPrompt) {
         return;
       }
-      const task = this.promptHandler(parsedPrompt, abortController.signal)
-        .then((response) => {
-          if (parsedPrompt.kind === 'confirm' && response?.accepted === false) {
-            promptRejected = true;
+
+      // Never silently discard secrets or hang waiting on stdin: headless `age` stderr
+      // has no interactive C2SP plugin host or AGE_PASSPHRASE_FD transport.
+      if (parsedPrompt.kind === 'request-secret') {
+        failUnsupportedInteractive('request-secret');
+        return;
+      }
+
+      if (parsedPrompt.kind === 'confirm') {
+        if (!this.promptHandler) {
+          failUnsupportedInteractive('confirm');
+          return;
+        }
+        promptChain = promptChain.then(async () => {
+          try {
+            const response = await this.promptHandler!(parsedPrompt, abortController.signal);
+            if (response?.accepted === false) {
+              promptRejected = true;
+              abortController.abort();
+              return;
+            }
+            failUnsupportedInteractive('confirm');
+          } catch (err) {
+            promptError = err;
             abortController.abort();
           }
-        })
-        .catch((err) => {
+        });
+        return;
+      }
+
+      if (!this.promptHandler) {
+        return;
+      }
+
+      promptChain = promptChain.then(async () => {
+        try {
+          await this.promptHandler!(parsedPrompt, abortController.signal);
+        } catch (err) {
           promptError = err;
           abortController.abort();
-        });
-      pendingPrompts.push(task);
+        }
+      });
     };
 
     try {
@@ -730,21 +1084,36 @@ export class AgeCryptoProvider implements CryptoProvider {
         stdin: transientCiphertext,
         signal: abortController.signal,
         timeoutMs: this.decryptTimeoutMs,
+        maxStdoutBytes: this.maxStdoutBytes,
+        maxStderrBytes: this.maxStderrBytes,
         onStderrLine,
       });
 
-      if (pendingPrompts.length > 0) {
-        await Promise.allSettled(pendingPrompts);
-      }
+      await promptChain;
 
       if (promptRejected) {
         zeroizeBuffer(result.stdout);
         throw new CryptoProviderError('Decryption cancelled: plugin confirmation was rejected.');
       }
 
+      if (unsupportedPromptKind) {
+        zeroizeBuffer(result.stdout);
+        throw new CryptoProviderError(
+          `Interactive age prompt ('${unsupportedPromptKind}') cannot be answered over headless stderr. ` +
+            'Use Void Gatekeeper (C2SP plugin host / AGE_PASSPHRASE_FD) or a hardware plugin stub with a TTY.'
+        );
+      }
+
       if (promptError !== undefined) {
         zeroizeBuffer(result.stdout);
         throw new CryptoProviderError('age plugin prompt handler failed.', promptError);
+      }
+
+      if (result.outputLimitExceeded) {
+        zeroizeBuffer(result.stdout);
+        throw new CryptoProviderError(
+          `age decryption aborted: ${result.outputLimitExceeded} output exceeded maximum limit.`
+        );
       }
 
       if (result.error?.code === 'ENOENT') {
@@ -788,6 +1157,15 @@ export class AgeCryptoProvider implements CryptoProvider {
     }
   }
 
+  async detectPlugins(): Promise<AgePluginInfo[]> {
+    return this.pluginDetector({ platform: this.platform });
+  }
+
+  async listAvailablePlugins(): Promise<AgePluginInfo[]> {
+    const plugins = await this.detectPlugins();
+    return plugins.filter((p) => p.available);
+  }
+
   async listIdentities(): Promise<IdentityRef[]> {
     const identities: IdentityRef[] = [];
     const seen = new Set<string>();
@@ -799,6 +1177,15 @@ export class AgeCryptoProvider implements CryptoProvider {
     };
 
     for (const identityPath of this.identityPaths) {
+      if (
+        !identityPath ||
+        CONTROL_CHARS_RE.test(identityPath) ||
+        identityPath.trim().startsWith('-') ||
+        identityPath.trim().toLowerCase().startsWith('plugin:') ||
+        identityPath.trim().toUpperCase().startsWith('AGE-SECRET-KEY-')
+      ) {
+        continue;
+      }
       const exists = await this.fsDeps.exists(identityPath);
       if (!exists) {
         continue;
@@ -812,30 +1199,26 @@ export class AgeCryptoProvider implements CryptoProvider {
     }
 
     for (const pluginIdentity of this.pluginIdentities) {
-      const pluginName = identifyIdentityPlugin(pluginIdentity);
-      add({
-        id: pluginIdentity,
-        label: pluginName ? `age-plugin-${pluginName}` : pluginIdentity,
-        provider: 'age',
-        ...(pluginName ? { plugin: pluginName, isHardwareBacked: true } : {}),
-      });
-    }
-
-    const plugins = await this.pluginDetector({ platform: this.platform });
-    for (const plugin of plugins) {
-      if (!plugin.available) {
+      if (
+        !pluginIdentity ||
+        CONTROL_CHARS_RE.test(pluginIdentity) ||
+        pluginIdentity.trim().startsWith('-') ||
+        pluginIdentity.trim().toLowerCase().startsWith('plugin:') ||
+        pluginIdentity.trim().toUpperCase().startsWith('AGE-SECRET-KEY-')
+      ) {
         continue;
       }
+      const exists = await this.fsDeps.exists(pluginIdentity);
+      if (!exists) {
+        continue;
+      }
+      const pluginName = identifyIdentityPlugin(path.basename(pluginIdentity));
       add({
-        id: `plugin:${plugin.name}`,
-        label: plugin.binary,
+        id: pluginIdentity,
+        label: pluginName ? `age-plugin-${pluginName}` : path.basename(pluginIdentity),
         provider: 'age',
-        plugin: plugin.name,
-        isHardwareBacked: true,
-        metadata: {
-          binary: plugin.binary,
-          ...(plugin.version ? { version: plugin.version } : {}),
-        },
+        ...(pluginName ? { plugin: pluginName, isHardwareBacked: true } : {}),
+        metadata: { identityFile: pluginIdentity },
       });
     }
 
@@ -873,11 +1256,11 @@ export class AgeCryptoProvider implements CryptoProvider {
         id: 'pq-capability',
         severity: 'warn',
         message: `${binaryInfo.binary}${binaryInfo.version ? ` v${binaryInfo.version}` : ''} does not report hybrid post-quantum (age1pq1...) support.`,
-        remediation: 'Upgrade to age v1.3+ or a PQ-capable rage build to enable ML-KEM-768 + X25519 recipients.',
+        remediation: 'Upgrade to age v1.3+ or rage v0.13+ to enable ML-KEM-768 + X25519 recipients.',
       });
     }
 
-    const plugins = await this.pluginDetector({ platform: this.platform });
+    const plugins = await this.detectPlugins();
     const pluginMap = new Map<string, AgePluginInfo>(plugins.map((p) => [p.name, p]));
     const availablePlugins = plugins.filter((p) => p.available);
 
@@ -896,16 +1279,8 @@ export class AgeCryptoProvider implements CryptoProvider {
       });
     }
 
-    const yubikeyInfo = pluginMap.get('yubikey');
-    if (yubikeyInfo?.available) {
-      checks.push({
-        id: 'yubikey-pq-caveat',
-        severity: 'warn',
-        message: YUBIKEY_PQ_CAVEAT,
-        remediation:
-          'Keep a separate offline hybrid PQ (age1pq1...) recovery recipient in .age-recipients until native ML-KEM YubiKeys ship.',
-      });
-    }
+    let recipients: RecipientInfo[] = [];
+    let hasRecipientsFile = false;
 
     if (this.recipientsFilePath) {
       const exists = await this.fsDeps.exists(this.recipientsFilePath);
@@ -917,7 +1292,7 @@ export class AgeCryptoProvider implements CryptoProvider {
           remediation: 'Create .age-recipients with at least two recipients (primary + offline recovery).',
         });
       } else {
-        let recipients: RecipientInfo[] = [];
+        hasRecipientsFile = true;
         try {
           recipients = await this.readRecipients(this.recipientsFilePath);
         } catch (err) {
@@ -927,66 +1302,82 @@ export class AgeCryptoProvider implements CryptoProvider {
             message: `Failed to read recipients file: ${err instanceof Error ? err.message : String(err)}`,
           });
         }
+      }
+    }
 
-        if (recipients.length === 0) {
+    const yubikeyInfo = pluginMap.get('yubikey');
+    const hasYubiKeyOrTaggedPQRecipient = recipients.some(
+      (r) => identifyRecipientPlugin(r.id) === 'yubikey' || r.algorithm === 'mlkem768-p256-tag'
+    );
+    if (yubikeyInfo?.available || hasYubiKeyOrTaggedPQRecipient) {
+      checks.push({
+        id: 'yubikey-pq-caveat',
+        severity: hasYubiKeyOrTaggedPQRecipient ? 'warn' : 'info',
+        message: YUBIKEY_PQ_CAVEAT,
+        remediation:
+          'Keep a separate offline hybrid PQ (age1pq1...) recovery recipient in .age-recipients until native ML-KEM YubiKeys ship.',
+      });
+    }
+
+    if (hasRecipientsFile) {
+      if (recipients.length === 0) {
+        checks.push({
+          id: 'recipient-redundancy',
+          severity: 'risk',
+          message: 'No valid recipients found in .age-recipients.',
+          remediation: 'Add at least two valid age recipients to avoid permanent lockout.',
+        });
+      } else if (recipients.length === 1) {
+        checks.push({
+          id: 'recipient-redundancy',
+          severity: 'warn',
+          message: 'Only 1 recipient configured (single point of failure).',
+          remediation: 'Add a backup/recovery recipient (e.g., offline hybrid PQ key or secondary hardware key).',
+        });
+      } else {
+        checks.push({
+          id: 'recipient-redundancy',
+          severity: 'pass',
+          message: `${recipients.length} recipients configured for redundancy.`,
+        });
+      }
+
+      const hasPQRecipient = recipients.some((r) => r.isPostQuantum);
+      if (recipients.length > 0) {
+        if (hasPQRecipient) {
           checks.push({
-            id: 'recipient-redundancy',
-            severity: 'risk',
-            message: 'No valid recipients found in .age-recipients.',
-            remediation: 'Add at least two valid age recipients to avoid permanent lockout.',
-          });
-        } else if (recipients.length === 1) {
-          checks.push({
-            id: 'recipient-redundancy',
-            severity: 'warn',
-            message: 'Only 1 recipient configured (single point of failure).',
-            remediation: 'Add a backup/recovery recipient (e.g., offline hybrid PQ key or secondary hardware key).',
+            id: 'recipients-pq',
+            severity: 'pass',
+            message: 'Recipients include hybrid post-quantum (age1pq1... / age1tagpq1...) protection.',
           });
         } else {
           checks.push({
-            id: 'recipient-redundancy',
-            severity: 'pass',
-            message: `${recipients.length} recipients configured for redundancy.`,
+            id: 'recipients-pq',
+            severity: 'warn',
+            message: 'No hybrid post-quantum (age1pq1... / age1tagpq1...) recipient found in .age-recipients.',
+            remediation: 'Add an age1pq1... recipient generated with age v1.3+ to protect against harvest-now-decrypt-later threats.',
           });
         }
+      }
 
-        const hasPQRecipient = recipients.some((r) => r.isPostQuantum);
-        if (recipients.length > 0) {
-          if (hasPQRecipient) {
-            checks.push({
-              id: 'recipients-pq',
-              severity: 'pass',
-              message: 'Recipients include hybrid post-quantum (age1pq1...) protection.',
-            });
-          } else {
-            checks.push({
-              id: 'recipients-pq',
-              severity: 'warn',
-              message: 'No hybrid post-quantum (age1pq1...) recipient found in .age-recipients.',
-              remediation: 'Add an age1pq1... recipient generated with age v1.3+ to protect against harvest-now-decrypt-later threats.',
-            });
-          }
+      const missingRequiredPlugins = new Set<string>();
+      for (const recipient of recipients) {
+        const pluginName = identifyRecipientPlugin(recipient.id);
+        if (!pluginName) continue;
+        const info = pluginMap.get(pluginName);
+        if (info && !info.available) {
+          missingRequiredPlugins.add(pluginName);
         }
-
-        const missingRequiredPlugins = new Set<string>();
-        for (const recipient of recipients) {
-          const pluginName = identifyRecipientPlugin(recipient.id);
-          if (!pluginName) continue;
-          const info = pluginMap.get(pluginName);
-          if (info && !info.available) {
-            missingRequiredPlugins.add(pluginName);
-          }
-        }
-        for (const pluginName of missingRequiredPlugins) {
-          const info = pluginMap.get(pluginName);
-          if (!info) continue;
-          checks.push({
-            id: `missing-plugin-${pluginName}`,
-            severity: 'risk',
-            message: `Recipients reference ${info.binary}, but the binary is not installed.`,
-            remediation: info.setupGuide,
-          });
-        }
+      }
+      for (const pluginName of missingRequiredPlugins) {
+        const info = pluginMap.get(pluginName);
+        if (!info) continue;
+        checks.push({
+          id: `missing-plugin-${pluginName}`,
+          severity: 'risk',
+          message: `Recipients reference ${info.binary}, but the binary is not installed.`,
+          remediation: info.setupGuide,
+        });
       }
     }
 

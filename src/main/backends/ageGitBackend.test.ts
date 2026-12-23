@@ -209,7 +209,7 @@ describe('AgeGitBackend', () => {
     };
 
     await backend.put(entry, { userInitiated: true });
-    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'Update cloud/aws-prod');
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'void: update entry');
 
     // Disk file must contain ONLY ciphertext (no plaintext leakage).
     const onDisk = await fs.readFile(path.join(repoPath, 'cloud', 'aws-prod.age'));
@@ -236,9 +236,42 @@ describe('AgeGitBackend', () => {
     expect(recipients).toHaveLength(2);
 
     await backend.delete('cloud/aws-prod', { userInitiated: true });
-    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'Delete cloud/aws-prod');
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'void: remove entry');
     await expect(backend.get('cloud/aws-prod', {})).rejects.toThrow(EntryNotFoundError);
     await expect(backend.delete('cloud/aws-prod', {})).rejects.toThrow(EntryNotFoundError);
+  });
+
+  it('includes entry paths in commit messages only when opt-in includePathsInCommitMessage is enabled', async () => {
+    const repoPath = await makeTempRepo();
+    const vcs = makeMockVcsAdapter('jj');
+    const backend = new AgeGitBackend({
+      id: 'verbose',
+      repoPath,
+      cryptoProvider: makeMockCryptoProvider(),
+      vcsAdapter: vcs,
+      includePathsInCommitMessage: true,
+      resolveIdentity: () => ({ id: '/keys/id.txt', label: 'id', provider: 'age' }),
+    });
+
+    await backend.put(
+      {
+        id: 'app/token',
+        path: 'app/token',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        secret: 'pw',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'Update app/token');
+    await backend.writeBinaryStream('app/cert', Readable.from([Buffer.from('bin')]), {});
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'Update binary app/cert');
+    await backend.delete('app/token', {});
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'Delete app/token');
   });
 
   it('gracefully falls back to a login entry when decrypting plain-text files created by standard age CLI', async () => {
@@ -296,9 +329,26 @@ describe('AgeGitBackend', () => {
       'C:relative',
       'foo\\bar',
       'foo\0bar',
+      'foo:stream',
       '.git/config',
+      '.GIT/config',
+      '.git./config',
       '.jj/repo',
+      '.jj /repo',
       AGE_RECIPIENTS_FILENAME,
+      '.AGE-RECIPIENTS.',
+      'CON',
+      'NUL',
+      'PRN',
+      'AUX',
+      'COM1',
+      'COM1.txt',
+      'LPT9',
+      '%43%4f%4e',
+      'foo.bin',
+      'foo.BIN',
+      'foo.age',
+      'dir/secret.AGE',
     ];
 
     for (const badId of badIds) {
@@ -309,6 +359,29 @@ describe('AgeGitBackend', () => {
         backend.delete(badId, {}),
         `Expected delete reject for ${badId}`
       ).rejects.toThrow(PolicyViolationError);
+    }
+
+    for (const collidingId of ['foo.bin', 'foo.BIN', 'foo.age', 'dir/foo.AGE']) {
+      await expect(
+        backend.put(
+          {
+            id: collidingId,
+            path: collidingId,
+            type: 'login',
+            tags: [],
+            updatedAt: 1,
+            brokerable: false,
+            secret: 'pw',
+            metadata: {},
+            body: '',
+          },
+          {}
+        )
+      ).rejects.toThrow(PolicyViolationError);
+      await expect(
+        backend.writeBinaryStream(collidingId, Readable.from([Buffer.from('x')]), {})
+      ).rejects.toThrow(PolicyViolationError);
+      await expect(backend.readBinaryStream(collidingId, {})).rejects.toThrow(PolicyViolationError);
     }
 
     // Attempt symlink escape test (skip cleanly if OS forbids unprivileged symlinks on Windows).
@@ -358,13 +431,162 @@ describe('AgeGitBackend', () => {
     // Oversized binary write is rejected.
     const tooLarge = Buffer.alloc(2048, 0xcd);
     await expect(
-      backend.writeBinaryStream('certs/huge.bin', Readable.from([tooLarge]), {})
+      backend.writeBinaryStream('certs/huge.p12', Readable.from([tooLarge]), {})
     ).rejects.toThrow(PolicyViolationError);
 
     // Missing binary throws EntryNotFoundError.
-    await expect(backend.readBinaryStream('certs/missing.bin', {})).rejects.toThrow(
+    await expect(backend.readBinaryStream('certs/missing.p12', {})).rejects.toThrow(
       EntryNotFoundError
     );
+
+    // Opaque commit message used for binary writes by default
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'void: update binary');
+  });
+
+  it('enforces pre-decrypt ciphertext size cap before readFile/decrypt and rejects dangling symlinks', async () => {
+    const repoPath = await makeTempRepo();
+    const crypto = makeMockCryptoProvider();
+    const decryptSpy = vi.spyOn(crypto, 'decrypt');
+    const readFileMock = vi.fn(async () => new Uint8Array(0));
+
+    const backend = new AgeGitBackend({
+      id: 'cap',
+      repoPath,
+      cryptoProvider: crypto,
+      vcsAdapter: makeMockVcsAdapter('jj'),
+      maxBinarySizeBytes: 1024,
+      resolveIdentity: () => ({ id: '/keys/id.txt', label: 'id', provider: 'age' }),
+      fsDeps: {
+        stat: vi.fn(async () => ({ size: 1024 + 128 * 1024 + 1, mtimeMs: 1 } as any)),
+        lstat: vi.fn(async () => ({ isSymbolicLink: () => false } as any)),
+        realpath: vi.fn(async (p) => p),
+        readFile: readFileMock,
+      },
+    });
+
+    await expect(backend.readBinaryStream('certs/huge-ct', {})).rejects.toThrow(PolicyViolationError);
+    expect(readFileMock).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
+
+    // Dangling symlink must be rejected with PolicyViolationError
+    const danglingBackend = new AgeGitBackend({
+      id: 'dangle',
+      repoPath,
+      cryptoProvider: crypto,
+      vcsAdapter: makeMockVcsAdapter('jj'),
+      fsDeps: {
+        lstat: vi.fn(async (p) => ({
+          isSymbolicLink: () => p.endsWith('dangle.age'),
+        } as any)),
+        realpath: vi.fn(async (p) => {
+          if (p.endsWith('dangle.age')) {
+            const err = new Error('ENOENT') as NodeJS.ErrnoException;
+            err.code = 'ENOENT';
+            throw err;
+          }
+          return repoPath;
+        }),
+      },
+    });
+    await expect(danglingBackend.get('dangle', {})).rejects.toThrow(PolicyViolationError);
+  });
+
+  it('ignores synthetic plugin: refs in resolveIdentity, validates attachmentRef, and hardens getRecipients()', async () => {
+    const repoPath = await makeTempRepo();
+    const crypto = makeMockCryptoProvider();
+    vi.spyOn(crypto, 'listIdentities').mockResolvedValue([
+      { id: 'plugin:yubikey', label: 'age-plugin-yubikey', provider: 'age', plugin: 'yubikey' },
+    ]);
+
+    const backend = new AgeGitBackend({
+      id: 'id-check',
+      repoPath,
+      cryptoProvider: crypto,
+      vcsAdapter: makeMockVcsAdapter('jj'),
+    });
+
+    const ct = await crypto.encrypt(Buffer.from('secret'), [
+      { id: CLASSICAL_RECIPIENT, kind: 'age' },
+    ]);
+    await fs.writeFile(path.join(repoPath, 'item.age'), ct);
+
+    await expect(backend.get('item', {})).rejects.toThrow(CryptoProviderError);
+
+    // Explicit resolveIdentity returning synthetic plugin: ref is rejected
+    const syntheticBackend = new AgeGitBackend({
+      id: 'synthetic',
+      repoPath,
+      cryptoProvider: makeMockCryptoProvider(),
+      vcsAdapter: makeMockVcsAdapter('jj'),
+      resolveIdentity: () => ({ id: 'plugin:yubikey', label: 'yk', provider: 'age' }),
+    });
+    await expect(syntheticBackend.get('item', {})).rejects.toThrow(CryptoProviderError);
+
+    // Malicious attachmentRef rejected on put()
+    const writeBackend = new AgeGitBackend({
+      id: 'attach',
+      repoPath,
+      cryptoProvider: makeMockCryptoProvider(),
+      vcsAdapter: makeMockVcsAdapter('jj'),
+      resolveIdentity: () => ({ id: '/keys/id.txt', label: 'id', provider: 'age' }),
+    });
+    await expect(
+      writeBackend.put(
+        {
+          id: 'safe-entry',
+          path: 'safe-entry',
+          type: 'binary',
+          tags: [],
+          updatedAt: 1,
+          brokerable: false,
+          secret: '',
+          metadata: {},
+          body: '',
+          attachmentRef: '../.git/config',
+        },
+        {}
+      )
+    ).rejects.toThrow(PolicyViolationError);
+
+    // Malformed serialized JSON (non-string metadata value / non-finite updatedAt) falls back cleanly
+    const badJsonCt = await crypto.encrypt(
+      Buffer.from(
+        JSON.stringify({
+          version: 1,
+          type: 'login',
+          secret: 's',
+          body: '',
+          tags: [123],
+          updatedAt: null,
+          metadata: { k: 42 },
+        })
+      ),
+      [{ id: CLASSICAL_RECIPIENT, kind: 'age' }]
+    );
+    await fs.writeFile(path.join(repoPath, 'malformed.age'), badJsonCt);
+    const fallback = await writeBackend.get('malformed', {});
+    expect(fallback.type).toBe('login');
+    expect(fallback.metadata).toEqual({});
+
+    // getRecipients() calls resolveSafePath and rejects symlink escape on .age-recipients
+    const escapingRecipientsBackend = new AgeGitBackend({
+      id: 'recip-escape',
+      repoPath,
+      cryptoProvider: makeMockCryptoProvider(),
+      vcsAdapter: makeMockVcsAdapter('jj'),
+      fsDeps: {
+        lstat: vi.fn(async (p) => ({
+          isSymbolicLink: () => p.endsWith(AGE_RECIPIENTS_FILENAME),
+        } as any)),
+        realpath: vi.fn(async (p) => {
+          if (p.endsWith(AGE_RECIPIENTS_FILENAME)) {
+            return path.resolve(repoPath, '..', 'outside-recipients');
+          }
+          return repoPath;
+        }),
+      },
+    });
+    await expect(escapingRecipientsBackend.getRecipients()).rejects.toThrow(PolicyViolationError);
   });
 
   it('refuses writes without recipients, propagates VcsSyncError on sync failure, and purges volatile state', async () => {

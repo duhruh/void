@@ -3,9 +3,10 @@ import { execFile } from 'child_process';
 export type AgePluginName = 'yubikey' | 'fido2-hmac' | 'tpm' | 'se';
 
 export const YUBIKEY_PQ_CAVEAT =
-  'Current YubiKey silicon lacks native ML-KEM support. Hybrid post-quantum (age1pq1...) ' +
-  'recipients with age-plugin-yubikey use a PIN-protected software-hybrid secret until ' +
-  'native ML-KEM YubiKey silicon ships.';
+  'Current YubiKey silicon lacks native ML-KEM support. Tagged hybrid post-quantum ' +
+  '(age1tagpq1...) recipients with age-plugin-yubikey use a PIN-protected software ML-KEM ' +
+  'seed rather than hardware-bound ML-KEM: an attacker with physical access and the PIN can ' +
+  'bypass the touch policy for the ML-KEM share until native ML-KEM YubiKey silicon ships.';
 
 export interface AgePluginSpec {
   readonly name: AgePluginName;
@@ -296,9 +297,246 @@ export function isTouchPrompt(message: string): boolean {
   return TOUCH_PROMPT_PATTERN.test(message);
 }
 
+export interface C2spStanza {
+  tag: string;
+  args: string[];
+  body: Uint8Array;
+  text: string;
+  prompt?: AgePromptRequest;
+}
+
+export interface C2spParseResult {
+  stanzas: C2spStanza[];
+  remainder: string;
+}
+
+export type C2spResponse =
+  | { kind: 'ok'; args?: string[]; body?: string | Uint8Array }
+  | { kind: 'fail' };
+
+const C2SP_BASE64_LINE_RE = /^[A-Za-z0-9+/]*$/;
+const C2SP_ARG_RE = /^[\x21-\x7e]+$/;
+const C2SP_COLUMN_WIDTH = 64;
+
+function encodeC2spBase64Unpadded(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) {
+    return '';
+  }
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    .toString('base64')
+    .replace(/=+$/, '');
+}
+
+function decodeC2spBase64Arg(token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const unpadded = trimmed.replace(/=+$/, '');
+  if (/^[A-Za-z0-9+/]+$/.test(unpadded)) {
+    try {
+      const buf = Buffer.from(unpadded, 'base64');
+      const reencoded = buf.toString('base64').replace(/=+$/, '');
+      if (reencoded === unpadded) {
+        return buf.toString('utf8');
+      }
+    } catch {
+      // Fall back to literal token.
+    }
+  }
+  return trimmed;
+}
+
+function decodeC2spBodyLines(lines: string[]): Uint8Array {
+  if (lines.length === 0) {
+    return new Uint8Array(0);
+  }
+  const joined = lines.join('');
+  if (joined.length === 0) {
+    return new Uint8Array(0);
+  }
+  if (!C2SP_BASE64_LINE_RE.test(joined)) {
+    throw new Error('Malformed C2SP age-plugin stanza body: non-base64 characters detected.');
+  }
+  if (joined.length % 4 === 1) {
+    throw new Error('Malformed C2SP age-plugin stanza body: invalid base64 length.');
+  }
+  const buf = Buffer.from(joined, 'base64');
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
 /**
- * Parses interactive stderr lines and age-plugin protocol stanzas (`-> request-secret`,
- * `-> confirm`, `-> msg`) into structured prompt requests suitable for Void Gatekeeper.
+ * Formats a C2SP `age-plugin` stanza with canonical unpadded RFC 4648 base64 body
+ * wrapped at 64 columns and terminated by a short (< 64 char) or blank line.
+ */
+export function formatC2spStanza(
+  tag: string,
+  args: string[] = [],
+  body: string | Uint8Array = new Uint8Array(0)
+): string {
+  if (!tag || !C2SP_ARG_RE.test(tag)) {
+    throw new Error(`Invalid C2SP stanza tag: ${String(tag)}`);
+  }
+  for (const arg of args) {
+    if (!arg || !C2SP_ARG_RE.test(arg)) {
+      throw new Error(`Invalid C2SP stanza argument: ${String(arg)}`);
+    }
+  }
+
+  const header = args.length > 0 ? `-> ${tag} ${args.join(' ')}` : `-> ${tag}`;
+  const bodyBytes =
+    typeof body === 'string'
+      ? (() => {
+          const buf = Buffer.from(body, 'utf8');
+          return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        })()
+      : body;
+
+  const encoded = encodeC2spBase64Unpadded(bodyBytes);
+  const bodyLines: string[] = [];
+  for (let i = 0; i < encoded.length; i += C2SP_COLUMN_WIDTH) {
+    bodyLines.push(encoded.slice(i, i + C2SP_COLUMN_WIDTH));
+  }
+  // C2SP stanza bodies must end with a line strictly shorter than 64 chars (empty line if empty or exact multiple of 64).
+  if (bodyLines.length === 0 || bodyLines[bodyLines.length - 1].length === C2SP_COLUMN_WIDTH) {
+    bodyLines.push('');
+  }
+
+  return `${header}\n${bodyLines.join('\n')}\n`;
+}
+
+/**
+ * Formats a C2SP `age-plugin` client response stanza (`-> ok` or `-> fail`).
+ */
+export function formatC2spResponse(response: C2spResponse): string {
+  if (response.kind === 'fail') {
+    return formatC2spStanza('fail');
+  }
+  return formatC2spStanza('ok', response.args ?? [], response.body ?? new Uint8Array(0));
+}
+
+/**
+ * Parses one or more multi-line C2SP `age-plugin` stanzas from a plugin stdio stream.
+ * Returns completed stanzas plus any trailing incomplete chunk as `remainder`.
+ *
+ * Designed for M3 Gatekeeper to attach directly to `age-plugin` stdin/stdout without
+ * routing interactive secrets over stderr.
+ */
+export function parseC2spStanzas(
+  input: string,
+  explicitPlugin?: AgePluginName | string
+): C2spParseResult {
+  if (typeof input !== 'string' || input.length === 0) {
+    return { stanzas: [], remainder: '' };
+  }
+
+  // Normalize CRLF to LF for line scanning while preserving trailing incomplete line boundaries.
+  const normalized = input.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const hasTrailingNewline = normalized.endsWith('\n');
+  const completeLineCount = hasTrailingNewline ? lines.length - 1 : lines.length - 1;
+
+  const stanzas: C2spStanza[] = [];
+  let i = 0;
+
+  while (i < completeLineCount) {
+    const headerLine = lines[i];
+    if (headerLine.length === 0) {
+      i += 1;
+      continue;
+    }
+    if (!headerLine.startsWith('-> ')) {
+      throw new Error(`Malformed C2SP age-plugin stanza header: ${headerLine.slice(0, 80)}`);
+    }
+
+    const parts = headerLine.slice(3).split(' ');
+    const tag = parts[0];
+    if (!tag || !C2SP_ARG_RE.test(tag)) {
+      throw new Error(`Invalid C2SP age-plugin stanza tag: ${headerLine.slice(0, 80)}`);
+    }
+    const args = parts.slice(1).filter((a) => a.length > 0);
+
+    const bodyLines: string[] = [];
+    let j = i + 1;
+    let terminated = false;
+    while (j < completeLineCount) {
+      const line = lines[j];
+      if (line.length < C2SP_COLUMN_WIDTH) {
+        if (line.length > 0) {
+          bodyLines.push(line);
+        }
+        j += 1;
+        terminated = true;
+        break;
+      }
+      if (line.length > C2SP_COLUMN_WIDTH) {
+        throw new Error(`Malformed C2SP age-plugin stanza body line exceeds ${C2SP_COLUMN_WIDTH} chars.`);
+      }
+      bodyLines.push(line);
+      j += 1;
+    }
+
+    if (!terminated) {
+      // Wait for more bytes from the plugin stdio stream.
+      const remainder = lines.slice(i).join('\n');
+      return { stanzas, remainder };
+    }
+
+    const body = decodeC2spBodyLines(bodyLines);
+    const text = Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('utf8');
+    const lowerTag = tag.toLowerCase();
+    const resolvedPlugin = explicitPlugin ?? inferPluginFromText(text);
+
+    let prompt: AgePromptRequest | undefined;
+    if (lowerTag === 'request-secret') {
+      prompt = {
+        kind: 'request-secret',
+        message: text || 'Secret required by age plugin',
+        secretLabel: text || 'PIN / Passphrase',
+        ...(resolvedPlugin ? { plugin: resolvedPlugin } : {}),
+        rawLine: headerLine,
+      };
+    } else if (lowerTag === 'confirm') {
+      prompt = {
+        kind: 'confirm',
+        message: text || 'Confirmation required by age plugin',
+        confirmLabel: args.length >= 1 ? decodeC2spBase64Arg(args[0]) : 'Confirm',
+        rejectLabel: args.length >= 2 ? decodeC2spBase64Arg(args[1]) : 'Cancel',
+        ...(resolvedPlugin ? { plugin: resolvedPlugin } : {}),
+        rawLine: headerLine,
+      };
+    } else if (lowerTag === 'msg') {
+      prompt = {
+        kind: isTouchPrompt(text) ? 'touch' : 'msg',
+        message: text || 'Message from age plugin',
+        ...(resolvedPlugin ? { plugin: resolvedPlugin } : {}),
+        rawLine: headerLine,
+      };
+    }
+
+    stanzas.push({
+      tag,
+      args,
+      body,
+      text,
+      ...(prompt ? { prompt } : {}),
+    });
+
+    i = j;
+  }
+
+  const remainder = hasTrailingNewline ? '' : lines[lines.length - 1];
+  return { stanzas, remainder };
+}
+
+/**
+ * Parses informational human-readable stderr lines emitted by `age` / `age-plugin-*`
+ * into structured prompt descriptors.
+ *
+ * NOTE: This helper is for informational stderr inspection and UI notifications only.
+ * It is NOT a C2SP `age-plugin` stdio protocol transport — interactive `request-secret`
+ * and `confirm` exchanges require {@link parseC2spStanzas} / {@link formatC2spResponse}
+ * connected to plugin stdio (handled by Void Gatekeeper in M3).
  */
 export function parseAgePluginPromptLine(
   line: string,

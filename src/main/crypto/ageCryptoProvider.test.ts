@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CryptoProviderError } from '../core/errors';
 import {
   AgeCryptoProvider,
+  defaultSpawn,
+  formatAgeRecipientsFile,
   parseAgeRecipient,
   parseAgeRecipientsFile,
   readRecipientsFile,
@@ -18,8 +20,10 @@ import { YUBIKEY_PQ_CAVEAT, type AgePluginInfo, type AgePromptRequest } from './
 
 const CLASSICAL_RECIPIENT = 'age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p';
 const PQ_RECIPIENT = 'age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq';
-const YUBIKEY_RECIPIENT = 'age1yubikey1q0examplekeymaterial123456';
-const TPM_RECIPIENT = 'age1tpm1q0examplekeymaterial123456';
+const YUBIKEY_RECIPIENT = 'age1yubikey1qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const TPM_RECIPIENT = 'age1tpm1qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const TAG_RECIPIENT = 'age1tag1qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const TAG_PQ_RECIPIENT = 'age1tagpq1qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 
 function createMockRunner(
   overrides: Partial<{
@@ -154,13 +158,91 @@ describe('ageCryptoProvider helpers', () => {
     expect(parsedFile.map((r) => r.kind)).toEqual(['age', 'age-pq', 'age-plugin']);
   });
 
-  it('detects PQ capability accurately from binary version and help text', () => {
+  it('enforces strict bech32 charset, BIP-173 casing, and classifies age1tag1/age1tagpq1 recipients', () => {
+    // Non-bech32 body chars (1, b, i, o) must be rejected
+    expect(parseAgeRecipient('age1qqqq1bio')).toBeNull();
+    // Mixed case must be rejected
+    expect(parseAgeRecipient('Age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p')).toBeNull();
+    // All-uppercase valid bech32 is accepted and normalized to lowercase
+    expect(parseAgeRecipient(CLASSICAL_RECIPIENT.toUpperCase())).toEqual({
+      id: CLASSICAL_RECIPIENT,
+      kind: 'age',
+      algorithm: 'x25519',
+      isPostQuantum: false,
+      isHardwareBacked: false,
+    });
+
+    // Tagged P-256 and tagged hybrid PQ recipients
+    expect(parseAgeRecipient(TAG_RECIPIENT)).toEqual({
+      id: TAG_RECIPIENT,
+      kind: 'age-plugin',
+      algorithm: 'p256-tag',
+      isPostQuantum: false,
+      isHardwareBacked: true,
+    });
+    expect(parseAgeRecipient(TAG_PQ_RECIPIENT)).toEqual({
+      id: TAG_PQ_RECIPIENT,
+      kind: 'age-pq',
+      algorithm: 'mlkem768-p256-tag',
+      isPostQuantum: true,
+      isHardwareBacked: true,
+    });
+  });
+
+  it('detects PQ capability accurately from binary version, prereleases, and non-negated help text', () => {
     expect(supportsAgePQVersion('age', '1.2.1')).toBe(false);
     expect(supportsAgePQVersion('age', 'v1.3.0')).toBe(true);
     expect(supportsAgePQVersion('age', '1.3.1')).toBe(true);
+    expect(supportsAgePQVersion('age', '1.3.0-alpha.0')).toBe(false);
+    expect(supportsAgePQVersion('age', '1.3.0-alpha.0', 'supports post-quantum')).toBe(false);
+    expect(supportsAgePQVersion('age', '1.3.0-alpha.0', 'supports age1pq1 recipients')).toBe(true);
+
     expect(supportsAgePQVersion('rage', '0.10.0')).toBe(false);
-    expect(supportsAgePQVersion('rage', '0.12.0')).toBe(true);
+    expect(supportsAgePQVersion('rage', '0.12.0')).toBe(false);
+    expect(supportsAgePQVersion('rage', '0.13.0')).toBe(true);
+    expect(supportsAgePQVersion('rage', '0.13.0-beta.1')).toBe(false);
+    expect(supportsAgePQVersion('rage', '0.13.0-beta.1', 'experimental age1pq1 support')).toBe(true);
     expect(supportsAgePQVersion('rage', '0.11.0', 'supports ML-KEM-768 hybrid recipients')).toBe(true);
+
+    // Negated help text phrases must NOT trigger PQ capability
+    expect(supportsAgePQVersion('rage', '0.11.0', 'built without post-quantum support')).toBe(false);
+    expect(supportsAgePQVersion('rage', '0.11.0', 'no post-quantum features compiled in')).toBe(false);
+    expect(supportsAgePQVersion('rage', '0.11.0', 'non-post-quantum build')).toBe(false);
+    expect(supportsAgePQVersion('rage', '0.11.0', 'does not support post-quantum')).toBe(false);
+    expect(supportsAgePQVersion('rage', '0.11.0', 'age1pq1 not supported')).toBe(false);
+  });
+
+  it('prevents .age-recipients newline/comment injection and serializes normalized IDs', async () => {
+    const dir = await makeTempDir();
+    const recipientsPath = path.join(dir, '.age-recipients');
+
+    // Reject newline / CR / NUL in label
+    expect(() =>
+      formatAgeRecipientsFile([{ id: CLASSICAL_RECIPIENT, label: 'ok\n# injected', kind: 'age' }])
+    ).toThrow(CryptoProviderError);
+    expect(() =>
+      formatAgeRecipientsFile([{ id: CLASSICAL_RECIPIENT, label: 'ok\r# injected', kind: 'age' }])
+    ).toThrow(CryptoProviderError);
+    expect(() =>
+      formatAgeRecipientsFile([{ id: CLASSICAL_RECIPIENT, label: 'ok\0bad', kind: 'age' }])
+    ).toThrow(CryptoProviderError);
+
+    // Reject #, whitespace, CR, LF, NUL in raw id
+    await expect(
+      writeRecipientsFile(recipientsPath, [
+        { id: `${CLASSICAL_RECIPIENT} # injected`, kind: 'age' },
+      ])
+    ).rejects.toThrow(CryptoProviderError);
+    await expect(
+      writeRecipientsFile(recipientsPath, [
+        { id: `${CLASSICAL_RECIPIENT}\n${PQ_RECIPIENT}`, kind: 'age' },
+      ])
+    ).rejects.toThrow(CryptoProviderError);
+
+    // Serializes normalized lowercase ID even if uppercase input is passed
+    expect(
+      formatAgeRecipientsFile([{ id: CLASSICAL_RECIPIENT.toUpperCase(), label: 'laptop', kind: 'age' }])
+    ).toBe(`${CLASSICAL_RECIPIENT} # laptop\n`);
   });
 
   it('writes and reads .age-recipients atomically and rejects empty or invalid lists', async () => {
@@ -255,24 +337,124 @@ describe('AgeCryptoProvider', () => {
     ).rejects.toThrow(/age or rage/i);
   });
 
-  it('falls back to rage binary when age is unavailable', async () => {
-    const provider = new AgeCryptoProvider({
+  it('falls back to rage binary when age is unavailable and requires v0.13+ for PQ', async () => {
+    const rageOld = new AgeCryptoProvider({
       runner: createMockRunner({ binary: 'rage', version: '0.12.0' }),
+      pluginDetector: async () => makePlugins(),
+    });
+    expect(await rageOld.detectBinary()).toEqual({
+      available: true,
+      binary: 'rage',
+      version: '0.12.0',
+      supportsPQ: false,
+    });
+
+    const provider = new AgeCryptoProvider({
+      runner: createMockRunner({ binary: 'rage', version: '0.13.0' }),
       pluginDetector: async () => makePlugins(),
     });
     const info = await provider.detectBinary();
     expect(info).toEqual({
       available: true,
       binary: 'rage',
-      version: '0.12.0',
+      version: '0.13.0',
       supportsPQ: true,
     });
   });
 
-  it('routes plugin prompts to Gatekeeper handler and zeroizes partial stdout on reject/timeout/abort', async () => {
+  it('uses encryptWithRecipientsFile (-R) and auto-switches to -R for large PQ recipient lists', async () => {
+    const dir = await makeTempDir();
+    const recipientsPath = path.join(dir, '.age-recipients');
+    await writeRecipientsFile(recipientsPath, [
+      { id: PQ_RECIPIENT, kind: 'age-pq', isPostQuantum: true },
+      { id: CLASSICAL_RECIPIENT, kind: 'age' },
+    ]);
+
+    const seenArgs: string[][] = [];
+    const provider = new AgeCryptoProvider({
+      runner: createMockRunner({
+        version: 'v1.3.0',
+        onSpawn: async (_bin, args, options) => {
+          seenArgs.push([...args]);
+          expect(args[0]).toBe('--encrypt');
+          expect(args[1]).toBe('-R');
+          return { exitCode: 0, stdout: Buffer.from(`CT:${options.stdin.byteLength}`), stderr: '' };
+        },
+      }),
+      pluginDetector: async () => makePlugins(),
+    });
+
+    const ct = await provider.encryptWithRecipientsFile(Buffer.from('hello'), recipientsPath);
+    expect(ct.byteLength).toBeGreaterThan(0);
+    expect(seenArgs[0]).toEqual(['--encrypt', '-R', recipientsPath]);
+
+    // Reject flag-like recipients file paths
+    await expect(
+      provider.encryptWithRecipientsFile(Buffer.from('hello'), '-bad')
+    ).rejects.toThrow(CryptoProviderError);
+
+    // 10 synthetic ~2000-char age1pq1 recipients exceed the 16 KB inline argv threshold -> auto -R
+    const bigPq = `age1pq1${'q'.repeat(2000)}`;
+    const manyRecipients = Array.from({ length: 10 }, (_, idx) => ({
+      id: `${bigPq}${String(idx).padStart(4, 'p').replace(/1/g, 'q')}`,
+      kind: 'age-pq' as const,
+      isPostQuantum: true,
+    }));
+    await provider.encrypt(Buffer.from('bulk-secret'), manyRecipients);
+    expect(seenArgs[1][0]).toBe('--encrypt');
+    expect(seenArgs[1][1]).toBe('-R');
+  });
+
+  it('rejects unsafe identity args in decrypt() to prevent flag injection and argv key leaks', async () => {
+    const dir = await makeTempDir();
+    const pluginStubFile = path.join(dir, 'AGE-PLUGIN-YUBIKEY-stub.txt');
+    await fs.writeFile(pluginStubFile, 'AGE-PLUGIN-YUBIKEY-1DUMMY\n', 'utf8');
+
+    const provider = new AgeCryptoProvider({
+      runner: createMockRunner(),
+      pluginDetector: async () => makePlugins(['yubikey']),
+    });
+
+    const badIds = [
+      '',
+      '   ',
+      '-',
+      '--encrypt',
+      '-i',
+      'plugin:yubikey',
+      'AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQ',
+      'AGE-PLUGIN-YUBIKEY-1INLINEONLY',
+      'id\nwith-newline.txt',
+      'id\rwith-cr.txt',
+      'id\0with-nul.txt',
+    ];
+
+    for (const badId of badIds) {
+      await expect(
+        provider.decrypt(new Uint8Array([1, 2, 3]), { id: badId, label: 'bad', provider: 'age' }),
+        `Expected decrypt reject for ${JSON.stringify(badId)}`
+      ).rejects.toThrow(CryptoProviderError);
+    }
+
+    // Existing regular file on disk starting with AGE-PLUGIN- is allowed
+    const ct = await provider.encrypt(Buffer.from('ok'), [parseAgeRecipient(CLASSICAL_RECIPIENT)!]);
+    const pt = await provider.decrypt(ct, {
+      id: pluginStubFile,
+      label: 'YubiKey stub',
+      provider: 'age',
+    });
+    expect(Buffer.from(pt).toString('utf8')).toBe('ok');
+  });
+
+  it('routes informational prompts serially, fails fast on interactive secret/confirm prompts, and zeroizes buffers', async () => {
+    const dir = await makeTempDir();
+    const stubPath = path.join(dir, 'yubikey-stub.txt');
+    await fs.writeFile(stubPath, 'AGE-PLUGIN-YUBIKEY-1STUB\n', 'utf8');
+
     const capturedPrompts: AgePromptRequest[] = [];
     const partialStdout = new Uint8Array([9, 8, 7, 6]);
 
+    // confirm rejected by promptHandler
     const provider = new AgeCryptoProvider({
       runner: createMockRunner({
         onSpawn: async (_bin, _args, options) => {
@@ -293,7 +475,7 @@ describe('AgeCryptoProvider', () => {
 
     await expect(
       provider.decrypt(new Uint8Array([1, 2, 3]), {
-        id: 'AGE-PLUGIN-YUBIKEY-1ABC',
+        id: stubPath,
         label: 'YubiKey',
         provider: 'age',
         plugin: 'yubikey',
@@ -302,6 +484,68 @@ describe('AgeCryptoProvider', () => {
 
     expect(capturedPrompts.map((p) => p.kind)).toEqual(['touch', 'confirm']);
     expect(Array.from(partialStdout)).toEqual([0, 0, 0, 0]);
+
+    // request-secret must fail fast without discarding response.secret
+    const secretStdout = new Uint8Array([1, 2, 3, 4]);
+    const secretHandler = vi.fn(async () => ({ secret: '123456' }));
+    let secretAborted = false;
+    const secretProvider = new AgeCryptoProvider({
+      runner: createMockRunner({
+        onSpawn: async (_bin, _args, options) => {
+          options.onStderrLine?.('age-plugin-yubikey: Enter PIN:');
+          secretAborted = Boolean(options.signal?.aborted);
+          return { exitCode: 0, stdout: secretStdout, stderr: '' };
+        },
+      }),
+      promptHandler: secretHandler,
+      pluginDetector: async () => makePlugins(['yubikey']),
+    });
+    await expect(
+      secretProvider.decrypt(new Uint8Array([1, 2]), { id: stubPath, label: 'yk', provider: 'age' })
+    ).rejects.toThrow(/Void Gatekeeper|C2SP|AGE_PASSPHRASE_FD/i);
+    expect(secretAborted).toBe(true);
+    expect(secretHandler).not.toHaveBeenCalled();
+    expect(Array.from(secretStdout)).toEqual([0, 0, 0, 0]);
+
+    // confirm accepted (cannot be answered over headless stderr) must also fail fast
+    const confirmAcceptedStdout = new Uint8Array([5, 6, 7]);
+    const confirmAcceptProvider = new AgeCryptoProvider({
+      runner: createMockRunner({
+        onSpawn: async (_bin, _args, options) => {
+          options.onStderrLine?.('age-plugin-yubikey: Continue? (y/n)');
+          return { exitCode: 0, stdout: confirmAcceptedStdout, stderr: '' };
+        },
+      }),
+      promptHandler: async () => ({ accepted: true }),
+      pluginDetector: async () => makePlugins(['yubikey']),
+    });
+    await expect(
+      confirmAcceptProvider.decrypt(new Uint8Array([1, 2]), { id: stubPath, label: 'yk', provider: 'age' })
+    ).rejects.toThrow(/Void Gatekeeper|C2SP|headless stderr/i);
+    expect(Array.from(confirmAcceptedStdout)).toEqual([0, 0, 0]);
+
+    // Serialized promptHandler ordering
+    const order: string[] = [];
+    const serialProvider = new AgeCryptoProvider({
+      runner: createMockRunner({
+        onSpawn: async (_bin, _args, options) => {
+          options.onStderrLine?.('age-plugin-yubikey: Touch your YubiKey...');
+          options.onStderrLine?.('age-plugin-yubikey: Using slot 1');
+          return { exitCode: 0, stdout: new Uint8Array([42]), stderr: '' };
+        },
+      }),
+      promptHandler: async (req) => {
+        order.push(`start:${req.kind}`);
+        if (req.kind === 'touch') {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        order.push(`end:${req.kind}`);
+        return { accepted: true };
+      },
+      pluginDetector: async () => makePlugins(['yubikey']),
+    });
+    await serialProvider.decrypt(new Uint8Array([1, 2]), { id: stubPath, label: 'yk', provider: 'age' });
+    expect(order).toEqual(['start:touch', 'end:touch', 'start:msg', 'end:msg']);
 
     const timeoutStdout = new Uint8Array([5, 4, 3]);
     const timeoutProvider = new AgeCryptoProvider({
@@ -331,37 +575,35 @@ describe('AgeCryptoProvider', () => {
     ).rejects.toThrow(/aborted/i);
   });
 
-  it('lists configured identities and detected hardware plugins', async () => {
+  it('lists only real file-backed identities and exposes detected plugins separately', async () => {
     const dir = await makeTempDir();
     const idPath = path.join(dir, 'identity.txt');
     const missingPath = path.join(dir, 'missing.txt');
+    const stubPath = path.join(dir, 'age-plugin-yubikey-stub.txt');
     await fs.writeFile(idPath, 'AGE-SECRET-KEY-EXAMPLE\n', 'utf8');
+    await fs.writeFile(stubPath, 'AGE-PLUGIN-YUBIKEY-1EXAMPLE\n', 'utf8');
 
     const provider = new AgeCryptoProvider({
       runner: createMockRunner(),
-      identityPaths: [idPath, missingPath],
-      pluginIdentities: ['AGE-PLUGIN-YUBIKEY-1EXAMPLE'],
+      identityPaths: [idPath, missingPath, '-flag'],
+      pluginIdentities: [stubPath, 'AGE-PLUGIN-YUBIKEY-1INLINEONLY'],
       pluginDetector: async () => makePlugins(['yubikey', 'tpm']),
     });
 
     const identities = await provider.listIdentities();
-    expect(identities.map((i) => i.id)).toEqual([
-      idPath,
-      'AGE-PLUGIN-YUBIKEY-1EXAMPLE',
-      'plugin:yubikey',
-      'plugin:tpm',
-    ]);
+    expect(identities.map((i) => i.id)).toEqual([idPath, stubPath]);
     expect(identities[1]).toMatchObject({ plugin: 'yubikey', isHardwareBacked: true });
+
+    const plugins = await provider.listAvailablePlugins();
+    expect(plugins.map((p) => p.name)).toEqual(['yubikey', 'tpm']);
   });
 
-  it('reports binary, PQ capability, recipient redundancy, missing plugins, and YubiKey PQ caveat in healthCheck()', async () => {
+  it('reports binary, PQ capability, recipient redundancy, missing plugins, and severity-calibrated YubiKey PQ caveat', async () => {
     const dir = await makeTempDir();
     const recipientsPath = path.join(dir, '.age-recipients');
 
-    // Single classical recipient + TPM recipient without tpm binary, YubiKey installed.
-    await writeRecipientsFile(recipientsPath, [
-      { id: TPM_RECIPIENT, kind: 'age-plugin' },
-    ]);
+    // TPM recipient only (no YubiKey / age1tagpq1 recipient), YubiKey binary installed -> info severity
+    await writeRecipientsFile(recipientsPath, [{ id: TPM_RECIPIENT, kind: 'age-plugin' }]);
 
     const singleProvider = new AgeCryptoProvider({
       runner: createMockRunner({ version: 'v1.3.0' }),
@@ -378,12 +620,23 @@ describe('AgeCryptoProvider', () => {
     expect(byId.get('pq-capability')?.severity).toBe('pass');
     expect(byId.get('recipient-redundancy')?.severity).toBe('warn');
     expect(byId.get('recipients-pq')?.severity).toBe('warn');
-    expect(byId.get('yubikey-pq-caveat')?.severity).toBe('warn');
+    expect(byId.get('yubikey-pq-caveat')?.severity).toBe('info');
     expect(byId.get('yubikey-pq-caveat')?.message).toBe(YUBIKEY_PQ_CAVEAT);
     expect(byId.get('missing-plugin-tpm')?.severity).toBe('risk');
     expect(byId.get('missing-plugin-tpm')?.remediation).toContain('age-plugin-tpm');
 
-    // Multi-recipient including hybrid PQ
+    // With age1tagpq1 recipient configured -> caveat escalates to warn, recipients-pq passes
+    await writeRecipientsFile(recipientsPath, [
+      { id: TAG_PQ_RECIPIENT, kind: 'age-pq' },
+      { id: CLASSICAL_RECIPIENT, kind: 'age' },
+    ]);
+    const tagPqReport = await singleProvider.healthCheck();
+    const tagPqById = new Map(tagPqReport.checks.map((c) => [c.id, c]));
+    expect(tagPqById.get('yubikey-pq-caveat')?.severity).toBe('warn');
+    expect(tagPqById.get('recipient-redundancy')?.severity).toBe('pass');
+    expect(tagPqById.get('recipients-pq')?.severity).toBe('pass');
+
+    // Multi-recipient including hybrid PQ (no YubiKey recipient) -> info severity
     await writeRecipientsFile(recipientsPath, [
       { id: PQ_RECIPIENT, kind: 'age-pq' },
       { id: CLASSICAL_RECIPIENT, kind: 'age' },
@@ -392,5 +645,50 @@ describe('AgeCryptoProvider', () => {
     const healthyById = new Map(healthyReport.checks.map((c) => [c.id, c]));
     expect(healthyById.get('recipient-redundancy')?.severity).toBe('pass');
     expect(healthyById.get('recipients-pq')?.severity).toBe('pass');
+    expect(healthyById.get('yubikey-pq-caveat')?.severity).toBe('info');
+  });
+
+  it('bounds stdout/stderr and decodes split UTF-8 stderr cleanly in defaultSpawn()', async () => {
+    // Exceeding maxStdoutBytes kills process and returns empty stdout
+    const stdoutCapResult = await defaultSpawn(
+      process.execPath,
+      ['-e', "process.stdout.write(Buffer.alloc(4096, 0x41))"],
+      { stdin: new Uint8Array(0), maxStdoutBytes: 512, killGraceMs: 100 }
+    );
+    expect(stdoutCapResult.outputLimitExceeded).toBe('stdout');
+    expect(stdoutCapResult.stdout.byteLength).toBe(0);
+
+    // Exceeding maxStderrBytes kills process and returns empty stdout
+    const stderrCapResult = await defaultSpawn(
+      process.execPath,
+      ['-e', "process.stderr.write('x'.repeat(4096))"],
+      { stdin: new Uint8Array(0), maxStderrBytes: 256, killGraceMs: 100 }
+    );
+    expect(stderrCapResult.outputLimitExceeded).toBe('stderr');
+    expect(stderrCapResult.stdout.byteLength).toBe(0);
+
+    // Multi-byte UTF-8 character split across two stderr chunks decodes cleanly
+    const seenLines: string[] = [];
+    const utf8Result = await defaultSpawn(
+      process.execPath,
+      [
+        '-e',
+        "const b = Buffer.from('touch \u2705\\n', 'utf8'); process.stderr.write(b.subarray(0, 7)); setTimeout(() => process.stderr.write(b.subarray(7)), 20);",
+      ],
+      {
+        stdin: new Uint8Array(0),
+        onStderrLine: (line) => seenLines.push(line),
+      }
+    );
+    expect(utf8Result.exitCode).toBe(0);
+    expect(seenLines).toEqual(['touch \u2705']);
+
+    // Timeout triggers termination
+    const timeoutResult = await defaultSpawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 10000)'],
+      { stdin: new Uint8Array(0), timeoutMs: 80, killGraceMs: 100 }
+    );
+    expect(timeoutResult.timedOut).toBe(true);
   });
 });

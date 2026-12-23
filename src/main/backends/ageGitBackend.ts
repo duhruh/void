@@ -32,7 +32,9 @@ export const AGE_RECIPIENTS_FILENAME = '.age-recipients';
 export const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MiB (matches M1 #14)
 
 const ENTRY_PAYLOAD_VERSION = 1;
-const IGNORED_DIRS = new Set(['.git', '.jj']);
+const CIPHERTEXT_OVERHEAD_BYTES = 128 * 1024;
+const RESERVED_NAMES = new Set(['.git', '.jj', AGE_RECIPIENTS_FILENAME.toLowerCase()]);
+const WINDOWS_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const VALID_ENTRY_TYPES = new Set<EntryType>(['login', 'note', 'binary', 'api_credential', 'key']);
 
 export interface AgeGitFsDeps {
@@ -73,6 +75,7 @@ export interface AgeGitBackendConfig {
   resolveIdentity?: (ctx: AccessContext) => Promise<IdentityRef> | IdentityRef;
   preferredVcs?: VcsKind;
   autoCommit?: boolean;
+  includePathsInCommitMessage?: boolean;
   maxBinarySizeBytes?: number;
   fsDeps?: Partial<AgeGitFsDeps>;
 }
@@ -100,23 +103,39 @@ function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
+function isReservedSegment(segment: string): boolean {
+  const normalized = segment.replace(/[. ]+$/, '').toLowerCase();
+  return RESERVED_NAMES.has(normalized) || WINDOWS_RESERVED_DEVICE_RE.test(normalized);
+}
+
 function isSerializedAgeEntry(value: unknown): value is SerializedAgeEntry {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const obj = value as Record<string, unknown>;
-  return (
-    obj.version === ENTRY_PAYLOAD_VERSION &&
-    typeof obj.type === 'string' &&
-    VALID_ENTRY_TYPES.has(obj.type as EntryType) &&
-    typeof obj.secret === 'string' &&
-    typeof obj.body === 'string' &&
-    Array.isArray(obj.tags) &&
-    typeof obj.updatedAt === 'number' &&
-    obj.metadata !== null &&
-    typeof obj.metadata === 'object' &&
-    !Array.isArray(obj.metadata)
-  );
+  if (
+    obj.version !== ENTRY_PAYLOAD_VERSION ||
+    typeof obj.type !== 'string' ||
+    !VALID_ENTRY_TYPES.has(obj.type as EntryType) ||
+    typeof obj.secret !== 'string' ||
+    typeof obj.body !== 'string' ||
+    !Array.isArray(obj.tags) ||
+    !obj.tags.every((tag) => typeof tag === 'string') ||
+    typeof obj.updatedAt !== 'number' ||
+    !Number.isFinite(obj.updatedAt) ||
+    obj.metadata === null ||
+    typeof obj.metadata !== 'object' ||
+    Array.isArray(obj.metadata)
+  ) {
+    return false;
+  }
+  if (!Object.values(obj.metadata as Record<string, unknown>).every((v) => typeof v === 'string')) {
+    return false;
+  }
+  if (obj.attachmentRef !== undefined && typeof obj.attachmentRef !== 'string') {
+    return false;
+  }
+  return true;
 }
 
 export class AgeGitBackend implements VaultBackend {
@@ -133,6 +152,7 @@ export class AgeGitBackend implements VaultBackend {
   private readonly resolveIdentityFn?: (ctx: AccessContext) => Promise<IdentityRef> | IdentityRef;
   private readonly preferredVcs: VcsKind;
   private readonly autoCommit: boolean;
+  private readonly includePathsInCommitMessage: boolean;
   private readonly maxBinarySizeBytes: number;
   private readonly fsDeps: AgeGitFsDeps;
 
@@ -149,6 +169,7 @@ export class AgeGitBackend implements VaultBackend {
     this.resolveIdentityFn = config.resolveIdentity;
     this.preferredVcs = config.preferredVcs ?? 'jj';
     this.autoCommit = config.autoCommit ?? true;
+    this.includePathsInCommitMessage = config.includePathsInCommitMessage ?? false;
     this.maxBinarySizeBytes = config.maxBinarySizeBytes ?? MAX_BINARY_SECRET_SIZE_BYTES;
     this.fsDeps = { ...defaultFsDeps, ...config.fsDeps };
   }
@@ -294,6 +315,9 @@ export class AgeGitBackend implements VaultBackend {
     try {
       const parsed: unknown = JSON.parse(decoded);
       if (isSerializedAgeEntry(parsed)) {
+        if (parsed.attachmentRef !== undefined && parsed.attachmentRef !== '') {
+          this.validateAttachmentRef(parsed.attachmentRef);
+        }
         return {
           id: logicalId,
           path: logicalId,
@@ -309,7 +333,10 @@ export class AgeGitBackend implements VaultBackend {
           ...(parsed.policy !== undefined ? { policy: { ...parsed.policy } } : {}),
         };
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        throw err;
+      }
       // External raw age file: fall through to plain-text login fallback.
     }
 
@@ -339,7 +366,8 @@ export class AgeGitBackend implements VaultBackend {
     const recipients = await this.requireRecipients();
 
     if (entry.attachmentRef) {
-      await this.resolveSafePath(entry.attachmentRef);
+      const validatedAttachment = this.validateAttachmentRef(entry.attachmentRef);
+      await this.resolveSafePath(validatedAttachment);
     }
 
     const payload: SerializedAgeEntry = {
@@ -355,7 +383,9 @@ export class AgeGitBackend implements VaultBackend {
     };
 
     const jsonString = JSON.stringify(payload);
-    const plaintext = new Uint8Array(Buffer.from(jsonString, 'utf8'));
+    // Zero-copy view over Buffer.from so zeroizeBuffer scrubs the exact slice in Node's slab pool.
+    const jsonBuf = Buffer.from(jsonString, 'utf8');
+    const plaintext = new Uint8Array(jsonBuf.buffer, jsonBuf.byteOffset, jsonBuf.byteLength);
     let ciphertext: Uint8Array;
     try {
       ciphertext = await this.cryptoProvider.encrypt(plaintext, recipients);
@@ -365,7 +395,10 @@ export class AgeGitBackend implements VaultBackend {
 
     await this.writeFileAtomic(targetPath, ciphertext);
     if (this.autoCommit) {
-      await this.activeVcsAdapter.commit(this.repoPath, `Update ${logicalId}`);
+      const message = this.includePathsInCommitMessage
+        ? `Update ${logicalId}`
+        : 'void: update entry';
+      await this.activeVcsAdapter.commit(this.repoPath, message);
     }
   }
 
@@ -391,22 +424,41 @@ export class AgeGitBackend implements VaultBackend {
     }
 
     if (this.autoCommit) {
-      await this.activeVcsAdapter.commit(this.repoPath, `Delete ${logicalId}`);
+      const message = this.includePathsInCommitMessage
+        ? `Delete ${logicalId}`
+        : 'void: remove entry';
+      await this.activeVcsAdapter.commit(this.repoPath, message);
     }
   }
 
   async readBinaryStream(id: string, ctx: AccessContext = {}): Promise<NodeJS.ReadableStream> {
     const logicalId = this.sanitizeLogicalId(id);
     const binaryPath = await this.resolveSafePath(`${logicalId}.bin.age`);
+    const maxCiphertextBytes = this.maxBinarySizeBytes + CIPHERTEXT_OVERHEAD_BYTES;
 
     let ciphertext: Uint8Array;
     try {
+      const st = await this.fsDeps.stat(binaryPath);
+      if (st.size > maxCiphertextBytes) {
+        throw new PolicyViolationError(
+          `Encrypted binary entry '${logicalId}' (${st.size} bytes) exceeds maximum allowed ciphertext size of ${maxCiphertextBytes} bytes.`
+        );
+      }
       ciphertext = await this.fsDeps.readFile(binaryPath);
     } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        throw err;
+      }
       if (isErrnoCode(err, 'ENOENT')) {
         throw new EntryNotFoundError(logicalId, this.id, err);
       }
       throw err;
+    }
+
+    if (ciphertext.byteLength > maxCiphertextBytes) {
+      throw new PolicyViolationError(
+        `Encrypted binary entry '${logicalId}' (${ciphertext.byteLength} bytes) exceeds maximum allowed ciphertext size of ${maxCiphertextBytes} bytes.`
+      );
     }
 
     const identity = await this.resolveIdentity(ctx);
@@ -457,12 +509,22 @@ export class AgeGitBackend implements VaultBackend {
         if (ctx.signal?.aborted) {
           throw new CryptoProviderError('Binary write stream aborted.');
         }
-        const chunk =
-          typeof rawChunk === 'string'
-            ? new Uint8Array(Buffer.from(rawChunk, 'utf8'))
-            : new Uint8Array(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength);
-        const copy = new Uint8Array(chunk.byteLength);
-        copy.set(chunk);
+        let transientChunk: Uint8Array | null = null;
+        let copy: Uint8Array;
+        if (typeof rawChunk === 'string') {
+          const buf = Buffer.from(rawChunk, 'utf8');
+          transientChunk = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          copy = new Uint8Array(transientChunk.byteLength);
+          try {
+            copy.set(transientChunk);
+          } finally {
+            zeroizeBuffer(transientChunk);
+          }
+        } else {
+          const view = new Uint8Array(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength);
+          copy = new Uint8Array(view.byteLength);
+          copy.set(view);
+        }
 
         totalBytes += copy.byteLength;
         if (totalBytes > this.maxBinarySizeBytes) {
@@ -487,7 +549,10 @@ export class AgeGitBackend implements VaultBackend {
       await this.writeFileAtomic(targetPath, ciphertext);
 
       if (this.autoCommit) {
-        await this.activeVcsAdapter.commit(this.repoPath, `Update binary ${logicalId}`);
+        const message = this.includePathsInCommitMessage
+          ? `Update binary ${logicalId}`
+          : 'void: update binary';
+        await this.activeVcsAdapter.commit(this.repoPath, message);
       }
     } finally {
       for (const chunk of chunks) {
@@ -505,7 +570,7 @@ export class AgeGitBackend implements VaultBackend {
   }
 
   async getRecipients(): Promise<RecipientInfo[]> {
-    const recipientsPath = path.join(this.repoPath, AGE_RECIPIENTS_FILENAME);
+    const recipientsPath = await this.resolveSafePath(AGE_RECIPIENTS_FILENAME);
     try {
       const recipients = await this.cryptoProvider.readRecipients(recipientsPath);
       this.cachedRecipients = recipients.map((r) => ({ ...r }));
@@ -538,6 +603,11 @@ export class AgeGitBackend implements VaultBackend {
   private async resolveIdentity(ctx: AccessContext): Promise<IdentityRef> {
     if (this.resolveIdentityFn) {
       const resolved = await this.resolveIdentityFn(ctx);
+      if (resolved.id.trim().toLowerCase().startsWith('plugin:')) {
+        throw new CryptoProviderError(
+          `Synthetic plugin reference '${resolved.id}' is not a usable age identity file.`
+        );
+      }
       this.cachedIdentity = resolved;
       return resolved;
     }
@@ -545,18 +615,34 @@ export class AgeGitBackend implements VaultBackend {
       return this.cachedIdentity;
     }
     const identities = await this.cryptoProvider.listIdentities();
-    if (identities.length === 0) {
-      throw new CryptoProviderError('No age identity configured or detected for decryption.');
+    const usable = identities.filter(
+      (ref) => !ref.id.trim().toLowerCase().startsWith('plugin:')
+    );
+    if (usable.length === 0) {
+      throw new CryptoProviderError(
+        'No usable age identity file configured for decryption. Configure identityPaths with a real identity or plugin stub file.'
+      );
     }
-    this.cachedIdentity = identities[0];
-    return identities[0];
+    this.cachedIdentity = usable[0];
+    return usable[0];
+  }
+
+  private validateAttachmentRef(rawRef: string): string {
+    if (typeof rawRef !== 'string' || rawRef.length === 0) {
+      throw new PolicyViolationError('Attachment reference must be a non-empty string.');
+    }
+    const baseRef = rawRef.toLowerCase().endsWith('.bin.age')
+      ? rawRef.slice(0, -'.bin.age'.length)
+      : rawRef;
+    this.sanitizeLogicalId(baseRef);
+    return rawRef;
   }
 
   private sanitizeLogicalId(rawId: string): string {
     if (typeof rawId !== 'string' || rawId.length === 0) {
       throw new VaultError('Entry ID must be a non-empty string.', 'INVALID_ENTRY_PATH');
     }
-    if (rawId.includes('\0') || rawId.includes('\\')) {
+    if (rawId.includes('\0') || rawId.includes('\\') || rawId.includes(':')) {
       throw new PolicyViolationError(`Invalid characters in entry path: ${rawId}`);
     }
     if (path.isAbsolute(rawId) || /^[a-zA-Z]:/.test(rawId) || rawId.startsWith('/')) {
@@ -571,7 +657,7 @@ export class AgeGitBackend implements VaultBackend {
       if (segment.length === 0 || segment === '.' || segment === '..') {
         throw new PolicyViolationError(`Invalid path segment in entry path: ${rawId}`);
       }
-      if (IGNORED_DIRS.has(segment) || segment === AGE_RECIPIENTS_FILENAME) {
+      if (isReservedSegment(segment)) {
         throw new PolicyViolationError(`Reserved path segment in entry path: ${rawId}`);
       }
       let decoded: string;
@@ -586,13 +672,23 @@ export class AgeGitBackend implements VaultBackend {
         decoded.includes('/') ||
         decoded.includes('\\') ||
         decoded.includes('\0') ||
-        /^[a-zA-Z]:/.test(decoded)
+        decoded.includes(':') ||
+        /^[a-zA-Z]:/.test(decoded) ||
+        isReservedSegment(decoded)
       ) {
-        throw new PolicyViolationError(`Path traversal detected in entry path: ${rawId}`);
+        throw new PolicyViolationError(`Path traversal or reserved segment detected in entry path: ${rawId}`);
       }
     }
 
-    return segments.join('/');
+    const normalized = segments.join('/');
+    const lower = normalized.toLowerCase();
+    if (lower.endsWith('.bin') || lower.endsWith('.age')) {
+      throw new PolicyViolationError(
+        `Entry ID must not end with '.bin' or '.age' to prevent attachment collisions: ${rawId}`
+      );
+    }
+
+    return normalized;
   }
 
   private async getRepoRealPath(): Promise<string> {
@@ -631,7 +727,15 @@ export class AgeGitBackend implements VaultBackend {
       try {
         const lst = await this.fsDeps.lstat(current);
         if (lst.isSymbolicLink()) {
-          const real = await this.fsDeps.realpath(current);
+          let real: string;
+          try {
+            real = await this.fsDeps.realpath(current);
+          } catch (err) {
+            if (isErrnoCode(err, 'ENOENT')) {
+              throw new PolicyViolationError(`Dangling symlink rejected: ${current}`, err);
+            }
+            throw err;
+          }
           if (!isPathInsideRoot(repoRealPath, real)) {
             throw new PolicyViolationError(`Symlink escapes repository root: ${current}`);
           }
@@ -675,7 +779,7 @@ export class AgeGitBackend implements VaultBackend {
 
     for (const dirent of dirents) {
       const name = dirent.name;
-      if (IGNORED_DIRS.has(name) || name === AGE_RECIPIENTS_FILENAME) {
+      if (isReservedSegment(name)) {
         continue;
       }
 
