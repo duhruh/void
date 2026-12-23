@@ -39,6 +39,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('voidDrop', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('audit', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('broker', expect.any(Object));
   });
 
   it('should route expanded window.vault methods (including copyField) to ipcRenderer.invoke', async () => {
@@ -531,5 +532,9 @@ describe('Preload Bridge', () => {
 
     await brokerExposed.revokeAllLeases();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:revoke-all-leases');
+
+    const req = { handle: 'void://work/api', method: 'GET', url: 'https://api.example.com/v1/me' };
+    await brokerExposed.httpRequest(req);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:http-request', req);
   });
 });

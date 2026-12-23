@@ -91,12 +91,17 @@ import {
 } from './gatekeeper/auditLog';
 import { formatOpaqueHandle, parseOpaqueHandle } from './broker/handles';
 import { LeaseManager } from './broker/leaseManager';
+import { buildCallerFingerprint, isHostAllowed } from './broker/policy';
 import {
   BROKER_POLICIES_FILENAME,
   BrokerPolicyStore,
   type BrokerableCandidateEntry,
 } from './broker/policyStore';
-import type { CanonicalBrokerPolicy } from './broker/types';
+import { SecretScrubber } from './broker/scrubber';
+import type {
+  BrokerHttpRequestInput,
+  CanonicalBrokerPolicy,
+} from './broker/types';
 import { PolicyViolationError } from './core/errors';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -139,6 +144,10 @@ import {
   buildGpgCliSuggestions,
   parseGpgKeyInspections,
 } from './core/identityInventory';
+import {
+  executeBrokeredHttpRequest,
+  type BrokerHttpProxyDeps,
+} from './broker/httpProxy';
 import type {
   AccessContext,
   BrokerPolicy,
@@ -3734,6 +3743,109 @@ function setupIpcHandlers() {
   ipcMain.handle('broker:revoke-all-leases', async () => {
     return leaseManager.purgeAll();
   });
+
+  ipcMain.handle('broker:http-request', async (_, request: BrokerHttpRequestInput) => {
+    const caller: CallerAttribution = {
+      pid: process.pid,
+      processName: 'void-renderer',
+      verified: true,
+      transport: 'internal',
+    };
+    return executeBrokeredHttpRequest(request, caller, createBrokerHttpProxyDeps());
+  });
+}
+
+async function loadBrokerPolicyWithoutDecryption(
+  vaultId: string,
+  entryId: string
+): Promise<CanonicalBrokerPolicy> {
+  const canonical = formatOpaqueHandle(vaultId, entryId);
+  const store = getBrokerPolicyStore();
+  if (vaultRegistry.has(vaultId)) {
+    const backend = vaultRegistry.get(vaultId);
+    if (backend.supportsEncryptedIndex) {
+      const trustedPolicies = await loadTrustedPoliciesForVault(vaultId);
+      const trustedPolicy = trustedPolicies[entryId];
+      let entryPolicy: BrokerPolicy | undefined;
+      if (backend instanceof VoidNativeBackend) {
+        const pending = backend
+          .getPendingPolicyEscalations()
+          .find((esc) => esc.uuid === entryId);
+        entryPolicy = pending?.proposedPolicy ?? trustedPolicy;
+      } else {
+        entryPolicy = trustedPolicy;
+      }
+      const resolved = await store.resolvePolicy({
+        handle: canonical,
+        supportsEncryptedIndex: true,
+        entryPolicy,
+        trustedPolicy,
+      });
+      return resolved.policy;
+    }
+  }
+  return store.getPolicy(canonical);
+}
+
+function createBrokerHttpProxyDeps(): BrokerHttpProxyDeps {
+  return {
+    loadPolicy: (vaultId, entryId) => loadBrokerPolicyWithoutDecryption(vaultId, entryId),
+    resolveSecret: async (vaultId, entryId, caller) => {
+      const entry = await vaultRegistry.getEntry(vaultId, entryId, {
+        caller: caller.processName || 'broker-http-proxy',
+        callerPid: caller.pid,
+        purpose: 'broker-http-request',
+      });
+      return entry.secret;
+    },
+    requestConsent: async (req) => {
+      return showGatekeeperPrompt({
+        id: generateGatekeeperPromptId('broker'),
+        mode: 'agent-consent',
+        caller: req.caller,
+        payload: {
+          targetHandle: req.handle,
+          allowedHosts: req.allowedHosts,
+          injectMode: 'http_header',
+          requestedTtlSeconds: req.requestedTtlSeconds,
+          requireTouch: req.requireTouch,
+          reason: `${req.method} ${req.url}`,
+        },
+      });
+    },
+    recordAudit: (event) => {
+      recordAuditEvent({
+        eventType: event.eventType,
+        decision: event.decision,
+        caller: {
+          id: event.caller.processName || event.caller.executablePath || 'unknown',
+          pid: event.caller.pid,
+          ...(event.caller.executablePath ? { executablePath: event.caller.executablePath } : {}),
+          verified: event.caller.verified,
+        },
+        targetHandle: event.targetHandle,
+        touchVerified: event.touchVerified,
+        ...(event.metadata ? { metadata: event.metadata } : {}),
+      });
+    },
+    findLease: (caller, handle, scope) =>
+      leaseManager.findActive(buildCallerFingerprint(caller), handle, scope),
+    grantLease: (lease) =>
+      leaseManager.grant({
+        callerFingerprint: buildCallerFingerprint(lease.caller),
+        callerName: lease.caller.processName || lease.caller.executablePath || `pid:${lease.caller.pid}`,
+        callerPid: lease.caller.pid,
+        handle: lease.handle,
+        scope: lease.scope,
+        injectMode: lease.injectMode,
+        ttlSeconds: lease.ttlSeconds,
+        touchVerified: lease.touchVerified,
+        oneShot: lease.oneShot,
+      }),
+    parseHandle: parseOpaqueHandle,
+    isHostAllowed,
+    createScrubber: (secrets) => new SecretScrubber(secrets),
+  };
 }
 
 // App lifecycle

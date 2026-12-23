@@ -34,6 +34,8 @@ import type {
 } from '../main/gatekeeper/auditLog';
 import type {
   BrokerableEntryInfo,
+  BrokerHttpRequestInput,
+  BrokerHttpResponseResult,
   BrokerLease,
   CanonicalBrokerPolicy,
 } from '../main/broker/types';
@@ -236,6 +238,7 @@ declare global {
       listLeases(): Promise<BrokerLease[]>;
       revokeLease(leaseId: string): Promise<boolean>;
       revokeAllLeases(): Promise<number>;
+      httpRequest(request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult>;
     };
   }
 }

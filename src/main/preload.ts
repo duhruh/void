@@ -35,6 +35,8 @@ import type {
 } from './gatekeeper/auditLog';
 import type {
   BrokerableEntryInfo,
+  BrokerHttpRequestInput,
+  BrokerHttpResponseResult,
   BrokerLease,
   CanonicalBrokerPolicy,
 } from './broker/types';
@@ -530,4 +532,6 @@ contextBridge.exposeInMainWorld('broker', {
     ipcRenderer.invoke('broker:revoke-lease', leaseId),
   revokeAllLeases: (): Promise<number> =>
     ipcRenderer.invoke('broker:revoke-all-leases'),
+  httpRequest: (request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult> =>
+    ipcRenderer.invoke('broker:http-request', request),
 });
