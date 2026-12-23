@@ -337,6 +337,41 @@ describe('AgeCryptoProvider', () => {
     ).rejects.toThrow(/age or rage/i);
   });
 
+  it('does not cache missing binary state so subsequent detectBinary finds newly installed age', async () => {
+    let installed = false;
+    const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    const runner: AgeCommandRunner = {
+      exec: vi.fn(async (binary: string, args: string[]) => {
+        if (!installed) {
+          return { exitCode: 1, stdout: '', stderr: '', error: enoent };
+        }
+        if (binary === 'age' && args[0] === '--version') {
+          return { exitCode: 0, stdout: 'v1.4.0\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '', error: enoent };
+      }),
+      spawn: vi.fn(),
+    };
+
+    const provider = new AgeCryptoProvider({
+      runner,
+      pluginDetector: async () => makePlugins(),
+    });
+
+    expect(await provider.detectBinary()).toEqual({
+      available: false,
+      supportsPQ: false,
+    });
+
+    installed = true;
+    expect(await provider.detectBinary()).toEqual({
+      available: true,
+      binary: 'age',
+      version: '1.4.0',
+      supportsPQ: true,
+    });
+  });
+
   it('falls back to rage binary when age is unavailable and requires v0.13+ for PQ', async () => {
     const rageOld = new AgeCryptoProvider({
       runner: createMockRunner({ binary: 'rage', version: '0.12.0' }),

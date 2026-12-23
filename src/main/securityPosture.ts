@@ -4,7 +4,7 @@ import * as path from 'path';
 import type { AppConfig } from './config';
 import { listMounts as defaultListMounts, type MountInfo } from './gopass';
 import { getPinentryStatus as defaultGetPinentryStatus, type PinentryStatus } from './pinentryInstaller';
-import { getToolDownloadUrl, type InstallableToolId } from './toolInstaller';
+import { getToolDownloadUrl, refreshProcessPath, type InstallableToolId } from './toolInstaller';
 
 export type PostureSeverity = 'pass' | 'warn' | 'risk' | 'info';
 
@@ -101,6 +101,7 @@ export interface SecurityPostureDeps {
   existsSync?: (filePath: string) => boolean;
   listMounts?: () => Promise<MountInfo[]>;
   getPinentryStatus?: (config: AppConfig) => Promise<PinentryStatus>;
+  refreshPath?: () => Promise<void>;
   now?: () => string;
 }
 
@@ -745,6 +746,12 @@ export async function runSecurityPostureAudit(
   const listMountsFn = deps.listMounts || defaultListMounts;
   const getPinentryStatusFn = deps.getPinentryStatus || ((cfg: AppConfig) => defaultGetPinentryStatus(cfg));
   const nowFn = deps.now || (() => new Date().toISOString());
+  const refreshPathFn =
+    deps.refreshPath ?? (!deps.execCommand ? () => refreshProcessPath() : undefined);
+
+  if (refreshPathFn) {
+    await refreshPathFn().catch(() => {});
+  }
 
   // Run independent read-only probes concurrently
   const [ykmanResult, pinentryStatus, mountsResult, gpgAlgoResult] = await Promise.all([

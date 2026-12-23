@@ -391,4 +391,43 @@ describe('runSecurityPostureAudit', () => {
       'download-gnupg',
     ]);
   });
+
+  it('invokes refreshPath before probing ykman and continues gracefully if refreshPath rejects', async () => {
+    const order: string[] = [];
+    const refreshPath = vi.fn(async () => {
+      order.push('refresh');
+    });
+    const execCommand = vi.fn(async (file: string) => {
+      order.push(file);
+      return { stdout: '', stderr: '' };
+    });
+
+    await runSecurityPostureAudit(mockConfig, {
+      refreshPath,
+      execCommand,
+      existsSync: () => false,
+      readFile: () => '',
+      listMounts: async () => [{ alias: 'root', path: '/mock/store', isRoot: true }],
+      getPinentryStatus: async () => activePinentry,
+    });
+
+    expect(refreshPath).toHaveBeenCalledTimes(1);
+    expect(order[0]).toBe('refresh');
+    expect(order.indexOf('ykman')).toBeGreaterThan(0);
+
+    const failingRefresh = vi.fn(async () => {
+      throw new Error('path refresh failed');
+    });
+    const report = await runSecurityPostureAudit(mockConfig, {
+      refreshPath: failingRefresh,
+      execCommand: vi.fn(async () => ({ stdout: '', stderr: '' })),
+      existsSync: () => false,
+      readFile: () => '',
+      listMounts: async () => [{ alias: 'root', path: '/mock/store', isRoot: true }],
+      getPinentryStatus: async () => activePinentry,
+    });
+
+    expect(failingRefresh).toHaveBeenCalledTimes(1);
+    expect(report.yubikey.ykmanAvailable).toBe(true);
+  });
 });
