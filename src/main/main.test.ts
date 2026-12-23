@@ -72,13 +72,28 @@ vi.mock('./gopass', () => {
   };
 });
 
-// Mock pinentry modules
-vi.mock('./pinentryServer', () => {
+// Mock Gatekeeper / pinentry modules
+const mockGatekeeperStart = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockGatekeeperStop = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockGatekeeperCtor = vi.hoisted(() =>
+  vi.fn().mockImplementation(() => ({
+    start: mockGatekeeperStart,
+    stop: mockGatekeeperStop,
+    getEndpoint: vi.fn().mockReturnValue('\\\\.\\pipe\\void-gatekeeper-mock'),
+    getTransportKind: vi.fn().mockReturnValue('native-bridge'),
+  }))
+);
+const mockCleanupLegacyRuntime = vi.hoisted(() => vi.fn().mockReturnValue(false));
+
+vi.mock('./gatekeeper/gatekeeperServer', () => {
   return {
-    PinentryServer: vi.fn().mockImplementation(() => ({
-      start: vi.fn().mockResolvedValue(undefined),
-      stop: vi.fn().mockResolvedValue(undefined),
-    })),
+    GatekeeperServer: mockGatekeeperCtor,
+  };
+});
+
+vi.mock('./gatekeeper/ipcTransport', () => {
+  return {
+    getGatekeeperEndpointPath: vi.fn().mockReturnValue('\\\\.\\pipe\\void-gatekeeper-mock'),
   };
 });
 
@@ -87,7 +102,8 @@ vi.mock('./pinentryInstaller', () => {
     reconcilePinentry: vi.fn().mockResolvedValue({ configChanged: false, reloadedAgent: false, status: {} }),
     getPinentryStatus: vi.fn().mockResolvedValue({}),
     testPinentry: vi.fn().mockResolvedValue({ ok: true }),
-    getPinentryRuntimePath: vi.fn().mockReturnValue('/mock/pinentry-runtime.json'),
+    getBundledGatekeeperIpcPath: vi.fn().mockReturnValue('/mock/bin/void-gatekeeper-ipc'),
+    cleanupLegacyPinentryRuntimeFile: mockCleanupLegacyRuntime,
   };
 });
 
@@ -1104,5 +1120,75 @@ describe('Main Process Entry', () => {
       ok: false,
       decision: 'denied',
     });
+  });
+
+  it('starts GatekeeperServer with --gatekeeper-endpoint, cleans up legacy runtime file, and forwards req.caller without duplicating it in payload', async () => {
+    const origArgv = [...process.argv];
+    process.argv = [...origArgv, '--pinentry-only', '--gatekeeper-endpoint=\\\\.\\pipe\\void-gatekeeper-ephemeral-test'];
+    try {
+      let whenReadyCallback: (() => void) | null = null;
+      vi.mocked(app.whenReady).mockImplementation(() => {
+        return {
+          then: (cb: () => void) => {
+            whenReadyCallback = cb;
+            return Promise.resolve();
+          },
+        } as any;
+      });
+
+      await import('./main');
+      if (whenReadyCallback) {
+        await (whenReadyCallback as () => Promise<void>)();
+      }
+
+      expect(mockCleanupLegacyRuntime).toHaveBeenCalledTimes(1);
+      expect(mockGatekeeperCtor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: '\\\\.\\pipe\\void-gatekeeper-ephemeral-test',
+          bridgeBinaryPath: '/mock/bin/void-gatekeeper-ipc',
+        })
+      );
+      const passedOpts = mockGatekeeperCtor.mock.calls[0][0];
+      expect(passedOpts).not.toHaveProperty('runtimeFilePath');
+      expect(mockGatekeeperStart).toHaveBeenCalledTimes(1);
+
+      const gatekeeperWin = vi.mocked(BrowserWindow).mock.results[0].value;
+      gatekeeperWin.webContents.send.mockClear();
+      const caller = { pid: 4242, processName: 'gpg-agent', verified: true, transport: 'named-pipe' as const };
+      const promptPromise = passedOpts.onPrompt({
+        action: 'getpin',
+        title: 'Unlock Key',
+        desc: '',
+        prompt: 'PIN:',
+        error: '',
+        okLabel: '',
+        cancelLabel: '',
+        notOkLabel: '',
+        repeatPrompt: '',
+        repeatError: '',
+        qualityBar: '',
+        keyInfo: '',
+        caller,
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const sentCall = gatekeeperWin.webContents.send.mock.calls.find(
+        (call: any[]) => call[0] === 'gatekeeper:prompt'
+      );
+      expect(sentCall).toBeDefined();
+      expect(sentCall[1].caller).toEqual(caller);
+      expect(sentCall[1].payload).not.toHaveProperty('caller');
+
+      const respondHandler = vi.mocked(ipcMain.handle).mock.calls.find(
+        (call: any[]) => call[0] === 'gatekeeper:respond'
+      )?.[1];
+      expect(respondHandler).toBeDefined();
+      await respondHandler!({}, { id: sentCall[1].id, ok: false, decision: 'cancelled' });
+      expect(await promptPromise).toMatchObject({ ok: false });
+    } finally {
+      process.argv = origArgv;
+    }
   });
 });

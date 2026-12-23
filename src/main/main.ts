@@ -32,12 +32,15 @@ import {
 import { FileTokenStore } from './fileTokenStore';
 import { VoidDropRamStore } from './voidDropStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
-import { PinentryServer, PinentryRequest, PinentryResponse } from './pinentryServer';
+import { GatekeeperServer } from './gatekeeper/gatekeeperServer';
+import { getGatekeeperEndpointPath } from './gatekeeper/ipcTransport';
+import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import {
   reconcilePinentry,
   getPinentryStatus,
   testPinentry,
-  getPinentryRuntimePath,
+  getBundledGatekeeperIpcPath,
+  cleanupLegacyPinentryRuntimeFile,
 } from './pinentryInstaller';
 import { AgePluginGatekeeperBridge } from './gatekeeper/agePluginBridge';
 import {
@@ -154,7 +157,7 @@ let pendingShowDashboard = false;
 let pendingDashboardAction: DashboardAction | null = null;
 let pwgenWindow: BrowserWindow | null = null;
 let pinentryWindow: BrowserWindow | null = null;
-let pinentryServer: PinentryServer | null = null;
+let gatekeeperServer: GatekeeperServer | null = null;
 let pendingGatekeeperResolve: ((res: GatekeeperPromptResponse) => void) | null = null;
 let activeGatekeeperRequest: GatekeeperPromptRequest | null = null;
 let activeGatekeeperAbortCleanup: (() => void) | null = null;
@@ -743,8 +746,8 @@ voidUpdater.onStatusChange((status) => {
 });
 
 const isPinentryOnly = process.argv.includes('--pinentry-only');
-const pinentryRuntimeArg =
-  process.argv.find(a => a.startsWith('--pinentry-runtime='))?.slice('--pinentry-runtime='.length) || '';
+const gatekeeperEndpointArg =
+  process.argv.find(a => a.startsWith('--gatekeeper-endpoint='))?.slice('--gatekeeper-endpoint='.length) || '';
 let pinentryIdleTimer: NodeJS.Timeout | null = null;
 
 // Isolate dev Chromium userData so `npx electron .` can run alongside an installed Void in the tray
@@ -1467,11 +1470,13 @@ async function showLegacyPinentryPrompt(
   req: PinentryRequest,
   caller?: CallerAttribution
 ): Promise<PinentryResponse> {
+  const { caller: embeddedCaller, ...payload } = req;
+  const resolvedCaller = caller ?? embeddedCaller;
   const response = await showGatekeeperPrompt({
     id: generateGatekeeperPromptId('pin'),
     mode: 'legacy-pin',
-    ...(caller ? { caller } : {}),
-    payload: req,
+    ...(resolvedCaller ? { caller: resolvedCaller } : {}),
+    payload,
   });
   return {
     ok: response.ok,
@@ -3383,16 +3388,18 @@ app.whenReady().then(async () => {
       resolveActiveGatekeeperPrompt(response);
     });
 
-    const runtimePath = pinentryRuntimeArg || getPinentryRuntimePath();
-    pinentryServer = new PinentryServer({
-      runtimeFilePath: runtimePath,
-      onPrompt: (req) => showLegacyPinentryPrompt(req),
+    cleanupLegacyPinentryRuntimeFile();
+    const endpoint = gatekeeperEndpointArg || getGatekeeperEndpointPath();
+    gatekeeperServer = new GatekeeperServer({
+      endpoint,
+      bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
+      onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
       onShutdown: () => quitApp(),
     });
     try {
-      await pinentryServer.start();
+      await gatekeeperServer.start();
     } catch (err) {
-      console.error('Failed to start pinentry-only server:', err);
+      console.error('Failed to start pinentry-only Gatekeeper server:', err);
       quitApp();
       return;
     }
@@ -3423,12 +3430,14 @@ app.whenReady().then(async () => {
   registerGlobalShortcut();
 
   if (!process.env.VITEST && process.env.E2E_TEST !== 'true') {
-    pinentryServer = new PinentryServer({
-      runtimeFilePath: getPinentryRuntimePath(),
-      onPrompt: (req) => showLegacyPinentryPrompt(req),
+    cleanupLegacyPinentryRuntimeFile();
+    gatekeeperServer = new GatekeeperServer({
+      endpoint: getGatekeeperEndpointPath(),
+      bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
+      onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
     });
-    pinentryServer.start().catch((err) => {
-      console.error('Failed to start pinentry IPC server:', err);
+    gatekeeperServer.start().catch((err) => {
+      console.error('Failed to start Gatekeeper IPC server:', err);
     });
 
     reconcilePinentry(currentConfig, {
@@ -3534,9 +3543,9 @@ app.on('will-quit', () => {
     clearTimeout(pinentryIdleTimer);
     pinentryIdleTimer = null;
   }
-  if (pinentryServer) {
-    pinentryServer.stop().catch(() => {});
-    pinentryServer = null;
+  if (gatekeeperServer) {
+    gatekeeperServer.stop().catch(() => {});
+    gatekeeperServer = null;
   }
 });
 

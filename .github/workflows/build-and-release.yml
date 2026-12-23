@@ -175,6 +175,8 @@ jobs:
         run: |
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null .
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
 
   test-and-build:
     name: Build & Release on ${{ matrix.os }}
@@ -264,6 +266,8 @@ jobs:
         run: |
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null .
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
 
       - name: Build Unpacked App Directory
         run: npx electron-builder ${{ matrix.eb_args }}

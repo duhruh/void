@@ -1,26 +1,17 @@
 package main
 
 import (
-	"bufio"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
-)
 
-// RuntimeInfo is written by Void's pinentry IPC server.
-type RuntimeInfo struct {
-	Port  int    `json:"port"`
-	Token string `json:"token"`
-	PID   int    `json:"pid"`
-}
+	"void-pinentry/internal/ipc"
+)
 
 // PinentryMeta is written by Void so pinentry-void knows how to auto-launch Void or fall back.
 type PinentryMeta struct {
@@ -31,7 +22,6 @@ type PinentryMeta struct {
 }
 
 type ipcRequest struct {
-	Token        string `json:"token"`
 	Action       string `json:"action"`
 	Title        string `json:"title,omitempty"`
 	Desc         string `json:"desc,omitempty"`
@@ -67,18 +57,27 @@ func GetVoidConfigDir() string {
 	}
 }
 
-// VoidClient implements Handler by communicating with Void's local TCP IPC server.
+// VoidClient implements Handler by communicating with Void Gatekeeper over OS-native authenticated IPC.
 type VoidClient struct {
-	configDir            string
-	ephemeralRuntime     *RuntimeInfo
-	ephemeralRuntimePath string
-	launchTimeout        time.Duration
+	configDir         string
+	endpoint          string
+	ephemeralEndpoint string
+	launchTimeout     time.Duration
 }
 
-// NewVoidClient creates a VoidClient for the given Void config directory.
+// NewVoidClient creates a VoidClient for the given Void config directory and default OS endpoint.
 func NewVoidClient(configDir string) *VoidClient {
 	return &VoidClient{
 		configDir:     configDir,
+		launchTimeout: 8 * time.Second,
+	}
+}
+
+// NewVoidClientWithEndpoint creates a VoidClient targeting a specific OS-native IPC endpoint.
+func NewVoidClientWithEndpoint(configDir string, endpoint string) *VoidClient {
+	return &VoidClient{
+		configDir:     configDir,
+		endpoint:      endpoint,
 		launchTimeout: 8 * time.Second,
 	}
 }
@@ -96,13 +95,9 @@ func (c *VoidClient) Message(state *SessionState) PromptResult {
 }
 
 func (c *VoidClient) Close() {
-	if c.ephemeralRuntime != nil {
-		_ = sendShutdown(c.ephemeralRuntime)
-		c.ephemeralRuntime = nil
-	}
-	if c.ephemeralRuntimePath != "" {
-		_ = os.Remove(c.ephemeralRuntimePath)
-		c.ephemeralRuntimePath = ""
+	if c.ephemeralEndpoint != "" {
+		_ = sendShutdown(c.ephemeralEndpoint)
+		c.ephemeralEndpoint = ""
 	}
 }
 
@@ -131,19 +126,11 @@ func (c *VoidClient) loadMeta() PinentryMeta {
 	return meta
 }
 
-func readRuntimeFile(p string) (*RuntimeInfo, error) {
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
+func (c *VoidClient) resolveEndpoint() (string, error) {
+	if strings.TrimSpace(c.endpoint) != "" {
+		return c.endpoint, nil
 	}
-	var rt RuntimeInfo
-	if err := json.Unmarshal(data, &rt); err != nil {
-		return nil, err
-	}
-	if rt.Port <= 0 || rt.Token == "" {
-		return nil, fmt.Errorf("invalid runtime info")
-	}
-	return &rt, nil
+	return ipc.DefaultEndpoint()
 }
 
 func (c *VoidClient) sendPrompt(state *SessionState, action string, assuanCmd string) PromptResult {
@@ -169,17 +156,16 @@ func (c *VoidClient) sendPrompt(state *SessionState, action string, assuanCmd st
 	}
 
 	// 1. Reuse ephemeral Void instance launched in this Assuan session.
-	if c.ephemeralRuntime != nil {
-		if res, err := doIPCRequest(c.ephemeralRuntime, req); err == nil {
+	if c.ephemeralEndpoint != "" {
+		if res, err := doIPCRequest(c.ephemeralEndpoint, req); err == nil {
 			return res
 		}
-		c.ephemeralRuntime = nil
+		c.ephemeralEndpoint = ""
 	}
 
-	// 2. Try running Void instance via pinentry-runtime.json.
-	runtimePath := filepath.Join(c.configDir, "pinentry-runtime.json")
-	if rt, err := readRuntimeFile(runtimePath); err == nil {
-		if res, reqErr := doIPCRequest(rt, req); reqErr == nil {
+	// 2. Try running Void Gatekeeper via deterministic OS-native authenticated IPC endpoint.
+	if endpoint, err := c.resolveEndpoint(); err == nil {
+		if res, reqErr := doIPCRequest(endpoint, req); reqErr == nil {
 			return res
 		}
 	}
@@ -187,9 +173,9 @@ func (c *VoidClient) sendPrompt(state *SessionState, action string, assuanCmd st
 	// 3. Auto-launch Void in --pinentry-only mode if allowed and executable exists.
 	if meta.AutoLaunch && meta.VoidExePath != "" {
 		if info, err := os.Stat(meta.VoidExePath); err == nil && !info.IsDir() {
-			if rt, err := c.launchEphemeralVoid(meta); err == nil {
-				c.ephemeralRuntime = rt
-				if res, reqErr := doIPCRequest(rt, req); reqErr == nil {
+			if ephEndpoint, err := c.launchEphemeralVoid(meta); err == nil {
+				c.ephemeralEndpoint = ephEndpoint
+				if res, reqErr := doIPCRequest(ephEndpoint, req); reqErr == nil {
 					return res
 				}
 			}
@@ -200,14 +186,15 @@ func (c *VoidClient) sendPrompt(state *SessionState, action string, assuanCmd st
 	return runFallback(meta.PreviousPinentry, state, assuanCmd)
 }
 
-func (c *VoidClient) launchEphemeralVoid(meta PinentryMeta) (*RuntimeInfo, error) {
-	randBytes := make([]byte, 8)
-	_, _ = rand.Read(randBytes)
-	tempRuntime := filepath.Join(os.TempDir(), fmt.Sprintf("void-pinentry-%d-%s.json", os.Getpid(), hex.EncodeToString(randBytes)))
+func (c *VoidClient) launchEphemeralVoid(meta PinentryMeta) (string, error) {
+	ephEndpoint, err := ipc.EphemeralEndpoint()
+	if err != nil {
+		return "", err
+	}
 
 	args := make([]string, 0, len(meta.VoidAppArgs)+2)
 	args = append(args, meta.VoidAppArgs...)
-	args = append(args, "--pinentry-only", "--pinentry-runtime="+tempRuntime)
+	args = append(args, "--pinentry-only", "--gatekeeper-endpoint="+ephEndpoint)
 
 	cmd := exec.Command(meta.VoidExePath, args...)
 	cmd.Stdin = nil
@@ -216,80 +203,32 @@ func (c *VoidClient) launchEphemeralVoid(meta PinentryMeta) (*RuntimeInfo, error
 	detachProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return "", err
 	}
 	// Release handle so child survives if needed
 	_ = cmd.Process.Release()
 
-	c.ephemeralRuntimePath = tempRuntime
 	deadline := time.Now().Add(c.launchTimeout)
 	for time.Now().Before(deadline) {
-		if rt, err := readRuntimeFile(tempRuntime); err == nil {
-			conn, dialErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", rt.Port), 300*time.Millisecond)
-			if dialErr == nil {
-				_ = conn.Close()
-				return rt, nil
-			}
+		conn, dialErr := ipc.Dial(ephEndpoint, 300*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			return ephEndpoint, nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	_ = os.Remove(tempRuntime)
-	c.ephemeralRuntimePath = ""
-	return nil, fmt.Errorf("timed out waiting for Void pinentry server")
+	return "", fmt.Errorf("timed out waiting for Void Gatekeeper IPC endpoint %s", ephEndpoint)
 }
 
-func doIPCRequest(rt *RuntimeInfo, req ipcRequest) (PromptResult, error) {
-	addr := fmt.Sprintf("127.0.0.1:%d", rt.Port)
-	conn, err := net.DialTimeout("tcp", addr, 1*time.Second)
-	if err != nil {
-		return PromptResult{}, err
-	}
-	defer conn.Close()
-
-	req.Token = rt.Token
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return PromptResult{}, err
-	}
-	payload = append(payload, '\n')
-	defer zeroBytes(payload)
-
-	if _, err := conn.Write(payload); err != nil {
-		return PromptResult{}, err
-	}
-
-	// No short read deadline: user may take minutes to enter passphrase.
-	reader := bufio.NewReader(conn)
-	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		return PromptResult{}, err
-	}
-	defer zeroBytes(line)
-
+func doIPCRequest(endpoint string, req ipcRequest) (PromptResult, error) {
 	var res PromptResult
-	if err := json.Unmarshal(line, &res); err != nil {
+	if err := ipc.RoundTrip(endpoint, 1*time.Second, req, &res); err != nil {
 		return PromptResult{}, err
 	}
 	return res, nil
 }
 
-func sendShutdown(rt *RuntimeInfo) error {
-	addr := fmt.Sprintf("127.0.0.1:%d", rt.Port)
-	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	payload, err := json.Marshal(ipcRequest{
-		Token:  rt.Token,
-		Action: "shutdown",
-	})
-	if err != nil {
-		return err
-	}
-	payload = append(payload, '\n')
-	_, err = conn.Write(payload)
-	return err
+func sendShutdown(endpoint string) error {
+	return ipc.RoundTrip(endpoint, 500*time.Millisecond, ipcRequest{Action: "shutdown"}, nil)
 }

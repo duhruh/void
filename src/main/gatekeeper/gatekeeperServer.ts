@@ -1,0 +1,249 @@
+import * as fs from 'fs';
+import {
+  ExpectedPeerIdentity,
+  GatekeeperTransport,
+  getGatekeeperEndpointPath,
+  MAX_FRAME_SIZE_BYTES,
+  NativeBridgeTransport,
+  NodeSocketTransport,
+  PeerCredentialVerifier,
+  validatePeerIdentity,
+} from './ipcTransport';
+import {
+  resolveCallerAttribution,
+  ResolveCallerOptions,
+  VerifiedPeer,
+} from './peerInfo';
+import type { CallerAttribution, GatekeeperDecision } from './types';
+
+export interface LegacyPinentryRequest {
+  action: 'getpin' | 'confirm' | 'message';
+  title: string;
+  desc: string;
+  prompt: string;
+  error: string;
+  okLabel: string;
+  cancelLabel: string;
+  notOkLabel: string;
+  repeatPrompt: string;
+  repeatError: string;
+  qualityBar: string;
+  keyInfo: string;
+  caller?: CallerAttribution;
+}
+
+export interface LegacyPinentryResponse {
+  ok: boolean;
+  pin?: string;
+  errorCode?: number;
+  errorMessage?: string;
+  decision?: GatekeeperDecision;
+}
+
+export interface GatekeeperAuditEvent {
+  action: 'getpin' | 'confirm' | 'message';
+  decision: GatekeeperDecision;
+  caller?: CallerAttribution;
+  keyInfo?: string;
+  timestamp: string;
+}
+
+interface RawGatekeeperMessage extends Partial<Omit<LegacyPinentryRequest, 'action' | 'caller'>> {
+  action?: 'getpin' | 'confirm' | 'message' | 'shutdown';
+}
+
+export interface GatekeeperServerOptions {
+  endpoint?: string;
+  bridgeBinaryPath?: string;
+  transport?: GatekeeperTransport;
+  verifyPeer?: PeerCredentialVerifier;
+  expectedIdentity?: ExpectedPeerIdentity;
+  requireVerifiedPeer?: boolean;
+  resolveCaller?: (peer: VerifiedPeer) => Promise<CallerAttribution>;
+  callerOptions?: ResolveCallerOptions;
+  onPrompt: (req: LegacyPinentryRequest) => Promise<LegacyPinentryResponse>;
+  onShutdown?: () => void;
+  onAuditDecision?: (event: GatekeeperAuditEvent) => void;
+}
+
+const ERR_CANCELLED = 83886179;
+const ERR_UNKNOWN_COMMAND = 536871187;
+
+function inferDecision(res: LegacyPinentryResponse): GatekeeperDecision {
+  if (res.decision) return res.decision;
+  if (res.ok) return 'approved';
+  if (res.errorCode === ERR_CANCELLED) return 'cancelled';
+  return 'denied';
+}
+
+/**
+ * OS-native authenticated Gatekeeper IPC server.
+ * Replaces loopback TCP + bearer token file IPC with Named Pipes (Windows)
+ * and verified 0700/0600 Unix Domain Sockets (Linux/macOS) with kernel peer attribution.
+ */
+export class GatekeeperServer {
+  private readonly endpoint: string;
+  private readonly transport: GatekeeperTransport;
+  private readonly expectedIdentity?: ExpectedPeerIdentity;
+  private readonly requireVerifiedPeer: boolean;
+  private readonly resolveCallerFn: (peer: VerifiedPeer) => Promise<CallerAttribution>;
+  private readonly onPrompt: (req: LegacyPinentryRequest) => Promise<LegacyPinentryResponse>;
+  private readonly onShutdown?: () => void;
+  private readonly onAuditDecision?: (event: GatekeeperAuditEvent) => void;
+  private queue: Promise<void> = Promise.resolve();
+  private started = false;
+
+  constructor(options: GatekeeperServerOptions) {
+    this.endpoint = options.endpoint || getGatekeeperEndpointPath();
+    this.expectedIdentity = options.expectedIdentity;
+    this.requireVerifiedPeer = options.requireVerifiedPeer ?? Boolean(options.verifyPeer || options.expectedIdentity);
+    this.resolveCallerFn =
+      options.resolveCaller ?? ((peer) => resolveCallerAttribution(peer, options.callerOptions));
+    this.onPrompt = options.onPrompt;
+    this.onShutdown = options.onShutdown;
+    this.onAuditDecision = options.onAuditDecision;
+
+    if (options.transport) {
+      this.transport = options.transport;
+    } else if (options.bridgeBinaryPath && fs.existsSync(options.bridgeBinaryPath)) {
+      this.transport = new NativeBridgeTransport(options.bridgeBinaryPath, this.endpoint);
+    } else {
+      this.transport = new NodeSocketTransport({
+        endpoint: this.endpoint,
+        verifyPeer: options.verifyPeer,
+        expectedIdentity: options.expectedIdentity,
+        requireVerifiedPeer: this.requireVerifiedPeer,
+      });
+    }
+  }
+
+  public getEndpoint(): string {
+    return this.transport.getEndpoint();
+  }
+
+  public getTransportKind(): 'native-bridge' | 'node-socket' {
+    return this.transport.getKind();
+  }
+
+  public async start(): Promise<void> {
+    if (this.started) {
+      return;
+    }
+    await this.transport.start((ctx) => this.handleRawRequest(ctx.peer, ctx.rawPayload));
+    this.started = true;
+  }
+
+  public async stop(): Promise<void> {
+    this.started = false;
+    await this.transport.stop();
+  }
+
+  private async handleRawRequest(
+    peer: VerifiedPeer | undefined,
+    rawPayload: string
+  ): Promise<Record<string, unknown>> {
+    if (Buffer.byteLength(rawPayload, 'utf-8') > MAX_FRAME_SIZE_BYTES) {
+      return { ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Request too large' };
+    }
+
+    // Fail closed if peer identity verification is required or a peer was supplied with mismatched credentials.
+    if (this.requireVerifiedPeer || (peer && this.expectedIdentity)) {
+      const check = validatePeerIdentity(peer, this.expectedIdentity ?? {});
+      if (!check.ok) {
+        return { ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Unauthorized' };
+      }
+    } else if (peer && !peer.verified) {
+      return { ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Unauthorized' };
+    }
+
+    let msg: RawGatekeeperMessage;
+    try {
+      msg = JSON.parse(rawPayload) as RawGatekeeperMessage;
+    } catch {
+      return { ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Invalid JSON' };
+    }
+
+    if (!msg || typeof msg !== 'object') {
+      return { ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Invalid JSON' };
+    }
+
+    if (msg.action === 'shutdown') {
+      if (this.onShutdown) {
+        setImmediate(() => this.onShutdown?.());
+      }
+      return { ok: true };
+    }
+
+    if (msg.action !== 'getpin' && msg.action !== 'confirm' && msg.action !== 'message') {
+      return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Unknown action' };
+    }
+
+    let caller: CallerAttribution | undefined;
+    if (peer) {
+      try {
+        caller = await this.resolveCallerFn(peer);
+      } catch {
+        caller = {
+          pid: peer.pid,
+          ...(typeof peer.uid === 'number' ? { uid: peer.uid } : {}),
+          ...(typeof peer.gid === 'number' ? { gid: peer.gid } : {}),
+          ...(peer.sid ? { sid: peer.sid } : {}),
+          verified: peer.verified,
+          transport: peer.transport,
+        };
+      }
+    }
+
+    const req: LegacyPinentryRequest = {
+      action: msg.action,
+      title: typeof msg.title === 'string' ? msg.title : '',
+      desc: typeof msg.desc === 'string' ? msg.desc : '',
+      prompt: typeof msg.prompt === 'string' ? msg.prompt : '',
+      error: typeof msg.error === 'string' ? msg.error : '',
+      okLabel: typeof msg.okLabel === 'string' ? msg.okLabel : '',
+      cancelLabel: typeof msg.cancelLabel === 'string' ? msg.cancelLabel : '',
+      notOkLabel: typeof msg.notOkLabel === 'string' ? msg.notOkLabel : '',
+      repeatPrompt: typeof msg.repeatPrompt === 'string' ? msg.repeatPrompt : '',
+      repeatError: typeof msg.repeatError === 'string' ? msg.repeatError : '',
+      qualityBar: typeof msg.qualityBar === 'string' ? msg.qualityBar : '',
+      keyInfo: typeof msg.keyInfo === 'string' ? msg.keyInfo : '',
+      ...(caller ? { caller } : {}),
+    };
+
+    // Serialize prompts so concurrent gpg calls never clobber each other.
+    return new Promise<Record<string, unknown>>((resolve) => {
+      this.queue = this.queue
+        .then(async () => {
+          let response: LegacyPinentryResponse;
+          try {
+            response = await this.onPrompt(req);
+          } catch (err: unknown) {
+            response = {
+              ok: false,
+              errorCode: ERR_CANCELLED,
+              errorMessage: err instanceof Error ? err.message : 'Operation cancelled',
+            };
+          }
+
+          if (this.onAuditDecision) {
+            try {
+              this.onAuditDecision({
+                action: req.action,
+                decision: inferDecision(response),
+                caller: req.caller,
+                keyInfo: req.keyInfo || undefined,
+                timestamp: new Date().toISOString(),
+              });
+            } catch {
+              // Audit hooks must never break prompt responses
+            }
+          }
+
+          resolve(response as unknown as Record<string, unknown>);
+        })
+        .catch(() => {
+          resolve({ ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Operation cancelled' });
+        });
+    });
+  }
+}
