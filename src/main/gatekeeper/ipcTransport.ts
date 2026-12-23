@@ -76,7 +76,14 @@ export function hashEndpointIdentity(identity: string): string {
 }
 
 /**
- * Deterministic OS-native IPC endpoint path matching Go's ipc.DefaultEndpoint().
+ * Maximum Unix socket runtime directory length so socket paths stay well under
+ * macOS's 104-byte sockaddr_un.sun_path limit (103 chars + NUL).
+ * Must match Go's ipc.MaxUnixSocketDirLen identically.
+ */
+export const MAX_UNIX_SOCKET_DIR_LEN = 64;
+
+/**
+ * Deterministic OS-native IPC endpoint path, matching Go's ipc.DefaultEndpoint().
  */
 export function getGatekeeperEndpointPath(opts: EndpointOptions = {}): string {
   const platform = opts.platform ?? process.platform;
@@ -87,9 +94,13 @@ export function getGatekeeperEndpointPath(opts: EndpointOptions = {}): string {
   const uid = opts.uid ?? (typeof process.geteuid === 'function' ? process.geteuid() : 0);
   const xdg = opts.xdgRuntimeDir ?? process.env.XDG_RUNTIME_DIR ?? '';
   const tmp = opts.tempDir ?? os.tmpdir();
-  const dir = xdg.trim()
+  const candidateDir = xdg.trim()
     ? path.posix.join(xdg.trim(), 'void-gatekeeper')
     : path.posix.join(tmp, `void-gatekeeper-${uid}`);
+  const dir =
+    candidateDir.length > MAX_UNIX_SOCKET_DIR_LEN
+      ? path.posix.join('/tmp', `void-gk-${uid}`)
+      : candidateDir;
   return path.posix.join(dir, 'gatekeeper.sock');
 }
 
@@ -100,12 +111,12 @@ export function getGatekeeperEndpointPath(opts: EndpointOptions = {}): string {
 export function getEphemeralGatekeeperEndpointPath(opts: EphemeralEndpointOptions = {}): string {
   const platform = opts.platform ?? process.platform;
   const pid = opts.pid ?? process.pid;
-  const randHex = opts.randomHex ?? crypto.randomBytes(8).toString('hex');
+  const randHex = opts.randomHex ?? crypto.randomBytes(4).toString('hex');
   if (platform === 'win32') {
     return `\\\\.\\pipe\\void-gatekeeper-ephemeral-${pid}-${randHex}`;
   }
   const dir = path.posix.dirname(getGatekeeperEndpointPath(opts));
-  return path.posix.join(dir, `gatekeeper-${pid}-${randHex}.sock`);
+  return path.posix.join(dir, `gk-${pid}-${randHex}.sock`);
 }
 
 /**

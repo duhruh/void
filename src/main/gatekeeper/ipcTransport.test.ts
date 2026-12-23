@@ -14,11 +14,11 @@ import {
 } from './ipcTransport';
 
 function makeTestEndpoint(): string {
-  const rand = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
   if (process.platform === 'win32') {
+    const rand = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
     return `\\\\.\\pipe\\void-gatekeeper-test-${rand}`;
   }
-  return path.join(os.tmpdir(), `void-gatekeeper-${process.geteuid?.() ?? 0}`, `test-${rand}.sock`);
+  return getEphemeralGatekeeperEndpointPath();
 }
 
 function sendRaw(endpoint: string, data: string): Promise<string> {
@@ -61,6 +61,24 @@ describe('ipcTransport', () => {
     expect(
       getGatekeeperEndpointPath({ platform: 'darwin', xdgRuntimeDir: '', tempDir: '/tmp', uid: 501 })
     ).toBe('/tmp/void-gatekeeper-501/gatekeeper.sock');
+
+    // Long macOS /var/folders/.../T temp dirs fall back to /tmp/void-gk-<uid>
+    // so socket paths stay well under macOS's 104-byte sun_path limit.
+    const macTmp = '/var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T';
+    const macDefault = getGatekeeperEndpointPath({ platform: 'darwin', xdgRuntimeDir: '', tempDir: macTmp, uid: 501 });
+    expect(macDefault).toBe('/tmp/void-gk-501/gatekeeper.sock');
+    expect(macDefault.length).toBeLessThanOrEqual(100);
+
+    const macEph = getEphemeralGatekeeperEndpointPath({
+      platform: 'darwin',
+      xdgRuntimeDir: '',
+      tempDir: macTmp,
+      uid: 501,
+      pid: 123456,
+      randomHex: 'abcdef01',
+    });
+    expect(macEph).toBe('/tmp/void-gk-501/gk-123456-abcdef01.sock');
+    expect(macEph.length).toBeLessThanOrEqual(100);
   });
 
   it('validates Unix socket directory and file metadata strictly', () => {
