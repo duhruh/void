@@ -8,10 +8,31 @@ export const VOID_DROP_SECRET_FIELDS = [
   'aesKeyHex',
   'url',
   'preparedGpgPayload',
+  'preparedEncryptedPayload',
   'signature',
+  'senderSignature',
   'filePath',
   'fileToken',
 ] as const;
+
+export interface VoidDropEncryptRecipientRequest {
+  payloadBase64: string;
+  mode: 'age' | 'age-pq' | 'openpgp';
+  recipient: string;
+}
+
+export interface VoidDropEncryptRecipientResult {
+  mode: 'age' | 'age-pq' | 'openpgp';
+  ciphertextBase64: string;
+  armoredText?: string;
+  isPostQuantum: boolean;
+  extension: '.age' | '.gpg';
+}
+
+export interface VoidDropSignOpenPgpRequest {
+  payloadBase64: string;
+  keyId?: string;
+}
 
 export type VoidDropSecretField = (typeof VOID_DROP_SECRET_FIELDS)[number];
 
@@ -65,7 +86,8 @@ export function zeroizeBuffer(buf?: Uint8Array | Buffer): void {
 
 /**
  * Return a copy of a VoidDropRecord containing only non-sensitive metadata.
- * Removes text, aesKeyHex, url, preparedGpgPayload, signature, filePath, and fileToken.
+ * Removes text, aesKeyHex, url, preparedGpgPayload, preparedEncryptedPayload,
+ * signature, senderSignature, filePath, and fileToken.
  */
 export function stripDropSecrets(record: VoidDropRecord): VoidDropMetadata {
   const metadata: VoidDropMetadata = {
@@ -81,6 +103,13 @@ export function stripDropSecrets(record: VoidDropRecord): VoidDropMetadata {
   if (record.gpgSign !== undefined) metadata.gpgSign = record.gpgSign;
   if (record.gpgEncrypt !== undefined) metadata.gpgEncrypt = record.gpgEncrypt;
   if (record.recipientKeyId !== undefined) metadata.recipientKeyId = record.recipientKeyId;
+  if (record.envelopeVersion !== undefined) metadata.envelopeVersion = record.envelopeVersion;
+  if (record.recipientEncryptionMode !== undefined) {
+    metadata.recipientEncryptionMode = record.recipientEncryptionMode;
+  }
+  if (record.signatureAlgorithm !== undefined) {
+    metadata.signatureAlgorithm = record.signatureAlgorithm;
+  }
   if (record.maxAccess !== undefined) metadata.maxAccess = record.maxAccess;
   if (record.accessCount !== undefined) metadata.accessCount = record.accessCount;
   if (record.consumedAt !== undefined) metadata.consumedAt = record.consumedAt;
@@ -95,7 +124,9 @@ function clearRecordSecrets(record: VoidDropRecord): void {
   record.aesKeyHex = undefined;
   record.url = undefined;
   record.preparedGpgPayload = undefined;
+  record.preparedEncryptedPayload = undefined;
   record.signature = undefined;
+  record.senderSignature = undefined;
   record.filePath = undefined;
   record.fileToken = undefined;
 }

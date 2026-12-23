@@ -1,5 +1,5 @@
 import type { VoidDropRecord } from '../../main/config';
-import { buildEncryptedWirePayload } from './voidDropCrypto';
+import { buildEncryptedWirePayload, buildEnvelopeV3Header } from './voidDropCrypto';
 import { SignalingClient, SignalingError } from './voidDropSignaling';
 
 export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
@@ -141,8 +141,11 @@ export class VoidDropManager {
     drop.aesKeyHex = undefined;
     drop.url = undefined;
     drop.preparedGpgPayload = undefined;
+    drop.preparedEncryptedPayload = undefined;
     drop.signature = undefined;
+    drop.senderSignature = undefined;
     drop.filePath = undefined;
+    drop.fileToken = undefined;
   }
 
   async hostDrop(
@@ -588,7 +591,7 @@ export class VoidDropManager {
     });
 
     const cachedFile = this.cachedFiles.get(sessionId);
-    const { encryptedBytes, sha256 } = await buildEncryptedWirePayload(
+    const { encryptedBytes, sha256, plaintextSha256 } = await buildEncryptedWirePayload(
       drop,
       cachedFile,
       this.callbacks.readFileByToken
@@ -603,20 +606,13 @@ export class VoidDropManager {
       peer.ackReject = () => resolve(false);
     });
 
-    dc.send(
-      JSON.stringify({
-        type: 'header',
-        name: drop.name,
-        size: drop.size,
-        isFile: drop.isFile,
-        isGpgSigned: !!drop.gpgSign,
-        isGpgEncrypted: !!drop.gpgEncrypt,
-        signature: drop.signature || '',
-        isAesEncrypted: true,
-        totalEncryptedBytes: encryptedBytes.byteLength,
-        sha256,
-      })
-    );
+    const header = buildEnvelopeV3Header({
+      drop,
+      totalEncryptedBytes: encryptedBytes.byteLength,
+      sha256,
+      plaintextSha256,
+    });
+    dc.send(JSON.stringify(header));
 
     let offset = 0;
     const total = encryptedBytes.byteLength;

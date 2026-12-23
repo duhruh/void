@@ -7,6 +7,11 @@ import {
   type VoidDropMetadata,
 } from './voidDropStore';
 import type { VaultConfig, VaultKind, VcsKind } from './core/types';
+import type {
+  VoidDropRecipientEncryptionMode,
+  VoidDropSenderSignatureLayer,
+  VoidDropSignatureAlgorithm,
+} from './voidDropEnvelope';
 
 export type { VoidDropMetadata, VaultConfig };
 
@@ -101,6 +106,12 @@ export interface VoidDropRecord {
   consumedAt?: number;
   lastError?: string;
   remoteCleaned?: boolean;
+  envelopeVersion?: 3;
+  recipientEncryptionMode?: VoidDropRecipientEncryptionMode;
+  recipientAddress?: string;
+  preparedEncryptedPayload?: string;
+  signatureAlgorithm?: VoidDropSignatureAlgorithm;
+  senderSignature?: VoidDropSenderSignatureLayer;
 }
 
 /**

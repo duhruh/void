@@ -454,6 +454,25 @@ describe('Preload Bridge', () => {
     await voidDropExposed.getFileBytesBase64('s1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:get-file-bytes', 's1');
 
+    await voidDropExposed.listSigningIdentities();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:list-signing-identities');
+
+    const signReq = {
+      payloadBase64: 'YWJj',
+      algorithm: 'ed25519-ssh',
+      identityId: 'void-local:SHA256:abc',
+    };
+    await voidDropExposed.signPayload(signReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:sign', signReq);
+
+    const encryptReq = { payloadBase64: 'YWJj', mode: 'age-pq', recipient: 'age1pq1qqqqqqqqqqqqqqqq' };
+    await voidDropExposed.encryptForRecipient(encryptReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:encrypt-recipient', encryptReq);
+
+    const openPgpSignReq = { payloadBase64: 'YWJj', keyId: 'ABCD1234' };
+    await voidDropExposed.signOpenPgp(openPgpSignReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:sign-openpgp', openPgpSignReq);
+
     const unsub = voidDropExposed.onChanged(vi.fn());
     expect(ipcRenderer.on).toHaveBeenCalledWith('void-drop:changed', expect.any(Function));
     unsub();
