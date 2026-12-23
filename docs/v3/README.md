@@ -4,6 +4,7 @@ This directory holds early preview builds for the upcoming Void v3 marketing sit
 
 - `index.html`: Spacious 6-act interactive marketing preview featuring the Obsidian & Spectral Light palette, Silver Core Mist mark, and giant rotating horizon exit.
 - `docs.html`: Multi-page human-first documentation preview with 8 routed guide pages, deep-linkable section anchors, search modal (`Ctrl+K`), OS install tabs, and Dark/Light toggle.
+- `motion.html`: Consolidated Void Singularity Motion Library showcase preserving all 7 approved animation primitives, speed presets, SVG copy actions, and exportable JSON design tokens.
 
 ## Why These Are Not Default Yet
 
