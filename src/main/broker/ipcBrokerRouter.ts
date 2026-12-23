@@ -1,3 +1,4 @@
+import { MAX_FRAME_SIZE_BYTES } from '../gatekeeper/ipcTransport';
 import type { CallerAttribution } from '../gatekeeper/types';
 import type { BrokerIpcAction } from './ipcClient';
 import type {
@@ -7,6 +8,116 @@ import type {
   BrokerHttpResponseResult,
   BrokerableEntryInfo,
 } from './types';
+
+export const MAX_SAFE_IPC_RESPONSE_BYTES = MAX_FRAME_SIZE_BYTES - 1024;
+
+function sliceUtf8Bytes(input: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !input) return '';
+  const buf = Buffer.from(input, 'utf-8');
+  if (buf.length <= maxBytes) return input;
+  let end = maxBytes;
+  // Walk back off any UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte character.
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString('utf-8');
+}
+
+function byteSizeOfJson(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf-8');
+}
+
+function fitBrokerListResponse(entries: BrokerableEntryInfo[]): Record<string, unknown> {
+  const full = { ok: true, entries };
+  if (byteSizeOfJson(full) <= MAX_SAFE_IPC_RESPONSE_BYTES) {
+    return full;
+  }
+  let low = 0;
+  let high = entries.length;
+  let best = 0;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = { ok: true, entries: entries.slice(0, mid), truncated: true };
+    if (byteSizeOfJson(candidate) <= MAX_SAFE_IPC_RESPONSE_BYTES) {
+      best = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return { ok: true, entries: entries.slice(0, best), truncated: true };
+}
+
+function fitBrokerHttpResponse(res: BrokerHttpResponseResult): Record<string, unknown> {
+  if (byteSizeOfJson(res) <= MAX_SAFE_IPC_RESPONSE_BYTES) {
+    return res as unknown as Record<string, unknown>;
+  }
+
+  let base: Record<string, unknown> = { ...res, body: '', truncated: true };
+  if (byteSizeOfJson(base) > MAX_SAFE_IPC_RESPONSE_BYTES) {
+    base = { ...res, headers: {}, body: '', truncated: true };
+  }
+
+  const remainingBudget = Math.max(0, MAX_SAFE_IPC_RESPONSE_BYTES - byteSizeOfJson(base));
+  const bodyBuf = Buffer.from(res.body || '', 'utf-8');
+  const maxBodyBytes = Math.min(bodyBuf.length, remainingBudget);
+
+  let low = 0;
+  let high = maxBodyBytes;
+  let bestBody = '';
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const truncatedBody = sliceUtf8Bytes(res.body || '', mid);
+    const candidate = { ...base, body: truncatedBody };
+    if (byteSizeOfJson(candidate) <= MAX_SAFE_IPC_RESPONSE_BYTES) {
+      bestBody = truncatedBody;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  return { ...base, body: bestBody };
+}
+
+function fitBrokerExecResponse(res: BrokerExecResponseResult): Record<string, unknown> {
+  if (byteSizeOfJson(res) <= MAX_SAFE_IPC_RESPONSE_BYTES) {
+    return res as unknown as Record<string, unknown>;
+  }
+
+  const stdoutBufLen = Buffer.byteLength(res.stdout || '', 'utf-8');
+  const stderrBufLen = Buffer.byteLength(res.stderr || '', 'utf-8');
+  const totalLen = stdoutBufLen + stderrBufLen;
+  const base = { ...res, stdout: '', stderr: '', truncated: true };
+  const remainingBudget = Math.max(0, MAX_SAFE_IPC_RESPONSE_BYTES - byteSizeOfJson(base));
+
+  if (totalLen === 0 || remainingBudget === 0) {
+    return base;
+  }
+
+  let low = 0;
+  let high = Math.min(totalLen, remainingBudget);
+  let bestStdout = '';
+  let bestStderr = '';
+
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const outLimit = Math.floor((mid * stdoutBufLen) / totalLen);
+    const errLimit = Math.max(0, mid - outLimit);
+    const candidateStdout = sliceUtf8Bytes(res.stdout || '', outLimit);
+    const candidateStderr = sliceUtf8Bytes(res.stderr || '', errLimit);
+    const candidate = { ...base, stdout: candidateStdout, stderr: candidateStderr };
+    if (byteSizeOfJson(candidate) <= MAX_SAFE_IPC_RESPONSE_BYTES) {
+      bestStdout = candidateStdout;
+      bestStderr = candidateStderr;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  return { ...base, stdout: bestStdout, stderr: bestStderr };
+}
 
 export interface IpcBrokerHandlers {
   listBrokerable: (caller: CallerAttribution) => Promise<BrokerableEntryInfo[]>;
@@ -146,7 +257,7 @@ export function createIpcBrokerRouter(
     try {
       if (action === 'broker_list') {
         const entries = await handlers.listBrokerable(effectiveCaller);
-        return { ok: true, entries };
+        return fitBrokerListResponse(entries);
       }
 
       if (action === 'broker_http') {
@@ -164,7 +275,7 @@ export function createIpcBrokerRouter(
           };
         }
         const res = await handlers.executeHttp(parsed, effectiveCaller);
-        return res as unknown as Record<string, unknown>;
+        return fitBrokerHttpResponse(res);
       }
 
       if (action === 'broker_exec') {
@@ -180,7 +291,7 @@ export function createIpcBrokerRouter(
           };
         }
         const res = await handlers.executeSubprocess(parsed, effectiveCaller);
-        return res as unknown as Record<string, unknown>;
+        return fitBrokerExecResponse(res);
       }
 
       return { ok: false, error: `Unknown broker action: ${String(action)}` };
