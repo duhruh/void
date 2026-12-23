@@ -502,4 +502,34 @@ describe('Preload Bridge', () => {
     await auditExposed.getStats();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:stats');
   });
+
+  it('should route window.broker methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const brokerExposed = mockCalls.find(call => call[0] === 'broker')?.[1] as any;
+    expect(brokerExposed).toBeDefined();
+
+    await brokerExposed.getPolicy('void://gopass/api/openai');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:get-policy', 'void://gopass/api/openai');
+
+    const policy = { brokerable: true, allowed_hosts: ['api.openai.com'] };
+    await brokerExposed.setPolicy('void://gopass/api/openai', policy);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:set-policy', 'void://gopass/api/openai', policy);
+
+    await brokerExposed.deletePolicy('void://gopass/api/openai');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:delete-policy', 'void://gopass/api/openai');
+
+    await brokerExposed.listBrokerable();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:list-brokerable');
+
+    await brokerExposed.listLeases();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:list-leases');
+
+    await brokerExposed.revokeLease('lease-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:revoke-lease', 'lease-1');
+
+    await brokerExposed.revokeAllLeases();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:revoke-all-leases');
+  });
 });

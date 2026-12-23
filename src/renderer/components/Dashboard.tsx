@@ -54,6 +54,7 @@ import VoidAnimatedLogo from './VoidAnimatedLogo';
 import SettingsView from './SettingsView';
 import DeveloperView, { type DeveloperCategory } from './DeveloperView';
 import AuditLogView from './AuditLogView';
+import BrokerPolicyEditor from './BrokerPolicyEditor';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import type { VaultDescriptor } from '../../main/core/types';
@@ -628,6 +629,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab]);
+
+  const selectedBrokerHandle = useMemo(() => {
+    if (!selectedSecretPath || isCreatingNew) return '';
+    const vaultId = dataSourceVault?.id || 'gopass';
+    const entryId =
+      dataSourceVault && dataSourceVault.kind !== 'gopass'
+        ? secretIdByPath[selectedSecretPath] || selectedSecretPath
+        : selectedSecretPath;
+    return `void://${vaultId}/${entryId}`;
+  }, [selectedSecretPath, isCreatingNew, dataSourceVault, secretIdByPath]);
 
   // Detect binary file secrets
   const isFileSecret = useMemo(() => {
@@ -2337,6 +2348,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                   </Box>
                 )
               )
+            )}
+            {/* Agent Broker Policy Editor */}
+            {!isCreatingNew && selectedBrokerHandle && (
+              <BrokerPolicyEditor
+                handle={selectedBrokerHandle}
+                onNotify={(msg) => showToast(msg)}
+              />
             )}
           </Box>
         ) : (
