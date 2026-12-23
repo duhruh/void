@@ -18,7 +18,7 @@ export type SignalingStatusState =
 export interface SignalingStatusInfo {
   state: SignalingStatusState;
   host?: string;
-  authMode?: 'anonymous' | 'open';
+  authMode?: 'anonymous' | 'open' | 'bearer';
   latencyMs?: number;
   error?: SignalingError;
 }

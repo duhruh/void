@@ -9,7 +9,10 @@ export type AuditEventType =
   | 'gatekeeper_prompt'
   | 'broker_request'
   | 'broker_lease'
-  | 'policy_deny';
+  | 'policy_deny'
+  | 'void_drop_create'
+  | 'void_drop_consume'
+  | 'void_drop_expire';
 
 export type AuditDecision =
   | 'approved'
@@ -112,7 +115,7 @@ const MAX_STRING_VALUE_LENGTH = 256;
 const MAX_METADATA_VALUE_LENGTH = 512;
 const MAX_SANITIZE_DEPTH = 6;
 
-const VALID_EVENT_TYPES = new Set<string>([
+export const VALID_AUDIT_EVENT_TYPES: ReadonlySet<AuditEventType> = new Set<AuditEventType>([
   'vault_read',
   'vault_write',
   'clipboard_copy',
@@ -120,7 +123,12 @@ const VALID_EVENT_TYPES = new Set<string>([
   'broker_request',
   'broker_lease',
   'policy_deny',
+  'void_drop_create',
+  'void_drop_consume',
+  'void_drop_expire',
 ]);
+
+const VALID_EVENT_TYPES: ReadonlySet<string> = VALID_AUDIT_EVENT_TYPES;
 
 const VALID_DECISIONS = new Set<string>([
   'approved',
@@ -147,6 +155,10 @@ const FORBIDDEN_KEY_NORMALIZED = new Set<string>([
   'apikey',
   'totp',
   'otp',
+  'text',
+  'url',
+  'preparedgpgpayload',
+  'signature',
 ]);
 
 function normalizeKeyForRedaction(key: string): string {

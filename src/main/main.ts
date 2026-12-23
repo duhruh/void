@@ -84,6 +84,7 @@ import { VaultRegistry } from './core/vaultRegistry';
 import {
   AuditLog,
   DEFAULT_AUDIT_LOG_FILENAME,
+  VALID_AUDIT_EVENT_TYPES,
   type AuditDecision,
   type AuditEventType,
   type AuditLogInput,
@@ -2001,17 +2002,58 @@ function setupIpcHandlers() {
     }
   });
 
+  const buildVoidDropAuditMetadata = (record: Pick<VoidDropRecord, 'isFile' | 'maxAccess' | 'created' | 'expiresAt'>) => ({
+    isFile: Boolean(record.isFile),
+    maxAccess: Math.max(1, Number(record.maxAccess) || 1),
+    ttlSeconds: Math.max(0, Math.round((Number(record.expiresAt) - Number(record.created)) / 1000)),
+  });
+
   // Volatile RAM-only Void Drop store IPC handlers
   ipcMain.handle('void-drop:list', async () => {
-    const purged = voidDropRamStore.purgeExpired();
+    const now = Date.now();
+    const expiredSnapshots = voidDropRamStore
+      .list()
+      .filter((d) => d.status !== 'consumed' && now >= d.expiresAt)
+      .map((d) => ({
+        sessionId: d.sessionId,
+        isFile: d.isFile,
+        maxAccess: d.maxAccess,
+        created: d.created,
+        expiresAt: d.expiresAt,
+      }));
+    const purged = voidDropRamStore.purgeExpired(now);
     if (purged.length > 0) {
+      const purgedSet = new Set(purged);
+      for (const snap of expiredSnapshots) {
+        if (purgedSet.has(snap.sessionId)) {
+          recordAuditEvent({
+            eventType: 'void_drop_expire',
+            decision: 'approved',
+            caller: { id: 'void-drop', verified: true },
+            targetHandle: `void-drop://${snap.sessionId}`,
+            touchVerified: false,
+            metadata: buildVoidDropAuditMetadata(snap),
+          });
+        }
+      }
       broadcastVoidDropsChanged();
     }
     return voidDropRamStore.list();
   });
 
   ipcMain.handle('void-drop:upsert', async (_, record: VoidDropRecord, fileBytesBase64?: string) => {
+    const isNew = !voidDropRamStore.get(record.sessionId);
     const stored = voidDropRamStore.upsert(record, fileBytesBase64);
+    if (isNew) {
+      recordAuditEvent({
+        eventType: 'void_drop_create',
+        decision: 'approved',
+        caller: { id: 'void-drop', verified: true },
+        targetHandle: `void-drop://${stored.sessionId}`,
+        touchVerified: false,
+        metadata: buildVoidDropAuditMetadata(stored),
+      });
+    }
     broadcastVoidDropsChanged();
     return stored;
   });
@@ -2027,6 +2069,14 @@ function setupIpcHandlers() {
   ipcMain.handle('void-drop:consume', async (_, sessionId: string) => {
     const result = voidDropRamStore.consume(sessionId);
     if (result) {
+      recordAuditEvent({
+        eventType: 'void_drop_consume',
+        decision: 'approved',
+        caller: { id: 'void-drop', verified: true },
+        targetHandle: `void-drop://${result.record.sessionId}`,
+        touchVerified: false,
+        metadata: buildVoidDropAuditMetadata(result.record),
+      });
       broadcastVoidDropsChanged();
     }
     return result ?? null;
@@ -3562,7 +3612,12 @@ function setupIpcHandlers() {
     if (rawFilter && typeof rawFilter === 'object' && !Array.isArray(rawFilter)) {
       if (typeof rawFilter.caller === 'string') filter.caller = rawFilter.caller;
       if (typeof rawFilter.targetHandle === 'string') filter.targetHandle = rawFilter.targetHandle;
-      if (typeof rawFilter.eventType === 'string') filter.eventType = rawFilter.eventType as AuditEventType;
+      if (
+        typeof rawFilter.eventType === 'string' &&
+        VALID_AUDIT_EVENT_TYPES.has(rawFilter.eventType as AuditEventType)
+      ) {
+        filter.eventType = rawFilter.eventType as AuditEventType;
+      }
       if (typeof rawFilter.decision === 'string') filter.decision = rawFilter.decision as AuditDecision;
       if (typeof rawFilter.fromTimestamp === 'string') filter.fromTimestamp = rawFilter.fromTimestamp;
       if (typeof rawFilter.toTimestamp === 'string') filter.toTimestamp = rawFilter.toTimestamp;

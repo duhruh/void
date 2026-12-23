@@ -1284,4 +1284,108 @@ describe('Main Process Entry', () => {
     expect(await handlers.get('broker:delete-policy')!({}, handle)).toBe(true);
     expect((await handlers.get('broker:get-policy')!({}, handle)).brokerable).toBe(false);
   });
+
+  it('logs Void Drop lifecycle events without leaking secret text, keys, or URL fragments', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+
+    const sessionId = `audit-drop-${Date.now()}`;
+    const expiredSessionId = `audit-expired-${Date.now()}`;
+    const secretText = 'TOP_SECRET_SANDBOX_PAYLOAD_VALUE';
+    const aesKeyHex = '0f'.repeat(32);
+    const fullUrl = `https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.${sessionId}.${aesKeyHex}`;
+    const now = Date.now();
+
+    // Create new drop -> should log void_drop_create once
+    await handlers.get('void-drop:upsert')!({}, {
+      sessionId,
+      name: 'sandbox-secret',
+      isFile: false,
+      size: secretText.length,
+      created: now,
+      expiresAt: now + 300_000,
+      status: 'pending',
+      text: secretText,
+      aesKeyHex,
+      url: fullUrl,
+      preparedGpgPayload: '-----BEGIN PGP MESSAGE-----SECRET',
+      signature: '-----BEGIN PGP SIGNATURE-----SECRET',
+      maxAccess: 1,
+      accessCount: 0,
+    });
+
+    // Re-upsert same sessionId (e.g. update) -> should NOT emit duplicate void_drop_create
+    await handlers.get('void-drop:upsert')!({}, {
+      sessionId,
+      name: 'sandbox-secret',
+      isFile: false,
+      size: secretText.length,
+      created: now,
+      expiresAt: now + 300_000,
+      status: 'sending',
+      text: secretText,
+      aesKeyHex,
+      url: fullUrl,
+      maxAccess: 1,
+      accessCount: 0,
+    });
+
+    // Consume -> should log void_drop_consume
+    await handlers.get('void-drop:consume')!({}, sessionId);
+
+    // Insert an already-expired drop and trigger list cleanup -> should log void_drop_expire
+    await handlers.get('void-drop:upsert')!({}, {
+      sessionId: expiredSessionId,
+      name: 'expired-secret',
+      isFile: true,
+      size: 100,
+      created: now - 600_000,
+      expiresAt: now - 1_000,
+      status: 'pending',
+      text: 'EXPIRED_SECRET_VALUE',
+      aesKeyHex,
+      url: fullUrl,
+      maxAccess: 2,
+      accessCount: 0,
+    });
+    await handlers.get('void-drop:list')!({});
+
+    // Wait briefly for async fire-and-forget audit appends
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Invalid eventType filter is ignored by allowlist
+    const invalidFiltered = await handlers.get('audit:query')!({}, { eventType: 'not_a_real_event' });
+    expect(Array.isArray(invalidFiltered)).toBe(true);
+
+    const createEvents = await handlers.get('audit:query')!({}, {
+      eventType: 'void_drop_create',
+      targetHandle: `void-drop://${sessionId}`,
+    });
+    expect(createEvents).toHaveLength(1);
+    expect(createEvents[0].metadata).toEqual({ isFile: false, maxAccess: 1, ttlSeconds: 300 });
+
+    const consumeEvents = await handlers.get('audit:query')!({}, {
+      eventType: 'void_drop_consume',
+      targetHandle: `void-drop://${sessionId}`,
+    });
+    expect(consumeEvents).toHaveLength(1);
+    expect(consumeEvents[0].metadata).toEqual({ isFile: false, maxAccess: 1, ttlSeconds: 300 });
+
+    const expireEvents = await handlers.get('audit:query')!({}, {
+      eventType: 'void_drop_expire',
+      targetHandle: `void-drop://${expiredSessionId}`,
+    });
+    expect(expireEvents).toHaveLength(1);
+    expect(expireEvents[0].metadata).toEqual({ isFile: true, maxAccess: 2, ttlSeconds: 599 });
+
+    const exported = await handlers.get('audit:verify')!({});
+    expect(exported.valid).toBe(true);
+
+    const serialized = JSON.stringify([...createEvents, ...consumeEvents, ...expireEvents]);
+    expect(serialized).not.toContain(secretText);
+    expect(serialized).not.toContain('EXPIRED_SECRET_VALUE');
+    expect(serialized).not.toContain(aesKeyHex);
+    expect(serialized).not.toContain(fullUrl);
+    expect(serialized).not.toContain('BEGIN PGP MESSAGE');
+    expect(serialized).not.toContain('BEGIN PGP SIGNATURE');
+  });
 });

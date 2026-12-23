@@ -127,6 +127,19 @@ export function sanitizeVoidDropsForDisk(drops?: VoidDropRecord[]): VoidDropMeta
 
 export type SeasonalEffectsMode = 'full' | 'subtle' | 'off';
 
+export interface VoidDropIceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface VoidDropSignalingConfig {
+  mode: 'default' | 'self-hosted';
+  custom_url?: string;
+  custom_api_key?: string;
+  ice_servers?: VoidDropIceServer[];
+}
+
 export interface AppConfig {
   $schema?: string;
   version: string;
@@ -186,6 +199,7 @@ export interface AppConfig {
     strict_ram_only?: boolean;
     purge_on_lock_or_suspend?: boolean;
   };
+  void_drop_signaling?: VoidDropSignalingConfig;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -261,6 +275,9 @@ const DEFAULT_CONFIG: AppConfig = {
   void_drop_security: {
     strict_ram_only: false,
     purge_on_lock_or_suspend: false,
+  },
+  void_drop_signaling: {
+    mode: 'default',
   },
 };
 
@@ -373,6 +390,19 @@ export function loadConfig(configFilePath?: string): AppConfig {
         void_drop_security: {
           ...DEFAULT_CONFIG.void_drop_security,
           ...(loaded.void_drop_security || {}),
+        },
+        void_drop_signaling: {
+          mode:
+            loaded.void_drop_signaling?.mode === 'self-hosted' ? 'self-hosted' : 'default',
+          ...(typeof loaded.void_drop_signaling?.custom_url === 'string'
+            ? { custom_url: loaded.void_drop_signaling.custom_url }
+            : {}),
+          ...(typeof loaded.void_drop_signaling?.custom_api_key === 'string'
+            ? { custom_api_key: loaded.void_drop_signaling.custom_api_key }
+            : {}),
+          ...(Array.isArray(loaded.void_drop_signaling?.ice_servers)
+            ? { ice_servers: loaded.void_drop_signaling.ice_servers }
+            : {}),
         },
       };
 

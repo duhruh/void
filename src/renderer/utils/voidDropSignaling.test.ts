@@ -2,9 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   buildVoidDropUrl,
   parseVoidDropHash,
+  normalizeSignalingUrl,
+  validateIceServers,
+  resolveActiveSignalingConfig,
   FirebaseAnonAuth,
   SignalingClient,
   SignalingError,
+  DEFAULT_SIGNALING_URL,
   RECOMMENDED_FIREBASE_RULES_OPEN,
   RECOMMENDED_FIREBASE_RULES_AUTH,
 } from './voidDropSignaling';
@@ -278,6 +282,122 @@ describe('voidDropSignaling', () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0][0].code).toBe('auth_error');
+    unsub();
+  });
+
+  it('normalizes https and loopback http signaling URLs while rejecting insecure remote http', () => {
+    expect(normalizeSignalingUrl('https://relay.example.com/')).toEqual({
+      baseUrl: 'https://relay.example.com',
+      host: 'relay.example.com',
+    });
+    expect(normalizeSignalingUrl('http://localhost:8787/')).toEqual({
+      baseUrl: 'http://localhost:8787',
+      host: 'localhost:8787',
+    });
+    expect(normalizeSignalingUrl('http://127.0.0.1:8787')).toEqual({
+      baseUrl: 'http://127.0.0.1:8787',
+      host: '127.0.0.1:8787',
+    });
+    expect(normalizeSignalingUrl('http://[::1]:8787')).toEqual({
+      baseUrl: 'http://[::1]:8787',
+      host: '[::1]:8787',
+    });
+    expect(() => normalizeSignalingUrl('http://relay.example.com:8787')).toThrow(SignalingError);
+    expect(() => normalizeSignalingUrl('ws://relay.example.com')).toThrow(SignalingError);
+  });
+
+  it('validates STUN/TURN ICE server entries cleanly', () => {
+    const valid = validateIceServers([
+      { urls: 'stun:stun.example.com:3478' },
+      { urls: ['turns:turn.example.com:5349', 'turn:turn.example.com:3478'], username: 'u', credential: 'p' },
+    ]);
+    expect(valid.valid).toBe(true);
+    expect(valid.errors).toHaveLength(0);
+    expect(valid.servers).toHaveLength(2);
+    expect(valid.servers[1]).toMatchObject({ username: 'u', credential: 'p' });
+
+    const invalid = validateIceServers([
+      { urls: 'https://not-ice.example.com' },
+      { urls: 'stun:' },
+    ]);
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors.length).toBeGreaterThanOrEqual(2);
+    expect(invalid.servers).toHaveLength(0);
+  });
+
+  it('resolves active signaling profile with backward-compatible developer fallback', () => {
+    expect(
+      resolveActiveSignalingConfig({
+        developer: {
+          signaling_database_url: 'https://legacy-rtdb.firebaseio.com/',
+          signaling_api_key: 'AIzaLegacy',
+          ice_servers: [{ urls: 'stun:legacy.example.com:3478' }],
+        },
+      })
+    ).toEqual({
+      mode: 'default',
+      databaseUrl: 'https://legacy-rtdb.firebaseio.com/',
+      apiKey: 'AIzaLegacy',
+      iceServers: [{ urls: 'stun:legacy.example.com:3478' }],
+    });
+
+    expect(
+      resolveActiveSignalingConfig({
+        void_drop_signaling: {
+          mode: 'self-hosted',
+          custom_url: 'https://relay.example.com',
+          custom_api_key: 'relay-secret',
+          ice_servers: [{ urls: 'turns:turn.example.com:5349', username: 'a', credential: 'b' }],
+        },
+        developer: {
+          signaling_database_url: 'https://legacy-rtdb.firebaseio.com/',
+          signaling_api_key: 'AIzaLegacy',
+        },
+      })
+    ).toEqual({
+      mode: 'self-hosted',
+      databaseUrl: 'https://relay.example.com',
+      apiKey: 'relay-secret',
+      iceServers: [{ urls: 'turns:turn.example.com:5349', username: 'a', credential: 'b' }],
+    });
+
+    expect(resolveActiveSignalingConfig(undefined).databaseUrl).toBe(DEFAULT_SIGNALING_URL);
+  });
+
+  it('uses Bearer header auth and SSE ?auth= for self-hosted relays without calling Google Identity Toolkit', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(200, { ok: true }));
+    let sseUrl = '';
+    class MockEventSource {
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        sseUrl = url;
+      }
+      addEventListener() {}
+      close() {}
+    }
+
+    const client = new SignalingClient({
+      databaseUrl: 'https://relay.example.com',
+      apiKey: 'my-relay-key',
+      mode: 'self-hosted',
+      fetchImpl: fetchMock as any,
+      EventSourceImpl: MockEventSource as any,
+    });
+    expect(client.authMode).toBe('bearer');
+
+    await client.getSession('0123456789abcdef');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://relay.example.com/sessions/0123456789abcdef.json');
+    expect(fetchMock.mock.calls[0][1]?.headers?.Authorization).toBe('Bearer my-relay-key');
+
+    const unsub = client.subscribeSessionPeers('0123456789abcdef', {
+      onPeersSnapshot: vi.fn(),
+      onError: vi.fn(),
+    });
+    expect(sseUrl).toBe(
+      'https://relay.example.com/sessions/0123456789abcdef/peers.json?auth=my-relay-key'
+    );
     unsub();
   });
 });

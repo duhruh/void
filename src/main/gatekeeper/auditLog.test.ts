@@ -392,4 +392,63 @@ describe('AuditLog', () => {
     expect(stats.lastEventTimestamp).toBe(afterRotate.timestamp);
     expect(stats.lastHash).toBe(afterRotate.entryHash);
   });
+
+  it('records Void Drop lifecycle events and strips secret payload fields and URL fragments', async () => {
+    const log = new AuditLog({ filePath: logPath });
+    const secretText = 'SUPER-SECRET-DROPPED-TEXT';
+    const aesKey = 'deadbeef'.repeat(8);
+    const fragmentUrl = `https://duhruh.me/void/drop.html#relay.local.sess123456789012.${aesKey}`;
+
+    await log.append({
+      eventType: 'void_drop_create',
+      caller: { id: 'void-drop', verified: true },
+      targetHandle: `void-drop://sess123456789012#${aesKey}`,
+      decision: 'approved',
+      touchVerified: false,
+      metadata: {
+        isFile: false,
+        maxAccess: 1,
+        ttlSeconds: 300,
+        text: secretText,
+        aesKeyHex: aesKey,
+        url: fragmentUrl,
+        preparedGpgPayload: '-----BEGIN PGP MESSAGE-----SECRET',
+        signature: '-----BEGIN PGP SIGNATURE-----SECRET',
+      },
+    });
+
+    await log.append({
+      eventType: 'void_drop_consume',
+      caller: { id: 'void-drop', verified: true },
+      targetHandle: 'void-drop://sess123456789012',
+      decision: 'approved',
+      touchVerified: false,
+      metadata: { isFile: false, maxAccess: 1, ttlSeconds: 300 },
+    });
+
+    await log.append({
+      eventType: 'void_drop_expire',
+      caller: { id: 'void-drop', verified: true },
+      targetHandle: 'void-drop://sess123456789012',
+      decision: 'approved',
+      touchVerified: false,
+      metadata: { isFile: false, maxAccess: 1, ttlSeconds: 300 },
+    });
+
+    const verification = await log.verify();
+    expect(verification.valid).toBe(true);
+    expect(verification.totalEntries).toBe(3);
+
+    const rawLog = await fsPromises.readFile(logPath, 'utf8');
+    expect(rawLog).not.toContain(secretText);
+    expect(rawLog).not.toContain(aesKey);
+    expect(rawLog).not.toContain('BEGIN PGP MESSAGE');
+    expect(rawLog).not.toContain('BEGIN PGP SIGNATURE');
+    expect(rawLog).not.toContain('#');
+
+    const creates = await log.query({ eventType: 'void_drop_create' });
+    expect(creates).toHaveLength(1);
+    expect(creates[0].targetHandle).toBe('void-drop://sess123456789012');
+    expect(creates[0].metadata).toEqual({ isFile: false, maxAccess: 1, ttlSeconds: 300 });
+  });
 });

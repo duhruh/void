@@ -47,9 +47,10 @@ import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
 import type { UpdateStatus } from '../../main/updater';
-import VoidDrop from './VoidDrop';
+import RocketLaunchIcon from '@mui/icons-material/RocketLaunchOutlined';
+import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
-import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignaling';
+import { buildVoidDropUrl, resolveActiveSignalingConfig } from '../utils/voidDropSignaling';
 import VoidAnimatedLogo from './VoidAnimatedLogo';
 import SettingsView from './SettingsView';
 import DeveloperView, { type DeveloperCategory } from './DeveloperView';
@@ -152,6 +153,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
   const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'audit' | 'settings' | 'developer'>('vault');
+  const [voidDropPrefill, setVoidDropPrefill] = useState<VoidDropPrefillRequest | null>(null);
   const [developerCategory, setDeveloperCategory] = useState<DeveloperCategory>('debug');
   const [seasonalIdleOverride, setSeasonalIdleOverride] = useState<number | null>(null);
   const [settingsSaveState, setSettingsSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -990,8 +992,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     if (!activeSecret || !selectedSecretPath) return;
 
     try {
-      const dbUrl = config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
-      const apiKey = config.developer?.signaling_api_key || '';
+      const resolvedSignaling = resolveActiveSignalingConfig(config);
+      const dbUrl = resolvedSignaling.databaseUrl;
+      const apiKey = resolvedSignaling.apiKey;
       const sessionId = generateSecureId(16);
       const aesKeyHex = generateAesKeyHex();
 
@@ -1047,6 +1050,26 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       console.error('Failed to generate vault share link:', err);
       showToast('Failed to generate Void Drop link: ' + (err.message || String(err)));
     }
+  };
+
+  // Beam secret to Void Drop in Drop-to-Sandbox preset mode
+  const handleBeamToSandbox = () => {
+    if (!activeSecret || !selectedSecretPath) return;
+    if (isFileSecret) {
+      showToast('Drop to Sandbox currently supports text secrets only. Use Void Drop for files.');
+      return;
+    }
+    const payloadName = selectedSecretPath.split('/').pop() || 'Secret';
+    const textPayload = activeSecret.rawBody
+      ? `${activeSecret.password}\n${activeSecret.rawBody}`
+      : activeSecret.password;
+    setVoidDropPrefill({
+      id: Date.now(),
+      text: textPayload,
+      name: payloadName,
+      sandboxPreset: true,
+    });
+    setActiveTab('drop');
   };
 
   // Delete Secret
@@ -1991,6 +2014,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 <Button
                   variant="outlined"
                   size="small"
+                  color="secondary"
+                  startIcon={<RocketLaunchIcon />}
+                  onClick={handleBeamToSandbox}
+                  sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                >
+                  Beam to Sandbox
+                </Button>
+                <Button
+                  variant="outlined"
+                  size="small"
                   startIcon={<AttachFileIcon />}
                   onClick={handleShareFromVault}
                   sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
@@ -2403,7 +2436,12 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               : { position: 'absolute', left: '-9999px', top: '-9999px', width: '1px', height: '1px', overflow: 'hidden' }
           }
         >
-          <VoidDrop config={config} setConfig={setConfig} />
+          <VoidDrop
+            config={config}
+            setConfig={setConfig}
+            prefillRequest={voidDropPrefill}
+            onPrefillConsumed={() => setVoidDropPrefill(null)}
+          />
         </Box>
         {activeTab === 'audit' && (
           <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>

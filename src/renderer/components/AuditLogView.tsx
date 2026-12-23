@@ -49,6 +49,9 @@ const EVENT_TYPE_OPTIONS: Array<{ value: '' | AuditEventType; label: string }> =
   { value: 'broker_request', label: 'Broker Request' },
   { value: 'broker_lease', label: 'Broker Lease' },
   { value: 'policy_deny', label: 'Policy Deny' },
+  { value: 'void_drop_create', label: 'Void Drop Create' },
+  { value: 'void_drop_consume', label: 'Void Drop Consume' },
+  { value: 'void_drop_expire', label: 'Void Drop Expire' },
 ];
 
 const DECISION_OPTIONS: Array<{ value: '' | AuditDecision; label: string }> = [
@@ -68,6 +71,9 @@ const EVENT_TYPE_LABELS: Record<AuditEventType, string> = {
   broker_request: 'Broker Request',
   broker_lease: 'Broker Lease',
   policy_deny: 'Policy Deny',
+  void_drop_create: 'Void Drop Create',
+  void_drop_consume: 'Void Drop Consume',
+  void_drop_expire: 'Void Drop Expire',
 };
 
 const DECISION_LABELS: Record<AuditDecision, string> = {
@@ -107,6 +113,12 @@ function getEventChipColor(
     case 'broker_request':
     case 'broker_lease':
       return 'primary';
+    case 'void_drop_create':
+      return 'info';
+    case 'void_drop_consume':
+      return 'success';
+    case 'void_drop_expire':
+      return 'warning';
     case 'vault_read':
     default:
       return 'default';
