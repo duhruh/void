@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import type { BrokerPolicy } from '../core/types';
 import {
+  computeEntryPayloadHash,
   createDefaultDenyPolicy,
   createEmptyVoidNativeIndex,
   isPolicyEscalation,
+  isValidAllowedHost,
+  isValidBrokerPolicy,
   mergeVoidNativeIndices,
   type VoidNativeIndex,
   type VoidNativeIndexEntry,
@@ -134,8 +137,8 @@ describe('isPolicyEscalation', () => {
       brokerable: false,
       allow_raw_read: false,
       allowed_hosts: [],
-      inject_mode: 'env',
-      header_template: '',
+      inject_mode: 'http_header',
+      header_template: BASE_POLICY.header_template,
       require_touch: true,
       max_lease_seconds: 120,
     };
@@ -155,6 +158,117 @@ describe('isPolicyEscalation', () => {
     expect(
       isPolicyEscalation({ ...BASE_POLICY, inject_mode: 'raw' }, narrowedRawToHeader)
     ).toEqual([]);
+
+    const narrowedEnvToUndefined: BrokerPolicy = {
+      ...BASE_POLICY,
+      inject_mode: undefined,
+    };
+    expect(
+      isPolicyEscalation({ ...BASE_POLICY, inject_mode: 'env' }, narrowedEnvToUndefined)
+    ).toEqual([]);
+  });
+
+  it('hardens inject_mode lattice, header_template pre-planting, and non-finite lease checks (H3)', () => {
+    const baseNoMode: BrokerPolicy = {
+      ...createDefaultDenyPolicy(),
+      inject_mode: undefined,
+    };
+
+    // Strict lattice: undefined (0) < http_header (1) < env (2) < raw (3)
+    expect(
+      isPolicyEscalation(baseNoMode, { ...baseNoMode, inject_mode: 'http_header' })
+    ).toContain('inject_mode_widened');
+    expect(
+      isPolicyEscalation(baseNoMode, { ...baseNoMode, inject_mode: 'env' })
+    ).toContain('inject_mode_widened');
+    expect(
+      isPolicyEscalation(
+        { ...baseNoMode, inject_mode: 'http_header' },
+        { ...baseNoMode, inject_mode: 'env' }
+      )
+    ).toContain('inject_mode_widened');
+    expect(
+      isPolicyEscalation(
+        { ...baseNoMode, inject_mode: 'env' },
+        { ...baseNoMode, inject_mode: 'raw' }
+      )
+    ).toContain('inject_mode_widened');
+
+    // header_template change flagged unconditionally even when brokerable: false
+    expect(
+      isPolicyEscalation(createDefaultDenyPolicy(), {
+        ...createDefaultDenyPolicy(),
+        brokerable: false,
+        header_template: 'X-Preplant: {{secret}}',
+      })
+    ).toContain('header_template_modified');
+
+    // NaN, Infinity, negative, non-number max_lease_seconds flagged as escalation
+    for (const badLease of [Number.NaN, Number.POSITIVE_INFINITY, -1, '60' as unknown as number]) {
+      expect(
+        isPolicyEscalation(BASE_POLICY, { ...BASE_POLICY, max_lease_seconds: badLease })
+      ).toContain('max_lease_seconds_increased');
+    }
+  });
+
+  it('validates allowed_hosts and BrokerPolicy schema strictly (H3)', () => {
+    expect(isValidAllowedHost('api.openai.com')).toBe(true);
+    expect(isValidAllowedHost('*.example.com')).toBe(true);
+    expect(isValidAllowedHost('*')).toBe(true);
+    expect(isValidAllowedHost('localhost')).toBe(true);
+
+    for (const invalid of [
+      '',
+      'https://api.openai.com',
+      'api.openai.com:443',
+      'api.openai.com/v1',
+      'user@api.openai.com',
+      'api.openai.com evil',
+      'api.openai.com\n',
+      'api.*.com',
+      '-bad.example.com',
+      'bad-.example.com',
+      '..example.com',
+      'api.openai.com?x=1',
+      'api.openai.com#frag',
+    ]) {
+      expect(isValidAllowedHost(invalid), `Expected '${invalid}' to be rejected`).toBe(false);
+    }
+
+    expect(isValidBrokerPolicy(BASE_POLICY)).toBe(true);
+    expect(isValidBrokerPolicy(null)).toBe(false);
+    expect(isValidBrokerPolicy([])).toBe(false);
+    expect(isValidBrokerPolicy({ ...BASE_POLICY, max_lease_seconds: Number.NaN })).toBe(false);
+    expect(isValidBrokerPolicy({ ...BASE_POLICY, max_lease_seconds: -5 })).toBe(false);
+    expect(
+      isValidBrokerPolicy({ ...BASE_POLICY, allowed_hosts: ['https://evil.example.com'] })
+    ).toBe(false);
+  });
+});
+
+describe('computeEntryPayloadHash', () => {
+  it('computes deterministic SHA-256 hex independent of metadata key order (C7)', () => {
+    const h1 = computeEntryPayloadHash({
+      secret: 'pw-1',
+      metadata: { b: '2', a: '1' },
+      body: 'notes',
+    });
+    const h2 = computeEntryPayloadHash({
+      secret: 'pw-1',
+      metadata: { a: '1', b: '2' },
+      body: 'notes',
+      attachmentRef: undefined,
+      blobUuid: undefined,
+    });
+    const h3 = computeEntryPayloadHash({
+      secret: 'pw-2',
+      metadata: { a: '1', b: '2' },
+      body: 'notes',
+    });
+
+    expect(h1).toMatch(/^[0-9a-f]{64}$/);
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(h3);
   });
 });
 
@@ -392,7 +506,7 @@ describe('mergeVoidNativeIndices', () => {
       allow_raw_read: false,
       allowed_hosts: [],
       inject_mode: 'http_header',
-      header_template: '',
+      header_template: BASE_POLICY.header_template,
       require_touch: true,
       max_lease_seconds: 0,
     };
@@ -450,6 +564,138 @@ describe('mergeVoidNativeIndices', () => {
     expect(res.merged.entries[uConflict].brokerable).toBe(false);
     expect(res.merged.entries[uConflict].policy).toEqual(createDefaultDenyPolicy());
     expect(res.pendingPolicyEscalations).toHaveLength(1);
+    // H2: escalation must be keyed by conflictUuid when local wins
+    expect(res.pendingPolicyEscalations[0].uuid).toBe(uConflict);
+    expect(res.pendingPolicyEscalations[0].path).toBe('work/prod (conflict)');
+  });
+
+  it('records previousPath on escalation when path changed concurrently (H2)', () => {
+    const baseEntry = makeEntry(u1, {
+      path: 'work/prod',
+      brokerable: false,
+      policy: createDefaultDenyPolicy(),
+      updatedAt: 1000,
+    });
+    const localEntry = makeEntry(u1, {
+      path: 'work/prod-renamed',
+      brokerable: false,
+      policy: createDefaultDenyPolicy(),
+      updatedAt: 2000,
+    });
+    const remoteEntry = makeEntry(u1, {
+      path: 'work/prod-remote',
+      brokerable: true,
+      policy: BASE_POLICY,
+      updatedAt: 1500,
+    });
+
+    const res = mergeVoidNativeIndices(
+      makeIndex([baseEntry], [], 1000),
+      makeIndex([localEntry], [], 2000),
+      makeIndex([remoteEntry], [], 1500),
+      { generateUuid: () => uConflict, now: 2100 }
+    );
+
+    expect(res.pendingPolicyEscalations).toHaveLength(1);
+    expect(res.pendingPolicyEscalations[0].uuid).toBe(uConflict);
+    expect(res.pendingPolicyEscalations[0].previousPath).toBe('work/prod-renamed');
+  });
+
+  it('detects concurrent password rotations and edit-vs-delete via payloadHash (C7)', () => {
+    const baseHash = computeEntryPayloadHash({ secret: 'v1', metadata: {}, body: '' });
+    const localHash = computeEntryPayloadHash({ secret: 'local-pw', metadata: {}, body: '' });
+    const remoteHash = computeEntryPayloadHash({ secret: 'remote-pw', metadata: {}, body: '' });
+
+    const baseEntry = makeEntry(u1, {
+      path: 'work/db',
+      tags: ['prod'],
+      payloadHash: baseHash,
+      updatedAt: 1000,
+    });
+    const localEntry = makeEntry(u1, {
+      path: 'work/db',
+      tags: ['prod'],
+      payloadHash: localHash,
+      updatedAt: 1200,
+    });
+    const remoteEntry = makeEntry(u1, {
+      path: 'work/db',
+      tags: ['prod'],
+      payloadHash: remoteHash,
+      updatedAt: 1500,
+    });
+
+    const concurrentRes = mergeVoidNativeIndices(
+      makeIndex([baseEntry], [], 1000),
+      makeIndex([localEntry], [], 1200),
+      makeIndex([remoteEntry], [], 1500),
+      { generateUuid: () => uConflict, now: 1600 }
+    );
+
+    expect(concurrentRes.conflicts).toHaveLength(1);
+    expect(concurrentRes.conflicts[0].kind).toBe('concurrent_edit');
+    expect(concurrentRes.merged.entries[u1].payloadHash).toBe(remoteHash);
+    expect(concurrentRes.merged.entries[uConflict].payloadHash).toBe(localHash);
+
+    // Edit-vs-delete where only secret changed (payloadHash changed)
+    const editVsDeleteRes = mergeVoidNativeIndices(
+      makeIndex([baseEntry], [], 1000),
+      makeIndex([], [{ uuid: u1, deletedAt: 2000 }], 2000),
+      makeIndex([remoteEntry], [], 1500),
+      { now: 2100 }
+    );
+    expect(editVsDeleteRes.merged.entries[u1]).toBeDefined();
+    expect(editVsDeleteRes.merged.entries[u1].payloadHash).toBe(remoteHash);
+    expect(editVsDeleteRes.merged.tombstones[u1]).toBeUndefined();
+    expect(editVsDeleteRes.conflicts[0].kind).toBe('edit_vs_delete');
+
+    // One side has payloadHash and other does not -> NOT equal
+    const missingHashEntry = makeEntry(u1, {
+      path: 'work/db',
+      tags: ['prod'],
+      updatedAt: 1200,
+    });
+    const oneSidedRes = mergeVoidNativeIndices(
+      makeIndex([baseEntry], [], 1000),
+      makeIndex([missingHashEntry], [], 1200),
+      makeIndex([remoteEntry], [], 1500),
+      { generateUuid: () => uConflict, now: 1600 }
+    );
+    expect(oneSidedRes.conflicts).toHaveLength(1);
+  });
+
+  it('breaks equal updatedAt ties deterministically and symmetrically', () => {
+    const baseEntry = makeEntry(u1, { path: 'work/tie', tags: ['v1'], updatedAt: 1000 });
+    const entryA = makeEntry(u1, {
+      path: 'work/tie',
+      tags: ['a'],
+      updatedAt: 1500,
+      deviceId: 'dev-a',
+    });
+    const entryB = makeEntry(u1, {
+      path: 'work/tie',
+      tags: ['b'],
+      updatedAt: 1500,
+      deviceId: 'dev-b',
+    });
+
+    const mergeAB = mergeVoidNativeIndices(
+      makeIndex([baseEntry], [], 1000),
+      makeIndex([entryA], [], 1500),
+      makeIndex([entryB], [], 1500),
+      { generateUuid: () => uConflict, now: 2000 }
+    );
+    const mergeBA = mergeVoidNativeIndices(
+      makeIndex([baseEntry], [], 1000),
+      makeIndex([entryB], [], 1500),
+      makeIndex([entryA], [], 1500),
+      { generateUuid: () => uConflict, now: 2000 }
+    );
+
+    expect(mergeAB.merged.entries[u1].deviceId).toBe('dev-b');
+    expect(mergeBA.merged.entries[u1].deviceId).toBe('dev-b');
+    expect(mergeAB.merged.entries[uConflict].deviceId).toBe('dev-a');
+    expect(mergeBA.merged.entries[uConflict].deviceId).toBe('dev-a');
   });
 
   it('detects remote brokerable=true flag even when policy object is omitted', () => {

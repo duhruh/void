@@ -1,5 +1,15 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { BrokerPolicy, EntryType } from '../core/types';
+
+export const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+const INJECT_MODE_RANK: Record<NonNullable<BrokerPolicy['inject_mode']>, number> = {
+  http_header: 1,
+  env: 2,
+  raw: 3,
+};
 
 export interface VoidNativeIndexEntry {
   uuid: string;
@@ -10,6 +20,8 @@ export interface VoidNativeIndexEntry {
   brokerable: boolean;
   policy?: BrokerPolicy;
   blobUuid?: string;
+  payloadHash?: string;
+  payloadUnavailable?: boolean;
   conflictOf?: string;
   conflictReason?: string;
   deviceId?: string;
@@ -41,6 +53,7 @@ export type PolicyEscalationReason =
 export interface PolicyEscalation {
   uuid: string;
   path: string;
+  previousPath?: string;
   previousPolicy?: BrokerPolicy;
   proposedPolicy: BrokerPolicy;
   reasons: PolicyEscalationReason[];
@@ -88,6 +101,99 @@ export function createDefaultDenyPolicy(): BrokerPolicy {
     require_touch: true,
     max_lease_seconds: 0,
   };
+}
+
+export function isValidAllowedHost(host: unknown): host is string {
+  if (typeof host !== 'string' || host.length === 0 || host.length > 253) {
+    return false;
+  }
+  if (/[\s\u0000-\u001f\u007f]/.test(host)) {
+    return false;
+  }
+  if (/[:/\\?#@]/.test(host)) {
+    return false;
+  }
+  if (host === '*') {
+    return true;
+  }
+  const hostname = host.startsWith('*.') ? host.slice(2) : host;
+  if (hostname.length === 0 || hostname.includes('*')) {
+    return false;
+  }
+  const labels = hostname.split('.');
+  return labels.every((label) => HOSTNAME_LABEL_RE.test(label));
+}
+
+export function isValidBrokerPolicy(value: unknown): value is BrokerPolicy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  if (
+    typeof obj.brokerable !== 'boolean' ||
+    typeof obj.allow_raw_read !== 'boolean' ||
+    typeof obj.require_touch !== 'boolean'
+  ) {
+    return false;
+  }
+  if (
+    typeof obj.max_lease_seconds !== 'number' ||
+    !Number.isFinite(obj.max_lease_seconds) ||
+    obj.max_lease_seconds < 0
+  ) {
+    return false;
+  }
+  if (!Array.isArray(obj.allowed_hosts) || !obj.allowed_hosts.every(isValidAllowedHost)) {
+    return false;
+  }
+  if (
+    obj.inject_mode !== undefined &&
+    obj.inject_mode !== 'http_header' &&
+    obj.inject_mode !== 'env' &&
+    obj.inject_mode !== 'raw'
+  ) {
+    return false;
+  }
+  if (obj.header_template !== undefined && typeof obj.header_template !== 'string') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Computes a deterministic SHA-256 hex digest of an entry's encrypted payload fields
+ * using canonically sorted JSON keys so concurrent secret/body/metadata edits are
+ * detected during encrypted index merges.
+ */
+export function computeEntryPayloadHash(payload: {
+  secret: string;
+  metadata: Record<string, string>;
+  body: string;
+  attachmentRef?: string;
+  blobUuid?: string;
+}): string {
+  const sortedMetadata: Record<string, string> = {};
+  for (const key of Object.keys(payload.metadata ?? {}).sort()) {
+    sortedMetadata[key] = payload.metadata[key];
+  }
+  const canonical = {
+    attachmentRef: payload.attachmentRef ?? null,
+    blobUuid: payload.blobUuid ?? null,
+    body: payload.body,
+    metadata: sortedMetadata,
+    secret: payload.secret,
+  };
+  return createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
+
+function getInjectModeRank(mode: unknown): number {
+  if (mode === undefined) {
+    return 0;
+  }
+  if (typeof mode === 'string' && Object.prototype.hasOwnProperty.call(INJECT_MODE_RANK, mode)) {
+    return INJECT_MODE_RANK[mode as NonNullable<BrokerPolicy['inject_mode']>];
+  }
+  return Number.POSITIVE_INFINITY;
 }
 
 function clonePolicy(policy: BrokerPolicy): BrokerPolicy {
@@ -153,12 +259,18 @@ function entriesContentEqual(a: VoidNativeIndexEntry, b: VoidNativeIndexEntry): 
   if (tagsA.length !== tagsB.length || tagsA.some((t, i) => t !== tagsB[i])) {
     return false;
   }
+  if (a.payloadHash !== undefined || b.payloadHash !== undefined) {
+    if (a.payloadHash !== b.payloadHash) {
+      return false;
+    }
+  }
   return (
     a.uuid === b.uuid &&
     a.path === b.path &&
     a.type === b.type &&
     a.brokerable === b.brokerable &&
     a.blobUuid === b.blobUuid &&
+    Boolean(a.payloadUnavailable) === Boolean(b.payloadUnavailable) &&
     a.conflictOf === b.conflictOf &&
     a.conflictReason === b.conflictReason &&
     policiesEqual(a.policy, b.policy)
@@ -217,9 +329,14 @@ export function isPolicyEscalation(
 
   const prevBrokerable = previous?.brokerable ?? false;
   const prevAllowRawRead = previous?.allow_raw_read ?? false;
-  const prevHosts = new Set(normalizeHosts(previous?.allowed_hosts ?? []));
+  const prevHosts = new Set(normalizeHosts(Array.isArray(previous?.allowed_hosts) ? previous.allowed_hosts : []));
   const prevRequireTouch = previous?.require_touch ?? true;
-  const prevMaxLease = previous?.max_lease_seconds ?? 0;
+  const prevMaxLease =
+    typeof previous?.max_lease_seconds === 'number' &&
+    Number.isFinite(previous.max_lease_seconds) &&
+    previous.max_lease_seconds >= 0
+      ? previous.max_lease_seconds
+      : 0;
   const prevInjectMode = previous?.inject_mode;
   const prevHeaderTemplate = previous?.header_template;
 
@@ -231,14 +348,18 @@ export function isPolicyEscalation(
     reasons.push('allow_raw_read_enabled');
   }
 
-  const nextHosts = normalizeHosts(next.allowed_hosts);
   let addedHost = false;
   let addedWildcard = false;
-  for (const host of nextHosts) {
-    if (!prevHosts.has(host)) {
-      addedHost = true;
-      if (isWildcardHost(host)) {
-        addedWildcard = true;
+  if (!Array.isArray(next.allowed_hosts)) {
+    addedHost = true;
+  } else {
+    const nextHosts = normalizeHosts(next.allowed_hosts);
+    for (const host of nextHosts) {
+      if (!isValidAllowedHost(host) || !prevHosts.has(host)) {
+        addedHost = true;
+        if (isWildcardHost(host)) {
+          addedWildcard = true;
+        }
       }
     }
   }
@@ -253,15 +374,21 @@ export function isPolicyEscalation(
     reasons.push('require_touch_disabled');
   }
 
-  if (next.max_lease_seconds > prevMaxLease) {
+  const nextMaxLease: unknown = next.max_lease_seconds;
+  if (
+    typeof nextMaxLease !== 'number' ||
+    !Number.isFinite(nextMaxLease) ||
+    nextMaxLease < 0 ||
+    nextMaxLease > prevMaxLease
+  ) {
     reasons.push('max_lease_seconds_increased');
   }
 
-  if (next.inject_mode === 'raw' && prevInjectMode !== 'raw') {
+  if (getInjectModeRank(next.inject_mode) > getInjectModeRank(prevInjectMode)) {
     reasons.push('inject_mode_widened');
   }
 
-  if (next.brokerable && prevHeaderTemplate !== next.header_template) {
+  if (prevHeaderTemplate !== next.header_template) {
     reasons.push('header_template_modified');
   }
 
@@ -290,7 +417,8 @@ function anchorRemoteEntryPolicy(
   remoteEntry: VoidNativeIndexEntry,
   trustedPolicy: BrokerPolicy | undefined,
   pendingPolicyEscalations: PolicyEscalation[],
-  now: number
+  now: number,
+  options?: { targetUuid?: string; targetPath?: string; previousPath?: string }
 ): VoidNativeIndexEntry {
   const proposedPolicy = getEffectivePolicyForEntry(remoteEntry);
   const reasons = isPolicyEscalation(trustedPolicy, proposedPolicy);
@@ -301,8 +429,9 @@ function anchorRemoteEntryPolicy(
 
   const safePolicy = trustedPolicy ? clonePolicy(trustedPolicy) : createDefaultDenyPolicy();
   pendingPolicyEscalations.push({
-    uuid: remoteEntry.uuid,
-    path: remoteEntry.path,
+    uuid: options?.targetUuid ?? remoteEntry.uuid,
+    path: options?.targetPath ?? remoteEntry.path,
+    ...(options?.previousPath !== undefined ? { previousPath: options.previousPath } : {}),
     ...(trustedPolicy !== undefined ? { previousPolicy: clonePolicy(trustedPolicy) } : {}),
     proposedPolicy: clonePolicy(proposedPolicy!),
     reasons,
@@ -314,6 +443,33 @@ function anchorRemoteEntryPolicy(
     brokerable: safePolicy.brokerable,
     policy: safePolicy,
   };
+}
+
+/**
+ * Symmetric deterministic comparison returning > 0 when `remoteE` should win over `localE`,
+ * < 0 when `localE` should win, and 0 if tie-break fields are identical.
+ */
+function compareEntriesDeterministic(
+  localE: VoidNativeIndexEntry,
+  remoteE: VoidNativeIndexEntry
+): number {
+  if (remoteE.updatedAt !== localE.updatedAt) {
+    return remoteE.updatedAt > localE.updatedAt ? 1 : -1;
+  }
+  const localDevice = localE.deviceId ?? '';
+  const remoteDevice = remoteE.deviceId ?? '';
+  if (remoteDevice !== localDevice) {
+    return remoteDevice > localDevice ? 1 : -1;
+  }
+  const localHash = localE.payloadHash ?? '';
+  const remoteHash = remoteE.payloadHash ?? '';
+  if (remoteHash !== localHash) {
+    return remoteHash > localHash ? 1 : -1;
+  }
+  if (remoteE.path !== localE.path) {
+    return remoteE.path > localE.path ? 1 : -1;
+  }
+  return 0;
 }
 
 function resolveSideState(
@@ -397,9 +553,11 @@ export function mergeVoidNativeIndices(
 
     // Case 1: Both sides deleted
     if (localT && remoteT) {
-      mergedTombstones[uuid] = cloneTombstone(
-        remoteT.deletedAt > localT.deletedAt ? remoteT : localT
-      );
+      const remoteTombWins =
+        remoteT.deletedAt !== localT.deletedAt
+          ? remoteT.deletedAt > localT.deletedAt
+          : (remoteT.deviceId ?? '') > (localT.deviceId ?? '');
+      mergedTombstones[uuid] = cloneTombstone(remoteTombWins ? remoteT : localT);
       continue;
     }
 
@@ -484,7 +642,7 @@ export function mergeVoidNativeIndices(
     if (localE && remoteE) {
       if (entriesContentEqual(localE, remoteE)) {
         mergedEntries[uuid] = cloneEntry(
-          remoteE.updatedAt > localE.updatedAt ? remoteE : localE
+          compareEntriesDeterministic(localE, remoteE) > 0 ? remoteE : localE
         );
         continue;
       }
@@ -502,23 +660,26 @@ export function mergeVoidNativeIndices(
             remoteE,
             getTrustedPolicy(),
             pendingPolicyEscalations,
-            now
+            now,
+            localE.path !== remoteE.path ? { previousPath: localE.path } : undefined
           );
           continue;
         }
       }
 
-      // Concurrent divergence on the same UUID: keep newer at original UUID and save conflict copy
-      const remoteWins = remoteE.updatedAt > localE.updatedAt;
+      // Concurrent divergence on the same UUID: keep deterministic winner at original UUID and save conflict copy
+      const remoteWins = compareEntriesDeterministic(localE, remoteE) > 0;
       const conflictUuid = generateUuid();
       const trustedPolicy = getTrustedPolicy();
+      const previousPath = localE.path !== remoteE.path ? localE.path : undefined;
 
       if (remoteWins) {
         const winner = anchorRemoteEntryPolicy(
           remoteE,
           trustedPolicy,
           pendingPolicyEscalations,
-          now
+          now,
+          previousPath !== undefined ? { previousPath } : undefined
         );
         const conflictPath = formatConflictPath(localE.path);
         const conflictCopy: VoidNativeIndexEntry = {
@@ -541,13 +702,18 @@ export function mergeVoidNativeIndices(
         });
       } else {
         const winner = cloneEntry(localE);
+        const conflictPath = formatConflictPath(remoteE.path);
         const anchoredRemote = anchorRemoteEntryPolicy(
           remoteE,
           trustedPolicy,
           pendingPolicyEscalations,
-          now
+          now,
+          {
+            targetUuid: conflictUuid,
+            targetPath: conflictPath,
+            ...(previousPath !== undefined ? { previousPath } : {}),
+          }
         );
-        const conflictPath = formatConflictPath(anchoredRemote.path);
         const conflictCopy: VoidNativeIndexEntry = {
           ...anchoredRemote,
           uuid: conflictUuid,

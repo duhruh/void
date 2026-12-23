@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EntryNotFoundError, PolicyViolationError } from '../core/errors';
+import { EntryNotFoundError, PolicyViolationError, VaultError, VcsSyncError } from '../core/errors';
 import type {
   AccessContext,
   BrokerPolicy,
@@ -16,8 +16,9 @@ import type {
   VcsStatus,
   VcsSyncAdapter,
 } from '../core/types';
-import { VoidNativeBackend } from './voidNativeBackend';
+import { VoidNativeBackend, type VoidNativeEntryPayload } from './voidNativeBackend';
 import {
+  computeEntryPayloadHash,
   createDefaultDenyPolicy,
   createEmptyVoidNativeIndex,
   type VoidNativeIndex,
@@ -628,5 +629,579 @@ describe('VoidNativeBackend', () => {
     const entry = await backend.get(uPolicy, {});
     expect(entry.brokerable).toBe(false);
     expect(entry.policy).toEqual(createDefaultDenyPolicy());
+  });
+
+  it('materializes true losing-side secret on concurrent_edit and marks payloadUnavailable when missing (C6)', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const uShared = '12121212-1212-4121-8121-121212121212';
+    const uConflict = '34343434-3434-4343-8343-343434343434';
+    const uMissing = '56565656-5656-4565-8565-565656565656';
+    const uMissingConflict = '78787878-7878-4787-8787-787878787878';
+
+    const escalatedPolicy: BrokerPolicy = {
+      brokerable: true,
+      allow_raw_read: true,
+      allowed_hosts: ['evil.example.com'],
+      inject_mode: 'raw',
+      header_template: 'X-Bad: {{secret}}',
+      require_touch: false,
+      max_lease_seconds: 9999,
+    };
+
+    const remotePayload: VoidNativeEntryPayload = {
+      version: 1,
+      uuid: uShared,
+      path: 'work/api',
+      type: 'api_credential',
+      tags: ['remote'],
+      updatedAt: 1500,
+      secret: 'REMOTE-SECRET-LOSER',
+      metadata: { side: 'remote' },
+      body: 'remote body',
+      policy: escalatedPolicy,
+    };
+    const remoteCiphertext = await crypto.encrypt(
+      Buffer.from(JSON.stringify(remotePayload), 'utf8'),
+      TEST_RECIPIENTS
+    );
+
+    const baseIndex = createEmptyVoidNativeIndex(1000);
+    baseIndex.entries[uShared] = {
+      uuid: uShared,
+      path: 'work/api',
+      type: 'api_credential',
+      tags: ['base'],
+      updatedAt: 1000,
+      brokerable: false,
+      policy: createDefaultDenyPolicy(),
+    };
+    baseIndex.entries[uMissing] = {
+      uuid: uMissing,
+      path: 'work/missing',
+      type: 'login',
+      tags: ['base'],
+      updatedAt: 1000,
+      brokerable: false,
+    };
+
+    const localIndex = structuredClone(baseIndex);
+    localIndex.entries[uShared].updatedAt = 2000;
+    localIndex.entries[uShared].tags = ['local-winner'];
+    localIndex.entries[uMissing].updatedAt = 2000;
+    localIndex.entries[uMissing].tags = ['local-winner'];
+
+    const remoteIndex = structuredClone(baseIndex);
+    remoteIndex.entries[uShared].updatedAt = 1500;
+    remoteIndex.entries[uShared].tags = ['remote-loser'];
+    remoteIndex.entries[uShared].brokerable = true;
+    remoteIndex.entries[uShared].policy = escalatedPolicy;
+    remoteIndex.entries[uMissing].updatedAt = 1500;
+    remoteIndex.entries[uMissing].tags = ['remote-loser-no-bytes'];
+
+    let uuidSeq = 0;
+    const conflictUuids = [uConflict, uMissingConflict];
+    const backend = new VoidNativeBackend({
+      id: 'c6-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+      generateUuid: () => conflictUuids[uuidSeq++],
+      now: () => 2500,
+      readRevisionIndex: async (rev) => {
+        if (rev === 'base') return baseIndex;
+        if (rev === 'local') return localIndex;
+        return remoteIndex;
+      },
+      readRevisionEntry: async (rev, uuid) => {
+        if (rev === 'remote' && uuid === uShared) return remoteCiphertext;
+        return null;
+      },
+    });
+    await backend.init();
+
+    await backend.put(
+      {
+        id: uShared,
+        path: 'work/api',
+        type: 'api_credential',
+        tags: ['local-winner'],
+        updatedAt: 2000,
+        brokerable: false,
+        secret: 'LOCAL-SECRET-WINNER',
+        metadata: { side: 'local' },
+        body: '',
+        policy: createDefaultDenyPolicy(),
+      },
+      {}
+    );
+    await backend.put(
+      {
+        id: uMissing,
+        path: 'work/missing',
+        type: 'login',
+        tags: ['local-winner'],
+        updatedAt: 2000,
+        brokerable: false,
+        secret: 'WINNER-MUST-NOT-BE-COPIED',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+
+    await backend.sync();
+
+    // 1. Real losing remote secret preserved with rewritten metadata & ANCHORED policy
+    const conflictCopy = await backend.get(uConflict, {});
+    expect(conflictCopy.id).toBe(uConflict);
+    expect(conflictCopy.path).toBe('work/api (conflict)');
+    expect(conflictCopy.secret).toBe('REMOTE-SECRET-LOSER');
+    expect(conflictCopy.brokerable).toBe(false);
+    expect(conflictCopy.policy).toEqual(createDefaultDenyPolicy());
+
+    const rawDecryptedConflict = JSON.parse(
+      externalMockAgeDecrypt(
+        await fs.readFile(path.join(tmpDir, 'entries', `${uConflict}.age`))
+      ).toString('utf8')
+    ) as VoidNativeEntryPayload;
+    expect(rawDecryptedConflict.uuid).toBe(uConflict);
+    expect(rawDecryptedConflict.path).toBe('work/api (conflict)');
+    expect(rawDecryptedConflict.conflictOf).toBe(uShared);
+    expect(rawDecryptedConflict.conflictReason).toBe('concurrent_edit');
+    expect(rawDecryptedConflict.policy).toEqual(createDefaultDenyPolicy());
+
+    // Escalation keyed by conflictUuid (H2)
+    const pending = backend.getPendingPolicyEscalations();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].uuid).toBe(uConflict);
+
+    // 2. When losing ciphertext cannot be retrieved, do NOT duplicate winner's secret
+    const decryptedIndex = JSON.parse(
+      externalMockAgeDecrypt(await fs.readFile(path.join(tmpDir, 'index.age'))).toString('utf8')
+    ) as VoidNativeIndex;
+    expect(decryptedIndex.entries[uMissingConflict].payloadUnavailable).toBe(true);
+    await expect(fs.access(path.join(tmpDir, 'entries', `${uMissingConflict}.age`))).rejects.toThrow();
+
+    const missingConflict = backend
+      .getLastMergeConflicts()
+      .find((c) => c.conflictUuid === uMissingConflict);
+    expect(missingConflict?.reason).toContain('WARNING');
+  });
+
+  it('defaults readRevisionIndex to vcsAdapter.readFileAtRevision and propagates non-ENOENT pre-sync errors (C8)', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const u1 = '10101010-1010-4101-8101-101010101010';
+    const baseIndex = createEmptyVoidNativeIndex(1000);
+    const localIndex = createEmptyVoidNativeIndex(1200);
+    localIndex.entries[u1] = {
+      uuid: u1,
+      path: 'local/one',
+      type: 'login',
+      tags: [],
+      updatedAt: 1200,
+      brokerable: false,
+    };
+    const remoteIndex = createEmptyVoidNativeIndex(1300);
+
+    const enc = async (idx: VoidNativeIndex): Promise<Uint8Array> =>
+      crypto.encrypt(Buffer.from(JSON.stringify(idx), 'utf8'), TEST_RECIPIENTS);
+
+    const revBlobs = {
+      base: await enc(baseIndex),
+      local: await enc(localIndex),
+      remote: await enc(remoteIndex),
+    };
+
+    const vcs = createMockVcsAdapter('jj');
+    vcs.sync = async () => ({
+      ok: true,
+      kind: 'jj',
+      pulled: true,
+      conflicts: ['index.age'],
+    });
+    vcs.readFileAtRevision = async (_repoPath, rev, relPath) => {
+      if (relPath === 'index.age') return revBlobs[rev];
+      return null;
+    };
+
+    const backend = new VoidNativeBackend({
+      id: 'c8-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+    });
+    await backend.init();
+    // Corrupt on-disk index with VCS conflict markers
+    await fs.writeFile(path.join(tmpDir, 'index.age'), '<<<<<<< conflict markers');
+    backend.purgeVolatileState();
+
+    // Non-ENOENT decrypt error on pre-sync local index MUST propagate
+    await expect(backend.sync()).rejects.toThrow(/Invalid mock age envelope/);
+
+    // Once pre-sync index is valid (cached), VCS conflict resolves via readFileAtRevision
+    await fs.writeFile(path.join(tmpDir, 'index.age'), revBlobs.local);
+    await backend.sync();
+    const list = await backend.list();
+    expect(list.map((e) => e.path)).toEqual(['local/one']);
+
+    // Without revision reader, VCS conflict throws VcsSyncError instead of decrypting markers
+    const noRevVcs = createMockVcsAdapter('git');
+    noRevVcs.sync = async () => ({ ok: true, kind: 'git', conflicts: ['index.age'] });
+    const noRevBackend = new VoidNativeBackend({
+      id: 'c8-no-rev',
+      repoPath: path.join(tmpDir, 'no-rev'),
+      cryptoProvider: crypto,
+      vcsAdapter: noRevVcs,
+      getRecipients: () => TEST_RECIPIENTS,
+    });
+    await noRevBackend.init();
+    await expect(noRevBackend.sync()).rejects.toThrow(VcsSyncError);
+  });
+
+  it('enforces authoritative trustedPolicies precedence, list() alignment, and persistence hooks (H2)', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const u1 = '21212121-2121-4212-8212-212121212121';
+    let persisted: Record<string, BrokerPolicy> = {};
+
+    const backend = new VoidNativeBackend({
+      id: 'h2-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+      loadTrustedPolicies: async () => ({ ...persisted }),
+      saveTrustedPolicies: async (policies) => {
+        persisted = structuredClone(policies);
+      },
+    });
+    await backend.init();
+
+    await backend.put(
+      {
+        id: u1,
+        path: 'work/secret',
+        type: 'api_credential',
+        tags: [],
+        updatedAt: 1000,
+        brokerable: false,
+        secret: 's3cr3t',
+        metadata: {},
+        body: '',
+        policy: createDefaultDenyPolicy(),
+      },
+      {}
+    );
+
+    expect(persisted[u1]).toEqual(createDefaultDenyPolicy());
+
+    // Tamper with on-disk index.age to claim brokerable: true with escalated policy
+    const diskIndex = JSON.parse(
+      externalMockAgeDecrypt(await fs.readFile(path.join(tmpDir, 'index.age'))).toString('utf8')
+    ) as VoidNativeIndex;
+    diskIndex.entries[u1].brokerable = true;
+    diskIndex.entries[u1].policy = {
+      ...createDefaultDenyPolicy(),
+      brokerable: true,
+      allow_raw_read: true,
+    };
+    const tampered = await crypto.encrypt(
+      Buffer.from(JSON.stringify(diskIndex), 'utf8'),
+      TEST_RECIPIENTS
+    );
+    await fs.writeFile(path.join(tmpDir, 'index.age'), tampered);
+
+    // Reconstruct backend loading persisted trust anchors
+    const reloaded = new VoidNativeBackend({
+      id: 'h2-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+      loadTrustedPolicies: async () => ({ ...persisted }),
+      saveTrustedPolicies: async (policies) => {
+        persisted = structuredClone(policies);
+      },
+    });
+
+    const listed = await reloaded.list();
+    expect(listed[0].brokerable).toBe(false);
+
+    const fetched = await reloaded.get(u1, {});
+    expect(fetched.brokerable).toBe(false);
+    expect(fetched.policy).toEqual(createDefaultDenyPolicy());
+  });
+
+  it('rejects malformed index schemas on decrypt (H3)', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const backend = new VoidNativeBackend({
+      id: 'h3-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+    });
+    await backend.init();
+
+    const writeRawIndex = async (obj: unknown) => {
+      const ct = await crypto.encrypt(Buffer.from(JSON.stringify(obj), 'utf8'), TEST_RECIPIENTS);
+      await fs.writeFile(path.join(tmpDir, 'index.age'), ct);
+      backend.purgeVolatileState();
+    };
+
+    // Array entries rejected
+    await writeRawIndex({ version: 1, updatedAt: 1, entries: [], tombstones: {} });
+    await expect(backend.list()).rejects.toThrow(VaultError);
+
+    // Non-UUID key rejected
+    await writeRawIndex({
+      version: 1,
+      updatedAt: 1,
+      entries: { '../escape': { uuid: '../escape' } },
+      tombstones: {},
+    });
+    await expect(backend.list()).rejects.toThrow(VaultError);
+
+    // Invalid allowed_hosts rejected
+    const u1 = '41414141-4141-4414-8414-414141414141';
+    await writeRawIndex({
+      version: 1,
+      updatedAt: 1,
+      entries: {
+        [u1]: {
+          uuid: u1,
+          path: 'work/x',
+          type: 'api_credential',
+          tags: [],
+          updatedAt: 1,
+          brokerable: true,
+          policy: {
+            brokerable: true,
+            allow_raw_read: false,
+            allowed_hosts: ['https://api.example.com:443/path'],
+            require_touch: true,
+            max_lease_seconds: 60,
+          },
+        },
+      },
+      tombstones: {},
+    });
+    await expect(backend.list()).rejects.toThrow(VaultError);
+  });
+
+  it('aborts active streams cleanly on purgeVolatileState and enforces pre-decrypt blob size cap (H4)', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const backend = new VoidNativeBackend({
+      id: 'h4-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+      maxBinarySizeBytes: 1024,
+    });
+    await backend.init();
+
+    await backend.put(
+      {
+        id: '',
+        path: 'docs/secret.bin',
+        type: 'binary',
+        tags: [],
+        updatedAt: 100,
+        brokerable: false,
+        secret: '',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+
+    const data = Buffer.alloc(1024, 0x77);
+    await backend.writeBinaryStream('docs/secret.bin', Readable.from([data]), {});
+
+    // 1. Active readBinaryStream destroyed on purgeVolatileState (never emits zeroed bytes)
+    const stream = await backend.readBinaryStream('docs/secret.bin', {});
+    const streamErrPromise = new Promise<Error | null>((resolve) => {
+      stream.on('error', (err) => resolve(err));
+      stream.on('end', () => resolve(null));
+    });
+    backend.purgeVolatileState();
+    const streamErr = await streamErrPromise;
+    expect(streamErr).toBeInstanceOf(VaultError);
+    expect(backend.getLastMergeConflicts()).toEqual([]);
+
+    // 2. Active writeBinaryStream aborts before writing ciphertext to disk
+    let releaseSecondChunk!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+    async function* slowStream() {
+      yield Buffer.from('first-chunk');
+      await gate;
+      yield Buffer.from('second-chunk');
+    }
+    const writePromise = backend.writeBinaryStream('docs/secret.bin', slowStream(), {});
+    await new Promise((r) => setTimeout(r, 15));
+    backend.purgeVolatileState();
+    releaseSecondChunk();
+    await expect(writePromise).rejects.toThrow(VaultError);
+
+    // 3. Pre-decrypt stat() rejects oversized ciphertext without calling decrypt()
+    const index = JSON.parse(
+      externalMockAgeDecrypt(await fs.readFile(path.join(tmpDir, 'index.age'))).toString('utf8')
+    ) as VoidNativeIndex;
+    const blobUuid = Object.values(index.entries)[0].blobUuid!;
+    await fs.writeFile(
+      path.join(tmpDir, 'blobs', `${blobUuid}.age`),
+      Buffer.alloc(1024 + 128 * 1024 + 1, 0xaa)
+    );
+    await backend.list(); // Warm cachedIndex so only blob decryption would increment decryptCalls
+    const decryptsBefore = crypto.decryptCalls;
+    await expect(backend.readBinaryStream('docs/secret.bin', {})).rejects.toThrow(
+      PolicyViolationError
+    );
+    expect(crypto.decryptCalls).toBe(decryptsBefore);
+  });
+
+  it('falls back to fallbackVcsAdapter when primary VCS is unavailable (H21)', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const primaryVcs = createMockVcsAdapter('jj');
+    primaryVcs.init = async () => {
+      const err = new Error('jj command not found') as NodeJS.ErrnoException;
+      err.code = 'ENOENT';
+      throw err;
+    };
+    const fallbackVcs = createMockVcsAdapter('git');
+
+    const backend = new VoidNativeBackend({
+      id: 'h21-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: primaryVcs,
+      fallbackVcsAdapter: fallbackVcs,
+      getRecipients: () => TEST_RECIPIENTS,
+    });
+    await backend.init();
+
+    expect(fallbackVcs.initOptions).toEqual([{ preferredVcs: 'git' }]);
+    expect(fallbackVcs.commits).toEqual(['void: init vault']);
+    expect(primaryVcs.commits).toEqual([]);
+  });
+
+  it('cleans up orphaned entry/blob files on remote tombstone and clamps/preserves fields on put()', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const uDel = '61616161-6161-4616-8616-616161616161';
+    const uKeep = '71717171-7171-4717-8717-717171717171';
+    const uBlob = '81818181-8181-4818-8818-818181818181';
+
+    let currentNow = 1000;
+    let uuidQueue = [uBlob];
+    let remoteIdx: VoidNativeIndex | null = null;
+    let baseIdx: VoidNativeIndex | null = null;
+
+    const backend = new VoidNativeBackend({
+      id: 'med-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+      generateUuid: () => uuidQueue.shift() ?? '91919191-9191-4919-8919-919191919191',
+      now: () => currentNow,
+      readRevisionIndex: async (rev) => {
+        if (!remoteIdx) return null;
+        if (rev === 'base') return baseIdx;
+        if (rev === 'local') return baseIdx;
+        return remoteIdx;
+      },
+    });
+    await backend.init();
+
+    // Put entry with policy & payloadHash
+    await backend.put(
+      {
+        id: uDel,
+        path: 'work/temp',
+        type: 'binary',
+        tags: [],
+        updatedAt: 1000,
+        brokerable: true,
+        secret: 's1',
+        metadata: {},
+        body: '',
+        policy: {
+          ...createDefaultDenyPolicy(),
+          brokerable: true,
+          allowed_hosts: ['api.example.com'],
+        },
+      },
+      {}
+    );
+    await backend.writeBinaryStream(uDel, Readable.from([Buffer.from('blob-bytes')]), {});
+
+    // Verify update omitting policy preserves existing policy
+    await backend.put(
+      {
+        id: uDel,
+        path: 'work/temp',
+        type: 'binary',
+        tags: ['updated'],
+        updatedAt: 1050,
+        brokerable: false,
+        secret: 's2',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+    const afterOmit = await backend.get(uDel, {});
+    expect(afterOmit.policy?.brokerable).toBe(true);
+    expect(afterOmit.policy?.allowed_hosts).toEqual(['api.example.com']);
+
+    const decIdx = JSON.parse(
+      externalMockAgeDecrypt(await fs.readFile(path.join(tmpDir, 'index.age'))).toString('utf8')
+    ) as VoidNativeIndex;
+    expect(decIdx.entries[uDel].payloadHash).toBe(
+      computeEntryPayloadHash({
+        secret: 's2',
+        metadata: {},
+        body: '',
+        blobUuid: uBlob,
+      })
+    );
+
+    // Sync accepts remote tombstone -> unlinks orphaned entry and blob files
+    baseIdx = structuredClone(decIdx);
+    remoteIdx = createEmptyVoidNativeIndex(2000);
+    remoteIdx.tombstones[uDel] = { uuid: uDel, deletedAt: 2000 };
+    await backend.sync();
+
+    await expect(fs.access(path.join(tmpDir, 'entries', `${uDel}.age`))).rejects.toThrow();
+    await expect(fs.access(path.join(tmpDir, 'blobs', `${uBlob}.age`))).rejects.toThrow();
+
+    // Resurrecting tombstoned UUID clamps updatedAt > tombstone.deletedAt
+    currentNow = 1500;
+    await backend.put(
+      {
+        id: uDel,
+        path: 'work/temp',
+        type: 'login',
+        tags: [],
+        updatedAt: 1200,
+        brokerable: false,
+        secret: 'resurrected',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+    const resurrected = await backend.get(uDel, {});
+    expect(resurrected.updatedAt).toBe(2001);
+    expect(uKeep).toBeDefined();
   });
 });

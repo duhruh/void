@@ -16,7 +16,7 @@ The `void-native` format (specified in [RFC 0001 §4.2](../rfcs/0001-post-ai-sec
 
 All filenames inside `entries/` and `blobs/` are strictly validated UUIDs (`/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`). Original entry paths, service names, tags, and attachment filenames are never written to disk in plaintext.
 
-Newly initialized vaults default to **Jujutsu (`jj`)** via `jj git init` when available, with automatic fallback to `git` (and explicit override via `preferredVcs`).
+Newly initialized vaults default to **Jujutsu (`jj`)** via `jj git init` when available, with automatic fallback to `fallbackVcsAdapter` (typically `git`) when `jj` is unavailable or returns `ENOENT`/`UNSUPPORTED_OPERATION`, plus explicit override via `preferredVcs`.
 
 ## JSON Schemas
 
@@ -67,6 +67,7 @@ Encrypted with standard `age` (hybrid post-quantum `ML-KEM-768 + X25519` recomme
         "max_lease_seconds": 600
       },
       "blobUuid": "c2e84a91-8a11-4d22-b91c-abcdef012345",
+      "payloadHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "deviceId": "laptop-1"
     }
   },
@@ -79,6 +80,12 @@ Encrypted with standard `age` (hybrid post-quantum `ML-KEM-768 + X25519` recomme
   }
 }
 ```
+
+Optional conflict-copy fields on an index entry:
+
+- `payloadHash`: Deterministic SHA-256 hex digest of canonically sorted payload fields (`secret`, `metadata`, `body`, `attachmentRef`, `blobUuid`) so concurrent password/body rotations are detected during index merge without decrypting every entry.
+- `payloadUnavailable`: Set to `true` when a `concurrent_edit` conflict copy's losing ciphertext could not be retrieved during sync; Void never duplicates the winning side's secret as if it were the loser.
+- `conflictOf` / `conflictReason`: Links a conflict copy back to its original entry UUID and cause (`concurrent_edit`).
 
 ### 3. `entries/<uuid>.age` (Encrypted Entry Payload)
 
@@ -110,7 +117,7 @@ Encrypted with standard `age` (hybrid post-quantum `ML-KEM-768 + X25519` recomme
 
 ### 4. `blobs/<uuid>.age` (Encrypted Binary Attachment)
 
-Raw binary bytes encrypted directly as a standard `age` ciphertext. Streamed strictly in RAM (50 MiB cap by default), never written to OS temp directories, and zeroized in memory after use.
+Raw binary bytes encrypted directly as a standard `age` ciphertext. Streamed strictly in RAM (50 MiB cap by default), never written to OS temp directories, and zeroized in memory after use. Before reading or decrypting a blob, `readBinaryStream()` checks ciphertext size via `stat()` against `maxBinarySizeBytes + 128 KiB`. Calling `purgeVolatileState()` aborts and destroys all active read/write streams before zeroizing buffers, clearing `cachedIndex`, and clearing `lastMergeConflicts`, preventing zero-filled reads or writes.
 
 ## Opaque Commit Messages
 
@@ -125,36 +132,38 @@ To prevent VCS history from leaking which accounts or secrets exist, every `Void
 | Sync & merge index | `void: sync index` |
 | Approve policy change | `void: update policy` |
 
-All ciphertext writes are performed atomically via `<file>.tmp` followed by `rename` before committing.
+All ciphertext writes are performed atomically via `<file>.<uuid>.tmp`, `fsync`, and `rename` (with brief retry/backoff on Windows `EPERM`/`EBUSY`/`EACCES`) before committing.
 
 ## Three-Way `index.age` Merge Semantics
 
 Because `index.age` is an encrypted JSON blob, raw Git/JJ text merges cannot resolve concurrent offline edits. `mergeVoidNativeIndices(base, local, remote)` performs a deterministic three-way merge keyed by entry UUID, `updatedAt`, and delete tombstones:
 
 1. **Disjoint additions:** Entries added only on local or only on remote are preserved.
-2. **Uncontested deletes:** If one side deleted an entry (tombstone) without a concurrent edit on the other side, the tombstone is retained and the entry is removed.
-3. **Tombstone retention:** When both sides deleted the same UUID, the newer `deletedAt` tombstone wins.
-4. **Edit vs. delete conflict:** If one side edited the entry while the other deleted it, the **edited entry is preserved** (zero data loss) and an `edit_vs_delete` conflict record is emitted.
-5. **Identical concurrent edits:** If both sides changed to identical logical content, they deduplicate cleanly with zero conflict.
-6. **Concurrent divergence (same UUID):** The newer entry (`updatedAt`) stays at the original UUID, and the losing side is saved as a **conflict copy** under a fresh UUID with logical path suffix ` (conflict)` and `conflictOf: <originalUuid>`.
+2. **Uncontested deletes:** If one side deleted an entry (tombstone) without a concurrent edit on the other side, the tombstone is retained, the entry is removed, and orphaned `entries/<uuid>.age` and unreferenced `blobs/<blobUuid>.age` files are unlinked from disk.
+3. **Tombstone retention:** When both sides deleted the same UUID, the newer `deletedAt` tombstone wins (with symmetric `deviceId` tie-breaking on equal timestamps).
+4. **Edit vs. delete conflict:** If one side edited the entry (including `payloadHash` changes) while the other deleted it, the **edited entry is preserved** (zero data loss) and an `edit_vs_delete` conflict record is emitted.
+5. **Identical concurrent edits:** If both sides changed to identical logical content (including `payloadHash` when present), they deduplicate cleanly with zero conflict.
+6. **Concurrent divergence (same UUID):** The winner is chosen deterministically and symmetrically (`updatedAt`, then `deviceId`, `payloadHash`, `path`) and stays at the original UUID. The losing side is saved as a **conflict copy** under a fresh UUID with logical path suffix ` (conflict)`, `conflictOf: <originalUuid>`, and `conflictReason: 'concurrent_edit'`. Void retrieves the losing side's ciphertext (via `readRevisionEntry` / `vcsAdapter.readFileAtRevision` or pre-sync local snapshot), decrypts it in RAM, rewrites `uuid`, `path`, `conflictOf`, `conflictReason`, and anchored `policy`, and re-encrypts it to live recipients. If the losing ciphertext cannot be retrieved, `payloadUnavailable: true` is set on the conflict index entry with a warning in `lastMergeConflicts` instead of duplicating the winner's secret.
+
+By default, `sync()` loads `base`/`local`/`remote` revisions of `index.age` and entry ciphertexts through `vcsAdapter.readFileAtRevision()` (with optional `readRevisionIndex` / `readRevisionEntry` overrides). Non-`ENOENT` read/decrypt errors on the pre-sync local index are propagated rather than silently replaced with an empty index. If `sync()` reports VCS conflicts, Void resolves from revision snapshots instead of attempting to decrypt conflict markers on disk.
 
 ## Remote `BrokerPolicy` Trust Anchoring
 
 Every secret defaults to deny-all for AI agents (`brokerable: false`, `allow_raw_read: false`, `allowed_hosts: []`, `require_touch: true`, `max_lease_seconds: 0`).
 
-During sync, Void compares each entry's effective trusted local policy against the incoming remote policy using `isPolicyEscalation()`. Any privilege expansion is flagged:
+`VoidNativeBackend` accepts optional `loadTrustedPolicies` and `saveTrustedPolicies` persistence hooks. Authoritative local trust anchors take strict precedence over `index.age` on disk, and both `list()` and `get()` derive `brokerable` from `resolveActivePolicy()`. During sync, Void validates the decrypted index schema strictly (rejecting arrays, non-UUID keys, malformed `BrokerPolicy` fields, invalid `allowed_hosts` containing schemes/ports/paths/`@`/whitespace/control chars, and non-finite or negative `max_lease_seconds`) and compares each entry's effective trusted local policy against the incoming remote policy using `isPolicyEscalation()`. Any privilege expansion is flagged:
 
 - `brokerable`: `false`/absent → `true`
 - `allow_raw_read`: `false`/absent → `true`
 - `allowed_hosts`: any new host added (plus `wildcard_host_introduced` if `*` is introduced)
 - `require_touch`: `true`/absent → `false`
-- `max_lease_seconds`: increased above previous value (or `> 0` when previously absent/`0`)
-- `inject_mode`: widened to `'raw'` from `'http_header'`, `'env'`, or absent
-- `header_template`: modified while `brokerable: true`
+- `max_lease_seconds`: increased above previous value, or any `NaN`/`Infinity`/negative/non-number value
+- `inject_mode`: any upward move in the strict lattice `undefined` (0) < `'http_header'` (1) < `'env'` (2) < `'raw'` (3)
+- `header_template`: modified unconditionally (even when `brokerable: false`) to prevent pre-planting
 
-When an escalation is detected, Void **does not activate it automatically**. The previous trusted policy (or default-deny if none existed) remains active in the merged index, and a `PolicyEscalation` record is queued for explicit user review via `approvePolicyEscalation(uuid)` or `rejectPolicyEscalation(uuid)`.
+When an escalation is detected, Void **does not activate it automatically**. The previous trusted policy (or default-deny if none existed) remains active in the merged index, and a `PolicyEscalation` record (keyed by `conflictUuid` when a local-winning conflict places the remote entry on a conflict copy, and including `previousPath` when paths diverge) is queued for explicit user review via `approvePolicyEscalation(uuid)` or `rejectPolicyEscalation(uuid)`. Both approve and reject persist updated trust anchors via `saveTrustedPolicies`.
 
-Policy **narrowing** (e.g., setting `brokerable: false`, removing hosts, enabling `require_touch: true`, shortening leases) applies immediately without friction.
+Policy **narrowing** (e.g., setting `brokerable: false`, removing hosts, enabling `require_touch: true`, shortening leases, or moving down the `inject_mode` lattice without modifying `header_template`) applies immediately without friction.
 
 ## Independent Recovery (Zero Vendor Lock-In)
 

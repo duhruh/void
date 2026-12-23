@@ -6,7 +6,9 @@ import {
   CryptoProviderError,
   EntryNotFoundError,
   PolicyViolationError,
+  UnsupportedOperationError,
   VaultError,
+  VcsSyncError,
 } from '../core/errors';
 import type {
   AccessContext,
@@ -23,9 +25,12 @@ import type {
   VcsSyncAdapter,
 } from '../core/types';
 import {
+  OPAQUE_UUID_RE,
+  computeEntryPayloadHash,
   createDefaultDenyPolicy,
   createEmptyVoidNativeIndex,
   isPolicyEscalation,
+  isValidBrokerPolicy,
   mergeVoidNativeIndices,
   type IndexMergeConflict,
   type PolicyEscalation,
@@ -42,6 +47,9 @@ const VAULT_HEADER_FILE = 'vault.json';
 const INDEX_FILE = 'index.age';
 const ENTRIES_DIR = 'entries';
 const BLOBS_DIR = 'blobs';
+const AGE_CIPHERTEXT_OVERHEAD_BYTES = 128 * 1024; // Generous allowance for age headers/MACs
+const ATOMIC_RENAME_MAX_RETRIES = 3;
+const ATOMIC_RENAME_RETRY_DELAY_MS = 20;
 
 const OPAQUE_COMMIT_MESSAGES = {
   init: 'void: init vault',
@@ -51,8 +59,6 @@ const OPAQUE_COMMIT_MESSAGES = {
   sync: 'void: sync index',
   policy: 'void: update policy',
 } as const;
-
-const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface VoidNativeRecipientHeader {
   id: string;
@@ -91,6 +97,7 @@ export interface VoidNativeBackendOptions {
   repoPath: string;
   cryptoProvider: CryptoProvider;
   vcsAdapter: VcsSyncAdapter;
+  fallbackVcsAdapter?: VcsSyncAdapter;
   resolveIdentity?: (ctx: AccessContext) => Promise<IdentityRef> | IdentityRef;
   getRecipients?: () => Promise<RecipientInfo[]> | RecipientInfo[];
   preferredVcs?: VcsKind;
@@ -101,7 +108,15 @@ export interface VoidNativeBackendOptions {
   readRevisionIndex?: (
     revision: 'base' | 'local' | 'remote'
   ) => Promise<VoidNativeIndex | Uint8Array | null>;
+  readRevisionEntry?: (
+    revision: 'base' | 'local' | 'remote',
+    uuid: string
+  ) => Promise<Uint8Array | null>;
   localTrustedPolicies?: Record<string, BrokerPolicy>;
+  loadTrustedPolicies?: () =>
+    | Promise<Record<string, BrokerPolicy>>
+    | Record<string, BrokerPolicy>;
+  saveTrustedPolicies?: (policies: Record<string, BrokerPolicy>) => Promise<void> | void;
   now?: () => number;
 }
 
@@ -141,14 +156,80 @@ function isEnoent(err: unknown): boolean {
   );
 }
 
+function isTransientRenameError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null || !('code' in err)) {
+    return false;
+  }
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+}
+
+function isVcsUnavailableError(err: unknown): boolean {
+  let current: unknown = err;
+  const seen = new Set<unknown>();
+  while (current !== null && current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof UnsupportedOperationError) {
+      return true;
+    }
+    if (typeof current === 'object') {
+      const code = (current as { code?: unknown }).code;
+      if (code === 'ENOENT' || code === 'UNSUPPORTED_OPERATION') {
+        return true;
+      }
+      const message = (current as { message?: unknown }).message;
+      if (
+        typeof message === 'string' &&
+        (/\bjj\b.*\b(not found|unavailable|not installed|enoent)\b/i.test(message) ||
+          /command not found/i.test(message) ||
+          /unsupported operation/i.test(message))
+      ) {
+        return true;
+      }
+      current = (current as { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function writeFileAtomic(targetPath: string, data: Uint8Array | string): Promise<void> {
   const dir = path.dirname(targetPath);
   await fs.mkdir(dir, { recursive: true });
-  const tmpPath = `${targetPath}.tmp`;
+  const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
+  let handle: fs.FileHandle | null = null;
   try {
-    await fs.writeFile(tmpPath, data, { mode: 0o600 });
-    await fs.rename(tmpPath, targetPath);
+    handle = await fs.open(tmpPath, 'w', 0o600);
+    await handle.writeFile(data);
+    await handle.sync();
+    await handle.close();
+    handle = null;
+
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fs.rename(tmpPath, targetPath);
+        return;
+      } catch (renameErr) {
+        if (attempt < ATOMIC_RENAME_MAX_RETRIES && isTransientRenameError(renameErr)) {
+          await delay(ATOMIC_RENAME_RETRY_DELAY_MS);
+          continue;
+        }
+        throw renameErr;
+      }
+    }
   } catch (err) {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {
+        // Preserve original write/sync/rename error
+      }
+    }
     try {
       await fs.unlink(tmpPath);
     } catch (unlinkErr) {
@@ -222,21 +303,143 @@ function validateVaultHeader(parsed: unknown): VoidNativeVaultHeader {
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function validateIndex(parsed: unknown): VoidNativeIndex {
-  if (typeof parsed !== 'object' || parsed === null) {
+  if (!isPlainObject(parsed)) {
     throw new VaultError('Invalid decrypted index.age payload.', 'INVALID_INDEX_FORMAT');
   }
-  const obj = parsed as Record<string, unknown>;
   if (
-    obj.version !== 1 ||
-    typeof obj.entries !== 'object' ||
-    obj.entries === null ||
-    typeof obj.tombstones !== 'object' ||
-    obj.tombstones === null
+    parsed.version !== 1 ||
+    !isPlainObject(parsed.entries) ||
+    !isPlainObject(parsed.tombstones)
   ) {
     throw new VaultError('Invalid or unsupported index.age schema version.', 'INVALID_INDEX_FORMAT');
   }
-  return obj as unknown as VoidNativeIndex;
+
+  for (const [key, value] of Object.entries(parsed.entries)) {
+    if (!OPAQUE_UUID_RE.test(key)) {
+      throw new VaultError(
+        `Invalid index entry key '${key}': expected UUID format.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (!isPlainObject(value)) {
+      throw new VaultError(
+        `Invalid index entry '${key}': expected object.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (
+      typeof value.uuid !== 'string' ||
+      !OPAQUE_UUID_RE.test(value.uuid) ||
+      value.uuid.toLowerCase() !== key.toLowerCase()
+    ) {
+      throw new VaultError(
+        `Invalid index entry '${key}': uuid mismatch or invalid format.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (
+      typeof value.path !== 'string' ||
+      typeof value.type !== 'string' ||
+      !Array.isArray(value.tags) ||
+      !value.tags.every((t) => typeof t === 'string') ||
+      typeof value.updatedAt !== 'number' ||
+      !Number.isFinite(value.updatedAt) ||
+      typeof value.brokerable !== 'boolean'
+    ) {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed required fields.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (
+      value.blobUuid !== undefined &&
+      (typeof value.blobUuid !== 'string' || !OPAQUE_UUID_RE.test(value.blobUuid))
+    ) {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed blobUuid.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (
+      value.conflictOf !== undefined &&
+      (typeof value.conflictOf !== 'string' || !OPAQUE_UUID_RE.test(value.conflictOf))
+    ) {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed conflictOf.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (value.conflictReason !== undefined && typeof value.conflictReason !== 'string') {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed conflictReason.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (value.payloadHash !== undefined && typeof value.payloadHash !== 'string') {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed payloadHash.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (value.payloadUnavailable !== undefined && typeof value.payloadUnavailable !== 'boolean') {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed payloadUnavailable.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (value.deviceId !== undefined && typeof value.deviceId !== 'string') {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed deviceId.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (value.policy !== undefined && !isValidBrokerPolicy(value.policy)) {
+      throw new VaultError(
+        `Invalid index entry '${key}': malformed BrokerPolicy.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+  }
+
+  for (const [key, value] of Object.entries(parsed.tombstones)) {
+    if (!OPAQUE_UUID_RE.test(key)) {
+      throw new VaultError(
+        `Invalid index tombstone key '${key}': expected UUID format.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (!isPlainObject(value)) {
+      throw new VaultError(
+        `Invalid index tombstone '${key}': expected object.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (
+      typeof value.uuid !== 'string' ||
+      !OPAQUE_UUID_RE.test(value.uuid) ||
+      value.uuid.toLowerCase() !== key.toLowerCase() ||
+      typeof value.deletedAt !== 'number' ||
+      !Number.isFinite(value.deletedAt)
+    ) {
+      throw new VaultError(
+        `Invalid index tombstone '${key}': malformed fields.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+    if (value.deviceId !== undefined && typeof value.deviceId !== 'string') {
+      throw new VaultError(
+        `Invalid index tombstone '${key}': malformed deviceId.`,
+        'INVALID_INDEX_FORMAT'
+      );
+    }
+  }
+
+  return parsed as unknown as VoidNativeIndex;
 }
 
 function validateEntryPayload(parsed: unknown): VoidNativeEntryPayload {
@@ -258,7 +461,8 @@ export class VoidNativeBackend implements VaultBackend {
 
   private readonly repoPath: string;
   private readonly cryptoProvider: CryptoProvider;
-  private readonly vcsAdapter: VcsSyncAdapter;
+  private vcsAdapter: VcsSyncAdapter;
+  private readonly fallbackVcsAdapter?: VcsSyncAdapter;
   private readonly resolveIdentityFn?: (ctx: AccessContext) => Promise<IdentityRef> | IdentityRef;
   private readonly getRecipientsFn?: () => Promise<RecipientInfo[]> | RecipientInfo[];
   private readonly preferredVcs: VcsKind;
@@ -269,19 +473,33 @@ export class VoidNativeBackend implements VaultBackend {
   private readonly readRevisionIndex?: (
     revision: 'base' | 'local' | 'remote'
   ) => Promise<VoidNativeIndex | Uint8Array | null>;
+  private readonly readRevisionEntry?: (
+    revision: 'base' | 'local' | 'remote',
+    uuid: string
+  ) => Promise<Uint8Array | null>;
+  private readonly loadTrustedPoliciesFn?: () =>
+    | Promise<Record<string, BrokerPolicy>>
+    | Record<string, BrokerPolicy>;
+  private readonly saveTrustedPoliciesFn?: (
+    policies: Record<string, BrokerPolicy>
+  ) => Promise<void> | void;
   private readonly now: () => number;
 
   private cachedIndex: VoidNativeIndex | null = null;
   private readonly trustedPolicies = new Map<string, BrokerPolicy>();
+  private trustedPoliciesLoaded = false;
+  private trustedPoliciesLoadPromise: Promise<void> | null = null;
   private readonly pendingPolicyEscalations = new Map<string, PolicyEscalation>();
   private lastMergeConflicts: IndexMergeConflict[] = [];
   private readonly activeBuffers = new Set<Uint8Array>();
+  private readonly activeStreamAborters = new Set<() => void>();
 
   constructor(options: VoidNativeBackendOptions) {
     this.id = options.id;
     this.repoPath = options.repoPath;
     this.cryptoProvider = options.cryptoProvider;
     this.vcsAdapter = options.vcsAdapter;
+    this.fallbackVcsAdapter = options.fallbackVcsAdapter;
     this.resolveIdentityFn = options.resolveIdentity;
     this.getRecipientsFn = options.getRecipients;
     this.preferredVcs = options.preferredVcs ?? 'jj';
@@ -290,6 +508,9 @@ export class VoidNativeBackend implements VaultBackend {
     this.maxBinarySizeBytes = options.maxBinarySizeBytes ?? DEFAULT_MAX_BINARY_SIZE_BYTES;
     this.cryptoSuite = options.cryptoSuite ?? DEFAULT_CRYPTO_SUITE;
     this.readRevisionIndex = options.readRevisionIndex;
+    this.readRevisionEntry = options.readRevisionEntry;
+    this.loadTrustedPoliciesFn = options.loadTrustedPolicies;
+    this.saveTrustedPoliciesFn = options.saveTrustedPolicies;
     this.now = options.now ?? (() => Date.now());
 
     if (options.localTrustedPolicies) {
@@ -301,9 +522,11 @@ export class VoidNativeBackend implements VaultBackend {
 
   /**
    * Initializes a new VoidNative vault directory layout, public `vault.json`,
-   * encrypted empty `index.age`, and VCS repository (defaulting to `jj`).
+   * encrypted empty `index.age`, and VCS repository (defaulting to `jj`, with
+   * automatic fallback to `fallbackVcsAdapter` when `jj` is unavailable).
    */
   async init(options?: VcsInitOptions): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
     await fs.mkdir(this.entriesDirPath(), { recursive: true });
     await fs.mkdir(this.blobsDirPath(), { recursive: true });
 
@@ -326,24 +549,41 @@ export class VoidNativeBackend implements VaultBackend {
       preferredVcs: options?.preferredVcs ?? this.preferredVcs,
       ...(options?.defaultBranch !== undefined ? { defaultBranch: options.defaultBranch } : {}),
     };
-    await this.vcsAdapter.init(this.repoPath, initOpts);
+    try {
+      await this.vcsAdapter.init(this.repoPath, initOpts);
+    } catch (err) {
+      if (this.fallbackVcsAdapter && isVcsUnavailableError(err)) {
+        await this.fallbackVcsAdapter.init(this.repoPath, {
+          ...initOpts,
+          preferredVcs: this.fallbackVcsAdapter.kind,
+        });
+        this.vcsAdapter = this.fallbackVcsAdapter;
+      } else {
+        throw err;
+      }
+    }
     await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.init);
   }
 
   async list(): Promise<VaultEntrySummary[]> {
+    await this.ensureTrustedPoliciesLoaded();
     const index = await this.loadIndex({});
-    return Object.values(index.entries).map((entry) => ({
-      id: entry.uuid,
-      path: entry.path,
-      type: entry.type,
-      tags: [...entry.tags],
-      updatedAt: entry.updatedAt,
-      brokerable: entry.brokerable,
-      vaultId: this.id,
-    }));
+    return Object.values(index.entries).map((entry) => {
+      const activePolicy = this.resolveActivePolicy(entry.uuid, entry);
+      return {
+        id: entry.uuid,
+        path: entry.path,
+        type: entry.type,
+        tags: [...entry.tags],
+        updatedAt: entry.updatedAt,
+        brokerable: activePolicy?.brokerable === true,
+        vaultId: this.id,
+      };
+    });
   }
 
   async get(id: string, ctx: AccessContext): Promise<VaultEntry> {
+    await this.ensureTrustedPoliciesLoaded();
     const index = await this.loadIndex(ctx);
     const uuid = this.resolveEntryUuid(index, id);
     if (!uuid) {
@@ -360,7 +600,7 @@ export class VoidNativeBackend implements VaultBackend {
       type: indexEntry.type,
       tags: [...indexEntry.tags],
       updatedAt: indexEntry.updatedAt,
-      brokerable: Boolean(activePolicy ? activePolicy.brokerable : indexEntry.brokerable),
+      brokerable: activePolicy?.brokerable === true,
       vaultId: this.id,
       secret: payload.secret,
       metadata: { ...payload.metadata },
@@ -371,6 +611,7 @@ export class VoidNativeBackend implements VaultBackend {
   }
 
   async put(entry: VaultEntry, ctx: AccessContext): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
     const index = await this.loadIndex(ctx);
     const now = this.now();
 
@@ -386,8 +627,22 @@ export class VoidNativeBackend implements VaultBackend {
     assertOpaqueUuid(uuid);
 
     const existing = index.entries[uuid];
+    const tombstone = index.tombstones[uuid];
     const recipients = await this.resolveWriteRecipients();
-    const updatedAt = typeof entry.updatedAt === 'number' && entry.updatedAt > 0 ? entry.updatedAt : now;
+    const requestedUpdatedAt =
+      typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) && entry.updatedAt > 0
+        ? entry.updatedAt
+        : 0;
+    const updatedAt = Math.max(requestedUpdatedAt, now, tombstone ? tombstone.deletedAt + 1 : 0);
+
+    const effectivePolicy =
+      entry.policy !== undefined
+        ? clonePolicy(entry.policy)
+        : existing?.policy !== undefined
+          ? clonePolicy(existing.policy)
+          : undefined;
+    const conflictOf = existing?.conflictOf;
+    const conflictReason = existing?.conflictReason;
 
     const payload: VoidNativeEntryPayload = {
       version: 1,
@@ -401,8 +656,18 @@ export class VoidNativeBackend implements VaultBackend {
       body: entry.body,
       ...(entry.attachmentRef !== undefined ? { attachmentRef: entry.attachmentRef } : {}),
       ...(existing?.blobUuid !== undefined ? { blobUuid: existing.blobUuid } : {}),
-      ...(entry.policy !== undefined ? { policy: clonePolicy(entry.policy) } : {}),
+      ...(effectivePolicy !== undefined ? { policy: clonePolicy(effectivePolicy) } : {}),
+      ...(conflictOf !== undefined ? { conflictOf } : {}),
+      ...(conflictReason !== undefined ? { conflictReason } : {}),
     };
+
+    const payloadHash = computeEntryPayloadHash({
+      secret: payload.secret,
+      metadata: payload.metadata,
+      body: payload.body,
+      attachmentRef: payload.attachmentRef,
+      blobUuid: payload.blobUuid,
+    });
 
     await this.writeEncryptedEntry(uuid, payload, recipients);
 
@@ -412,9 +677,12 @@ export class VoidNativeBackend implements VaultBackend {
       type: entry.type,
       tags: [...entry.tags],
       updatedAt,
-      brokerable: entry.policy ? entry.policy.brokerable : Boolean(entry.brokerable),
-      ...(entry.policy !== undefined ? { policy: clonePolicy(entry.policy) } : {}),
+      brokerable: effectivePolicy ? effectivePolicy.brokerable : Boolean(entry.brokerable),
+      ...(effectivePolicy !== undefined ? { policy: clonePolicy(effectivePolicy) } : {}),
       ...(existing?.blobUuid !== undefined ? { blobUuid: existing.blobUuid } : {}),
+      payloadHash,
+      ...(conflictOf !== undefined ? { conflictOf } : {}),
+      ...(conflictReason !== undefined ? { conflictReason } : {}),
       ...(this.deviceId !== undefined ? { deviceId: this.deviceId } : {}),
     };
 
@@ -422,25 +690,37 @@ export class VoidNativeBackend implements VaultBackend {
     delete index.tombstones[uuid];
     index.updatedAt = Math.max(index.updatedAt, updatedAt, now);
 
+    let trustedChanged = false;
     if (entry.policy !== undefined) {
       this.trustedPolicies.set(uuid, clonePolicy(entry.policy));
-    } else if (!entry.brokerable) {
-      this.trustedPolicies.delete(uuid);
-    } else {
-      this.trustedPolicies.set(uuid, {
-        ...createDefaultDenyPolicy(),
-        brokerable: true,
-      });
+      trustedChanged = true;
+    } else if (existing?.policy === undefined) {
+      if (!entry.brokerable) {
+        if (this.trustedPolicies.delete(uuid)) {
+          trustedChanged = true;
+        }
+      } else {
+        this.trustedPolicies.set(uuid, {
+          ...createDefaultDenyPolicy(),
+          brokerable: true,
+        });
+        trustedChanged = true;
+      }
     }
     this.pendingPolicyEscalations.delete(uuid);
 
     await this.writeEncryptedIndex(index, recipients);
     this.cachedIndex = index;
 
+    if (trustedChanged) {
+      await this.persistTrustedPolicies();
+    }
+
     await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.put);
   }
 
   async delete(id: string, ctx: AccessContext): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
     const index = await this.loadIndex(ctx);
     const uuid = this.resolveEntryUuid(index, id);
     if (!uuid) {
@@ -466,11 +746,15 @@ export class VoidNativeBackend implements VaultBackend {
     index.updatedAt = Math.max(index.updatedAt, deletedAt);
 
     this.pendingPolicyEscalations.delete(uuid);
-    this.trustedPolicies.delete(uuid);
+    const trustedChanged = this.trustedPolicies.delete(uuid);
 
     const recipients = await this.resolveWriteRecipients();
     await this.writeEncryptedIndex(index, recipients);
     this.cachedIndex = index;
+
+    if (trustedChanged) {
+      await this.persistTrustedPolicies();
+    }
 
     await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.delete);
   }
@@ -492,8 +776,16 @@ export class VoidNativeBackend implements VaultBackend {
       throw new EntryNotFoundError(`binary:${id}`, this.id);
     }
     const safeBlobUuid = assertOpaqueUuid(blobUuid);
+    const blobFilePath = this.blobPath(safeBlobUuid);
+    const maxCiphertextBytes = this.maxBinarySizeBytes + AGE_CIPHERTEXT_OVERHEAD_BYTES;
+    const stat = await fs.stat(blobFilePath);
+    if (stat.size > maxCiphertextBytes) {
+      throw new PolicyViolationError(
+        `Encrypted binary attachment exceeds maximum allowed ciphertext size (${maxCiphertextBytes} bytes).`
+      );
+    }
 
-    const ciphertext = await fs.readFile(this.blobPath(safeBlobUuid));
+    const ciphertext = await fs.readFile(blobFilePath);
     const identity = await this.resolveIdentity(ctx);
     const plaintext = await this.cryptoProvider.decrypt(ciphertext, identity, ctx);
 
@@ -506,11 +798,15 @@ export class VoidNativeBackend implements VaultBackend {
 
     this.activeBuffers.add(plaintext);
     const activeBuffers = this.activeBuffers;
+    const activeStreamAborters = this.activeStreamAborters;
     let offset = 0;
     const chunkSize = 64 * 1024;
     let zeroized = false;
+    let aborted = false;
 
+    let stream!: Readable;
     const cleanup = (): void => {
+      activeStreamAborters.delete(abortStream);
       if (!zeroized) {
         zeroize(plaintext);
         activeBuffers.delete(plaintext);
@@ -518,10 +814,22 @@ export class VoidNativeBackend implements VaultBackend {
       }
     };
 
-    const stream = new Readable({
+    const abortStream = (): void => {
+      if (aborted) {
+        return;
+      }
+      aborted = true;
+      cleanup();
+      stream.destroy(new VaultError('Vault locked or volatile state purged.', 'VAULT_LOCKED'));
+    };
+
+    stream = new Readable({
       read() {
         try {
-          if (zeroized || offset >= plaintext.byteLength) {
+          if (aborted || zeroized) {
+            return;
+          }
+          if (offset >= plaintext.byteLength) {
             cleanup();
             this.push(null);
             return;
@@ -545,6 +853,7 @@ export class VoidNativeBackend implements VaultBackend {
       },
     });
 
+    activeStreamAborters.add(abortStream);
     return stream;
   }
 
@@ -563,9 +872,28 @@ export class VoidNativeBackend implements VaultBackend {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     let combined: Buffer | null = null;
+    let aborted = false;
+
+    const assertNotAborted = (): void => {
+      if (aborted) {
+        throw new VaultError('Vault locked or volatile state purged.', 'VAULT_LOCKED');
+      }
+    };
+
+    const abortWrite = (): void => {
+      aborted = true;
+      for (const chunk of chunks) {
+        zeroize(chunk);
+      }
+      if (combined) {
+        zeroize(combined);
+      }
+    };
+    this.activeStreamAborters.add(abortWrite);
 
     try {
       for await (const rawChunk of stream) {
+        assertNotAborted();
         const chunkValue: unknown = rawChunk;
         const buf = Buffer.isBuffer(chunkValue)
           ? chunkValue
@@ -580,28 +908,47 @@ export class VoidNativeBackend implements VaultBackend {
           );
         }
         chunks.push(buf);
+        assertNotAborted();
       }
 
+      assertNotAborted();
       combined = Buffer.concat(chunks, totalBytes);
       this.activeBuffers.add(combined);
 
       const existing = index.entries[uuid];
       const blobUuid = assertOpaqueUuid(existing.blobUuid ?? this.generateUuid());
       const recipients = await this.resolveWriteRecipients();
+      assertNotAborted();
       const ciphertext = await this.cryptoProvider.encrypt(combined, recipients);
+      assertNotAborted();
 
       await writeFileAtomic(this.blobPath(blobUuid), ciphertext);
 
       const now = this.now();
+      const entryPayload = await this.readEncryptedEntry(uuid, ctx);
+      assertNotAborted();
+      entryPayload.blobUuid = blobUuid;
+      entryPayload.updatedAt = Math.max(entryPayload.updatedAt, now);
+      await this.writeEncryptedEntry(uuid, entryPayload, recipients);
+
       existing.blobUuid = blobUuid;
+      existing.payloadHash = computeEntryPayloadHash({
+        secret: entryPayload.secret,
+        metadata: entryPayload.metadata,
+        body: entryPayload.body,
+        attachmentRef: entryPayload.attachmentRef,
+        blobUuid,
+      });
       existing.updatedAt = Math.max(existing.updatedAt, now);
       index.updatedAt = Math.max(index.updatedAt, now);
 
+      assertNotAborted();
       await this.writeEncryptedIndex(index, recipients);
       this.cachedIndex = index;
 
       await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.binary);
     } finally {
+      this.activeStreamAborters.delete(abortWrite);
       for (const chunk of chunks) {
         zeroize(chunk);
       }
@@ -613,6 +960,8 @@ export class VoidNativeBackend implements VaultBackend {
   }
 
   async sync(): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
+
     let preSyncLocalIndex: VoidNativeIndex | null = null;
     if (this.cachedIndex) {
       preSyncLocalIndex = structuredClone(this.cachedIndex);
@@ -621,69 +970,111 @@ export class VoidNativeBackend implements VaultBackend {
         preSyncLocalIndex = await this.readIndexFromDisk({});
       } catch (err) {
         if (!isEnoent(err)) {
-          // Leave null if unreadable before sync
+          throw err;
         }
       }
     }
 
-    await this.vcsAdapter.sync(this.repoPath);
-
-    let baseIndex: VoidNativeIndex | null = null;
-    let localIndex: VoidNativeIndex | null = preSyncLocalIndex;
-    let remoteIndex: VoidNativeIndex | null = null;
-
-    if (this.readRevisionIndex) {
-      baseIndex = await this.loadRevisionIndex('base');
-      const revLocal = await this.loadRevisionIndex('local');
-      if (revLocal) {
-        localIndex = revLocal;
+    // Snapshot pre-sync local entry ciphertexts so concurrent_edit conflict copies
+    // can recover the true local secret even if vcs.sync() overwrites files on disk.
+    const preSyncLocalCiphertexts = new Map<string, Uint8Array>();
+    if (preSyncLocalIndex) {
+      for (const uuid of Object.keys(preSyncLocalIndex.entries)) {
+        try {
+          const safeUuid = assertOpaqueUuid(uuid);
+          const bytes = await fs.readFile(this.entryPath(safeUuid));
+          preSyncLocalCiphertexts.set(safeUuid, bytes);
+        } catch (err) {
+          if (!isEnoent(err)) {
+            throw err;
+          }
+        }
       }
-      remoteIndex = await this.loadRevisionIndex('remote');
-    } else {
-      this.cachedIndex = null;
-      remoteIndex = await this.readIndexFromDisk({});
     }
 
-    if (!remoteIndex) {
-      this.cachedIndex = localIndex;
-      return;
-    }
+    try {
+      const syncResult = await this.vcsAdapter.sync(this.repoPath);
+      const hasVcsConflicts = Boolean(syncResult?.conflicts && syncResult.conflicts.length > 0);
+      const hasRevisionReader = Boolean(this.readRevisionIndex || this.vcsAdapter.readFileAtRevision);
 
-    if (!localIndex) {
-      localIndex = createEmptyVoidNativeIndex(0);
-    }
+      let baseIndex: VoidNativeIndex | null = null;
+      let localIndex: VoidNativeIndex | null = preSyncLocalIndex;
+      let remoteIndex: VoidNativeIndex | null = null;
 
-    const trustedSnapshot: Record<string, BrokerPolicy> = {};
-    for (const [uuid, policy] of this.trustedPolicies.entries()) {
-      trustedSnapshot[uuid] = clonePolicy(policy);
-    }
+      if (hasRevisionReader) {
+        baseIndex = await this.loadRevisionIndex('base');
+        const revLocal = await this.loadRevisionIndex('local');
+        if (revLocal) {
+          localIndex = revLocal;
+        }
+        remoteIndex = await this.loadRevisionIndex('remote');
+      } else {
+        if (hasVcsConflicts) {
+          throw new VcsSyncError(
+            `VCS sync reported conflicts (${syncResult.conflicts!.join(', ')}) and no revision reader is available to resolve index.age.`
+          );
+        }
+        this.cachedIndex = null;
+        remoteIndex = await this.readIndexFromDisk({});
+      }
 
-    const mergeResult = mergeVoidNativeIndices(baseIndex, localIndex, remoteIndex, {
-      generateUuid: () => assertOpaqueUuid(this.generateUuid()),
-      localTrustedPolicies: trustedSnapshot,
-      now: this.now(),
-    });
+      if (!remoteIndex) {
+        this.cachedIndex = localIndex;
+        return;
+      }
 
-    this.lastMergeConflicts = mergeResult.conflicts;
-    for (const escalation of mergeResult.pendingPolicyEscalations) {
-      this.pendingPolicyEscalations.set(escalation.uuid, escalation);
-    }
+      if (!localIndex) {
+        localIndex = createEmptyVoidNativeIndex(0);
+      }
 
-    await this.materializeConflictCopies(mergeResult.conflicts, mergeResult.merged);
+      const trustedSnapshot: Record<string, BrokerPolicy> = {};
+      for (const [uuid, policy] of this.trustedPolicies.entries()) {
+        trustedSnapshot[uuid] = clonePolicy(policy);
+      }
 
-    const needsWrite =
-      mergeResult.changedFromLocal ||
-      mergeResult.changedFromRemote ||
-      mergeResult.conflicts.length > 0 ||
-      mergeResult.pendingPolicyEscalations.length > 0;
+      const mergeResult = mergeVoidNativeIndices(baseIndex, localIndex, remoteIndex, {
+        generateUuid: () => assertOpaqueUuid(this.generateUuid()),
+        localTrustedPolicies: trustedSnapshot,
+        now: this.now(),
+      });
 
-    if (needsWrite) {
-      const recipients = await this.resolveWriteRecipients();
-      await this.writeEncryptedIndex(mergeResult.merged, recipients);
-      this.cachedIndex = mergeResult.merged;
-      await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.sync);
-    } else {
-      this.cachedIndex = mergeResult.merged;
+      this.lastMergeConflicts = mergeResult.conflicts;
+      for (const escalation of mergeResult.pendingPolicyEscalations) {
+        this.pendingPolicyEscalations.set(escalation.uuid, escalation);
+      }
+
+      await this.materializeConflictCopies(
+        mergeResult.conflicts,
+        mergeResult.merged,
+        preSyncLocalCiphertexts
+      );
+
+      const trustedChanged = await this.cleanupTombstonedFiles(
+        baseIndex,
+        localIndex,
+        remoteIndex,
+        mergeResult.merged
+      );
+      if (trustedChanged) {
+        await this.persistTrustedPolicies();
+      }
+
+      const needsWrite =
+        mergeResult.changedFromLocal ||
+        mergeResult.changedFromRemote ||
+        mergeResult.conflicts.length > 0 ||
+        mergeResult.pendingPolicyEscalations.length > 0;
+
+      if (needsWrite) {
+        const recipients = await this.resolveWriteRecipients();
+        await this.writeEncryptedIndex(mergeResult.merged, recipients);
+        this.cachedIndex = mergeResult.merged;
+        await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.sync);
+      } else {
+        this.cachedIndex = mergeResult.merged;
+      }
+    } finally {
+      preSyncLocalCiphertexts.clear();
     }
   }
 
@@ -701,11 +1092,24 @@ export class VoidNativeBackend implements VaultBackend {
   }
 
   purgeVolatileState(): void {
-    this.cachedIndex = null;
+    // First abort/destroy active streams so readers error out and writers abort
+    // before buffers are zeroized (never emitting zeros or writing zeroed ciphertext).
+    const aborters = Array.from(this.activeStreamAborters);
+    this.activeStreamAborters.clear();
+    for (const abort of aborters) {
+      try {
+        abort();
+      } catch {
+        // Ensure remaining aborters and buffer zeroization always run
+      }
+    }
+
     for (const buf of this.activeBuffers) {
       zeroize(buf);
     }
     this.activeBuffers.clear();
+    this.cachedIndex = null;
+    this.lastMergeConflicts = [];
   }
 
   getPendingPolicyEscalations(): PolicyEscalation[] {
@@ -722,6 +1126,7 @@ export class VoidNativeBackend implements VaultBackend {
   }
 
   async approvePolicyEscalation(uuid: string): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
     const normalized = assertOpaqueUuid(uuid);
     const escalation = this.pendingPolicyEscalations.get(normalized);
     if (!escalation) {
@@ -748,10 +1153,12 @@ export class VoidNativeBackend implements VaultBackend {
     await this.writeEncryptedIndex(index, recipients);
     this.cachedIndex = index;
 
+    await this.persistTrustedPolicies();
     await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.policy);
   }
 
   async rejectPolicyEscalation(uuid: string): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
     const normalized = assertOpaqueUuid(uuid);
     const escalation = this.pendingPolicyEscalations.get(normalized);
     if (!escalation) {
@@ -763,6 +1170,7 @@ export class VoidNativeBackend implements VaultBackend {
       : createDefaultDenyPolicy();
     this.trustedPolicies.set(normalized, safePolicy);
     this.pendingPolicyEscalations.delete(normalized);
+    await this.persistTrustedPolicies();
   }
 
   private headerPath(): string {
@@ -805,26 +1213,70 @@ export class VoidNativeBackend implements VaultBackend {
     return null;
   }
 
+  private async ensureTrustedPoliciesLoaded(): Promise<void> {
+    if (this.trustedPoliciesLoaded) {
+      return;
+    }
+    if (!this.loadTrustedPoliciesFn) {
+      this.trustedPoliciesLoaded = true;
+      return;
+    }
+    if (!this.trustedPoliciesLoadPromise) {
+      this.trustedPoliciesLoadPromise = (async () => {
+        const loaded = await this.loadTrustedPoliciesFn!();
+        if (isPlainObject(loaded)) {
+          for (const [uuid, policy] of Object.entries(loaded)) {
+            if (!OPAQUE_UUID_RE.test(uuid) || !isValidBrokerPolicy(policy)) {
+              continue;
+            }
+            const normalized = uuid.toLowerCase();
+            if (!this.trustedPolicies.has(normalized)) {
+              this.trustedPolicies.set(normalized, clonePolicy(policy));
+            }
+          }
+        }
+        this.trustedPoliciesLoaded = true;
+      })();
+    }
+    try {
+      await this.trustedPoliciesLoadPromise;
+    } finally {
+      this.trustedPoliciesLoadPromise = null;
+    }
+  }
+
+  private async persistTrustedPolicies(): Promise<void> {
+    if (!this.saveTrustedPoliciesFn) {
+      return;
+    }
+    const snapshot: Record<string, BrokerPolicy> = {};
+    for (const [uuid, policy] of this.trustedPolicies.entries()) {
+      snapshot[uuid] = clonePolicy(policy);
+    }
+    await this.saveTrustedPoliciesFn(snapshot);
+  }
+
   private resolveActivePolicy(
     uuid: string,
     indexEntry: VoidNativeIndexEntry,
-    payload: VoidNativeEntryPayload
+    payload?: VoidNativeEntryPayload
   ): BrokerPolicy | undefined {
-    if (this.pendingPolicyEscalations.has(uuid)) {
-      return indexEntry.policy ?? createDefaultDenyPolicy();
+    const normalized = uuid.toLowerCase();
+    if (this.trustedPolicies.has(normalized)) {
+      return clonePolicy(this.trustedPolicies.get(normalized)!);
     }
-    if (this.trustedPolicies.has(uuid)) {
-      return indexEntry.policy ?? this.trustedPolicies.get(uuid);
+    if (this.pendingPolicyEscalations.has(normalized)) {
+      return indexEntry.policy ? clonePolicy(indexEntry.policy) : createDefaultDenyPolicy();
     }
     if (indexEntry.policy !== undefined) {
-      return indexEntry.policy;
+      return clonePolicy(indexEntry.policy);
     }
-    if (payload.policy !== undefined) {
+    if (payload?.policy !== undefined) {
       const reasons = isPolicyEscalation(undefined, payload.policy);
       if (reasons.length > 0) {
         return createDefaultDenyPolicy();
       }
-      return payload.policy;
+      return clonePolicy(payload.policy);
     }
     return undefined;
   }
@@ -881,17 +1333,56 @@ export class VoidNativeBackend implements VaultBackend {
   private async loadRevisionIndex(
     revision: 'base' | 'local' | 'remote'
   ): Promise<VoidNativeIndex | null> {
-    if (!this.readRevisionIndex) {
-      return null;
+    if (this.readRevisionIndex) {
+      const result = await this.readRevisionIndex(revision);
+      if (result === null) {
+        return null;
+      }
+      if (result instanceof Uint8Array) {
+        return this.decryptIndexBytes(result, {});
+      }
+      return validateIndex(result);
     }
-    const result = await this.readRevisionIndex(revision);
-    if (result === null) {
-      return null;
+    if (this.vcsAdapter.readFileAtRevision) {
+      const bytes = await this.vcsAdapter.readFileAtRevision(this.repoPath, revision, INDEX_FILE);
+      if (bytes === null) {
+        return null;
+      }
+      return this.decryptIndexBytes(bytes, {});
     }
-    if (result instanceof Uint8Array) {
-      return this.decryptIndexBytes(result, {});
+    return null;
+  }
+
+  private async readEntryAtRevision(
+    revision: 'base' | 'local' | 'remote',
+    uuid: string
+  ): Promise<Uint8Array | null> {
+    const safeUuid = assertOpaqueUuid(uuid);
+    if (this.readRevisionEntry) {
+      try {
+        return await this.readRevisionEntry(revision, safeUuid);
+      } catch (err) {
+        if (isEnoent(err)) {
+          return null;
+        }
+        throw err;
+      }
     }
-    return validateIndex(result);
+    if (this.vcsAdapter.readFileAtRevision) {
+      try {
+        return await this.vcsAdapter.readFileAtRevision(
+          this.repoPath,
+          revision,
+          `${ENTRIES_DIR}/${safeUuid}.age`
+        );
+      } catch (err) {
+        if (isEnoent(err)) {
+          return null;
+        }
+        throw err;
+      }
+    }
+    return null;
   }
 
   private async writeEncryptedIndex(
@@ -940,8 +1431,11 @@ export class VoidNativeBackend implements VaultBackend {
 
   private async materializeConflictCopies(
     conflicts: IndexMergeConflict[],
-    merged: VoidNativeIndex
+    merged: VoidNativeIndex,
+    preSyncLocalCiphertexts: Map<string, Uint8Array>
   ): Promise<void> {
+    let recipients: RecipientInfo[] | null = null;
+
     for (const conflict of conflicts) {
       if (conflict.kind !== 'concurrent_edit' || !conflict.conflictUuid) {
         continue;
@@ -963,15 +1457,96 @@ export class VoidNativeBackend implements VaultBackend {
         }
       }
 
-      const originalPath = this.entryPath(originalUuid);
+      const losingSide: 'local' | 'remote' = conflict.keptSide === 'remote' ? 'local' : 'remote';
+      let losingCiphertext = await this.readEntryAtRevision(losingSide, originalUuid);
+      if (!losingCiphertext && losingSide === 'local') {
+        losingCiphertext = preSyncLocalCiphertexts.get(originalUuid) ?? null;
+      }
+
+      if (!losingCiphertext) {
+        conflictEntry.payloadUnavailable = true;
+        conflict.reason = `${conflict.reason} WARNING: Losing ${losingSide} entry ciphertext could not be retrieved; conflict copy payload is unavailable.`;
+        continue;
+      }
+
+      const identity = await this.resolveIdentity({});
+      const plaintext = await this.cryptoProvider.decrypt(losingCiphertext, identity, {});
+      let loserPayload: VoidNativeEntryPayload;
       try {
-        const rawCiphertext = await fs.readFile(originalPath);
-        await writeFileAtomic(targetPath, rawCiphertext);
-      } catch (err) {
-        if (!isEnoent(err)) {
-          throw err;
-        }
+        const decoded = Buffer.from(plaintext).toString('utf8');
+        loserPayload = validateEntryPayload(JSON.parse(decoded));
+      } finally {
+        zeroize(plaintext);
+      }
+
+      const rewritten: VoidNativeEntryPayload = {
+        ...loserPayload,
+        uuid: conflictUuid,
+        path: conflictEntry.path,
+        conflictOf: originalUuid,
+        conflictReason: conflictEntry.conflictReason ?? 'concurrent_edit',
+      };
+      if (conflictEntry.policy !== undefined) {
+        rewritten.policy = clonePolicy(conflictEntry.policy);
+      } else {
+        delete rewritten.policy;
+      }
+
+      if (!recipients) {
+        recipients = await this.resolveWriteRecipients();
+      }
+      await this.writeEncryptedEntry(conflictUuid, rewritten, recipients);
+      conflictEntry.payloadHash = computeEntryPayloadHash({
+        secret: rewritten.secret,
+        metadata: rewritten.metadata,
+        body: rewritten.body,
+        attachmentRef: rewritten.attachmentRef,
+        blobUuid: rewritten.blobUuid,
+      });
+      delete conflictEntry.payloadUnavailable;
+    }
+  }
+
+  private async cleanupTombstonedFiles(
+    baseIndex: VoidNativeIndex | null,
+    localIndex: VoidNativeIndex | null,
+    remoteIndex: VoidNativeIndex | null,
+    merged: VoidNativeIndex
+  ): Promise<boolean> {
+    const referencedBlobs = new Set<string>();
+    for (const entry of Object.values(merged.entries)) {
+      if (entry.blobUuid && OPAQUE_UUID_RE.test(entry.blobUuid)) {
+        referencedBlobs.add(entry.blobUuid.toLowerCase());
       }
     }
+
+    let trustedChanged = false;
+    for (const uuid of Object.keys(merged.tombstones)) {
+      if (merged.entries[uuid] || !OPAQUE_UUID_RE.test(uuid)) {
+        continue;
+      }
+      const safeUuid = uuid.toLowerCase();
+      await unlinkIfExists(this.entryPath(safeUuid));
+
+      const candidateBlobUuids = new Set<string>();
+      for (const idx of [baseIndex, localIndex, remoteIndex]) {
+        const blobUuid = idx?.entries[safeUuid]?.blobUuid;
+        if (blobUuid && OPAQUE_UUID_RE.test(blobUuid)) {
+          candidateBlobUuids.add(blobUuid.toLowerCase());
+        }
+      }
+      for (const blobUuid of candidateBlobUuids) {
+        if (!referencedBlobs.has(blobUuid)) {
+          await unlinkIfExists(this.blobPath(blobUuid));
+        }
+      }
+
+      this.pendingPolicyEscalations.delete(safeUuid);
+      if (this.trustedPolicies.delete(safeUuid)) {
+        trustedChanged = true;
+      }
+    }
+
+    return trustedChanged;
   }
 }
