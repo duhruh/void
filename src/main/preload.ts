@@ -7,6 +7,8 @@ import type {
   VoidDropEncryptRecipientResult,
   VoidDropSignOpenPgpRequest,
 } from './voidDropStore';
+import type { VoidDropSenderSignatureLayer } from './voidDropEnvelope';
+import type { SigningAlgorithmStatus } from './crypto/signingProvider';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
 import type {
@@ -489,6 +491,23 @@ contextBridge.exposeInMainWorld('voidDrop', {
   clear: (): Promise<number> => ipcRenderer.invoke('void-drop:clear'),
   getFileBytesBase64: (sessionId: string): Promise<string | null> =>
     ipcRenderer.invoke('void-drop:get-file-bytes', sessionId),
+  listSigningIdentities: (): Promise<{
+    identities: Array<{
+      id: string;
+      label: string;
+      algorithm: 'ed25519-ssh' | 'openpgp';
+      fingerprint?: string;
+      publicKeyOpenSsh?: string;
+      hardwareBacked: boolean;
+      source: string;
+    }>;
+    algorithms: SigningAlgorithmStatus[];
+  }> => ipcRenderer.invoke('voidDrop:list-signing-identities'),
+  signPayload: (request: {
+    payloadBase64: string;
+    algorithm: 'ed25519-ssh' | 'openpgp' | 'ml-dsa';
+    identityId?: string;
+  }): Promise<VoidDropSenderSignatureLayer> => ipcRenderer.invoke('voidDrop:sign', request),
   encryptForRecipient: (
     request: VoidDropEncryptRecipientRequest
   ): Promise<VoidDropEncryptRecipientResult> =>
