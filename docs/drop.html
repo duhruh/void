@@ -328,6 +328,103 @@
       letter-spacing: 0.05em;
     }
 
+    .sig-badge-verified {
+      background-color: rgba(125, 227, 165, 0.12);
+      border-color: rgba(125, 227, 165, 0.45);
+      color: #7de3a5;
+    }
+
+    .sig-badge-invalid {
+      background-color: rgba(255, 118, 117, 0.14);
+      border-color: rgba(255, 118, 117, 0.5);
+      color: #ffb4ab;
+    }
+
+    .sig-badge-warn {
+      background-color: rgba(255, 209, 102, 0.12);
+      border-color: rgba(255, 209, 102, 0.45);
+      color: #ffd166;
+    }
+
+    .fingerprint-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+
+    .fingerprint-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--color-outline);
+    }
+
+    .fingerprint-value {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--color-on-primary-container);
+      word-break: break-all;
+      user-select: all;
+    }
+
+    .fingerprint-controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .fingerprint-input {
+      flex: 1 1 200px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      color: var(--color-on-surface);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 7px 10px;
+      outline: none;
+    }
+
+    .fingerprint-input:focus {
+      border-color: var(--color-primary);
+    }
+
+    .fingerprint-status {
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .fingerprint-status.match { color: #7de3a5; }
+    .fingerprint-status.mismatch { color: #ffb4ab; }
+    .fingerprint-status.neutral { color: var(--color-outline); }
+
+    .signature-panel.verified {
+      background: rgba(125, 227, 165, 0.05);
+      border: 1px solid rgba(125, 227, 165, 0.35);
+    }
+
+    .signature-panel.invalid {
+      background: rgba(186, 26, 26, 0.14);
+      border: 1px solid rgba(255, 180, 171, 0.45);
+    }
+
+    .signature-panel.warning {
+      background: rgba(255, 209, 102, 0.06);
+      border: 1px dashed rgba(255, 209, 102, 0.4);
+    }
+
+    .signature-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
     .signature-panel {
       width: 100%;
       background: rgba(160, 133, 228, 0.04);
@@ -1310,14 +1407,17 @@
         card.innerHTML = '';
         card.style.alignItems = 'stretch';
 
+        const plaintextBytes = new Uint8Array(decryptedBuffer);
+        const signatureResult = await verifySenderSignature(plaintextBytes, metadata);
+
         if (metadata.isGpgEncrypted) {
           const gpgStr = new TextDecoder().decode(decryptedBuffer);
-          renderGpgDownload(gpgStr, metadata);
+          renderGpgDownload(gpgStr, metadata, signatureResult);
         } else if (metadata.isFile) {
-          renderFileDownload(decryptedBuffer, metadata);
+          renderFileDownload(decryptedBuffer, metadata, signatureResult);
         } else {
           const plainText = new TextDecoder().decode(decryptedBuffer);
-          renderTextNote(plainText, metadata);
+          renderTextNote(plainText, metadata, signatureResult);
         }
       } catch (err) {
         console.error('Decryption failed:', err);
@@ -1329,50 +1429,591 @@
       }
     }
 
-    function createSignaturePanel(signature, targetName) {
+    const PINNED_FINGERPRINTS_STORAGE_KEY = 'void-drop:pinned-fingerprints';
+    const ED25519_SSH_KEY_TYPE = 'ssh-ed25519';
+    const SSHSIG_BEGIN = '-----BEGIN SSH SIGNATURE-----';
+    const SSHSIG_END = '-----END SSH SIGNATURE-----';
+
+    function sigBase64ToBytes(b64) {
+      const normalized = String(b64 || '').replace(/\s+/g, '');
+      const bin = atob(normalized);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function sigBytesToBase64NoPad(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/=+$/, '');
+    }
+
+    function sigEncodeUint32BE(value) {
+      const out = new Uint8Array(4);
+      new DataView(out.buffer).setUint32(0, value >>> 0, false);
+      return out;
+    }
+
+    function sigEncodeSshString(bytes) {
+      const len = sigEncodeUint32BE(bytes.byteLength);
+      const out = new Uint8Array(4 + bytes.byteLength);
+      out.set(len, 0);
+      out.set(bytes, 4);
+      return out;
+    }
+
+    function sigReadUint32BE(buf, offset) {
+      if (offset + 4 > buf.byteLength) throw new Error('Truncated SSH uint32');
+      return { value: new DataView(buf.buffer, buf.byteOffset + offset, 4).getUint32(0, false), next: offset + 4 };
+    }
+
+    function sigReadSshString(buf, offset) {
+      const len = sigReadUint32BE(buf, offset);
+      const end = len.next + len.value;
+      if (end > buf.byteLength) throw new Error('Truncated SSH string');
+      return { value: buf.subarray(len.next, end), next: end };
+    }
+
+    function sigBytesEqual(a, b) {
+      if (a.byteLength !== b.byteLength) return false;
+      for (let i = 0; i < a.byteLength; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    function parseOpenSshEd25519Raw(openSshLine) {
+      if (!openSshLine) return null;
+      const parts = String(openSshLine).trim().split(/\s+/);
+      if (parts.length < 2 || parts[0] !== ED25519_SSH_KEY_TYPE) return null;
+      try {
+        const wire = sigBase64ToBytes(parts[1]);
+        const keyType = sigReadSshString(wire, 0);
+        if (new TextDecoder().decode(keyType.value) !== ED25519_SSH_KEY_TYPE) return null;
+        const rawKey = sigReadSshString(wire, keyType.next);
+        return rawKey.value.byteLength === 32 ? rawKey.value : null;
+      } catch {
+        return null;
+      }
+    }
+
+    async function computeEd25519Fingerprint(rawPubKey) {
+      const enc = new TextEncoder();
+      const wireBlob = combineChunks([
+        sigEncodeSshString(enc.encode(ED25519_SSH_KEY_TYPE)),
+        sigEncodeSshString(rawPubKey)
+      ]);
+      const digest = await crypto.subtle.digest('SHA-256', wireBlob);
+      return 'SHA256:' + sigBytesToBase64NoPad(new Uint8Array(digest));
+    }
+
+    async function isEd25519WebCryptoSupported() {
+      if (!window.crypto || !window.crypto.subtle) return false;
+      try {
+        const probe = new Uint8Array(32);
+        probe[0] = 1;
+        await window.crypto.subtle.importKey('raw', probe, { name: 'Ed25519' }, false, ['verify']);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    async function verifySshSigBlock(payloadBytes, sshsigArmor, expectedRawPubKey) {
+      const beginIdx = sshsigArmor.indexOf(SSHSIG_BEGIN);
+      const endIdx = sshsigArmor.indexOf(SSHSIG_END);
+      if (beginIdx === -1 || endIdx === -1 || endIdx <= beginIdx) return 'invalid';
+      let data;
+      try {
+        data = sigBase64ToBytes(sshsigArmor.slice(beginIdx + SSHSIG_BEGIN.length, endIdx));
+      } catch {
+        return 'invalid';
+      }
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+      const magic = enc.encode('SSHSIG');
+      if (data.byteLength < 10 || !sigBytesEqual(data.subarray(0, 6), magic)) return 'invalid';
+      try {
+        let offset = 6;
+        const version = sigReadUint32BE(data, offset);
+        offset = version.next;
+        if (version.value !== 1) return 'invalid';
+        const pubKeyField = sigReadSshString(data, offset); offset = pubKeyField.next;
+        const namespaceField = sigReadSshString(data, offset); offset = namespaceField.next;
+        const reservedField = sigReadSshString(data, offset); offset = reservedField.next;
+        const hashAlgField = sigReadSshString(data, offset); offset = hashAlgField.next;
+        const sigBlobField = sigReadSshString(data, offset);
+
+        const parsedKeyType = sigReadSshString(pubKeyField.value, 0);
+        if (dec.decode(parsedKeyType.value) !== ED25519_SSH_KEY_TYPE) return 'unsupported';
+        const rawKeyField = sigReadSshString(pubKeyField.value, parsedKeyType.next);
+        if (rawKeyField.value.byteLength !== 32) return 'invalid';
+        if (expectedRawPubKey && !sigBytesEqual(rawKeyField.value, expectedRawPubKey)) return 'invalid';
+
+        const hashAlg = dec.decode(hashAlgField.value);
+        const digestAlg = hashAlg === 'sha512' ? 'SHA-512' : hashAlg === 'sha256' ? 'SHA-256' : null;
+        if (!digestAlg) return 'unsupported';
+
+        const sigAlgField = sigReadSshString(sigBlobField.value, 0);
+        if (dec.decode(sigAlgField.value) !== ED25519_SSH_KEY_TYPE) return 'unsupported';
+        const rawSigField = sigReadSshString(sigBlobField.value, sigAlgField.next);
+        if (rawSigField.value.byteLength !== 64) return 'invalid';
+
+        const payloadDigest = new Uint8Array(await crypto.subtle.digest(digestAlg, payloadBytes));
+        const signedMessage = combineChunks([
+          magic,
+          sigEncodeSshString(namespaceField.value),
+          sigEncodeSshString(reservedField.value),
+          sigEncodeSshString(hashAlgField.value),
+          sigEncodeSshString(payloadDigest)
+        ]);
+        const key = await crypto.subtle.importKey('raw', rawKeyField.value, { name: 'Ed25519' }, false, ['verify']);
+        const ok = await crypto.subtle.verify('Ed25519', key, rawSigField.value, signedMessage);
+        return ok ? 'verified' : 'invalid';
+      } catch {
+        return 'invalid';
+      }
+    }
+
+    async function verifySenderSignature(payloadBytes, metadata) {
+      const layer = metadata && metadata.senderSignature;
+      if (layer && layer.algorithm && layer.algorithm !== 'none') {
+        if (layer.algorithm === 'openpgp') {
+          return {
+            status: 'legacy-openpgp',
+            algorithm: 'openpgp',
+            signature: layer.signature || metadata.signature || '',
+            fingerprint: layer.keyFingerprint || '',
+            keyLabel: layer.keyLabel || '',
+            hardwareBacked: Boolean(layer.hardwareBacked),
+            message: 'Legacy OpenPGP signature. Download the .asc block and verify locally with gpg --verify (Ed25519 signatures verify natively in-browser).'
+          };
+        }
+        if (layer.algorithm === 'ml-dsa') {
+          return {
+            status: 'unsupported',
+            algorithm: 'ml-dsa',
+            fingerprint: layer.keyFingerprint || '',
+            keyLabel: layer.keyLabel || '',
+            hardwareBacked: Boolean(layer.hardwareBacked),
+            message: 'ML-DSA (FIPS 204) post-quantum signature verification is not yet supported in this browser.'
+          };
+        }
+        if (layer.algorithm === 'ed25519-ssh') {
+          const supported = await isEd25519WebCryptoSupported();
+          if (!supported) {
+            return {
+              status: 'unsupported',
+              algorithm: 'ed25519-ssh',
+              fingerprint: layer.keyFingerprint || '',
+              keyLabel: layer.keyLabel || '',
+              hardwareBacked: Boolean(layer.hardwareBacked),
+              sshsigArmor: layer.sshsigArmor || '',
+              publicKeyOpenSsh: layer.publicKeyOpenSsh || '',
+              message: 'This browser does not support native WebCrypto Ed25519 verification. Download the SSHSIG file and verify locally with ssh-keygen -Y verify.'
+            };
+          }
+
+          let rawPubKey = null;
+          if (layer.publicKeyBase64) {
+            try {
+              const decoded = sigBase64ToBytes(layer.publicKeyBase64);
+              if (decoded.byteLength === 32) rawPubKey = decoded;
+            } catch {
+              return {
+                status: 'invalid',
+                algorithm: 'ed25519-ssh',
+                fingerprint: layer.keyFingerprint || '',
+                keyLabel: layer.keyLabel || '',
+                hardwareBacked: Boolean(layer.hardwareBacked),
+                sshsigArmor: layer.sshsigArmor || '',
+                publicKeyOpenSsh: layer.publicKeyOpenSsh || '',
+                message: 'Sender Ed25519 public key could not be decoded.'
+              };
+            }
+          } else if (layer.publicKeyOpenSsh) {
+            rawPubKey = parseOpenSshEd25519Raw(layer.publicKeyOpenSsh);
+          }
+
+          let fingerprint = layer.keyFingerprint || '';
+          if (rawPubKey) {
+            const derived = await computeEd25519Fingerprint(rawPubKey);
+            if (layer.keyFingerprint && layer.keyFingerprint !== derived) {
+              return {
+                status: 'invalid',
+                algorithm: 'ed25519-ssh',
+                fingerprint: derived,
+                keyLabel: layer.keyLabel || '',
+                hardwareBacked: Boolean(layer.hardwareBacked),
+                sshsigArmor: layer.sshsigArmor || '',
+                publicKeyOpenSsh: layer.publicKeyOpenSsh || '',
+                message: 'WARNING: Sender fingerprint mismatch against provided Ed25519 public key.'
+              };
+            }
+            fingerprint = derived;
+          }
+
+          if (layer.signature && rawPubKey) {
+            try {
+              const sigBytes = sigBase64ToBytes(layer.signature);
+              if (sigBytes.byteLength !== 64) {
+                throw new Error('Invalid Ed25519 signature length');
+              }
+              const key = await crypto.subtle.importKey('raw', rawPubKey, { name: 'Ed25519' }, false, ['verify']);
+              const ok = await crypto.subtle.verify('Ed25519', key, sigBytes, payloadBytes);
+              return {
+                status: ok ? 'verified' : 'invalid',
+                algorithm: 'ed25519-ssh',
+                fingerprint,
+                keyLabel: layer.keyLabel || '',
+                hardwareBacked: Boolean(layer.hardwareBacked),
+                sshsigArmor: layer.sshsigArmor || '',
+                publicKeyOpenSsh: layer.publicKeyOpenSsh || '',
+                message: ok
+                  ? 'Ed25519 sender signature verified natively in browser memory.'
+                  : 'WARNING: Ed25519 signature verification failed! The payload or key may have been tampered with.'
+              };
+            } catch {
+              return {
+                status: 'invalid',
+                algorithm: 'ed25519-ssh',
+                fingerprint,
+                keyLabel: layer.keyLabel || '',
+                hardwareBacked: Boolean(layer.hardwareBacked),
+                sshsigArmor: layer.sshsigArmor || '',
+                publicKeyOpenSsh: layer.publicKeyOpenSsh || '',
+                message: 'WARNING: Ed25519 signature verification failed!'
+              };
+            }
+          }
+
+          if (layer.sshsigArmor) {
+            const sshStatus = await verifySshSigBlock(payloadBytes, layer.sshsigArmor, rawPubKey || undefined);
+            return {
+              status: sshStatus,
+              algorithm: 'ed25519-ssh',
+              fingerprint,
+              keyLabel: layer.keyLabel || '',
+              hardwareBacked: Boolean(layer.hardwareBacked),
+              sshsigArmor: layer.sshsigArmor,
+              publicKeyOpenSsh: layer.publicKeyOpenSsh || '',
+              message:
+                sshStatus === 'verified'
+                  ? 'OpenSSH SSHSIG signature verified natively in browser memory.'
+                  : sshStatus === 'unsupported'
+                    ? 'This SSHSIG key type requires local verification with ssh-keygen -Y verify.'
+                    : 'WARNING: OpenSSH SSHSIG signature verification failed!'
+            };
+          }
+        }
+      }
+
+      if (metadata && metadata.isGpgSigned && metadata.signature) {
+        return {
+          status: 'legacy-openpgp',
+          algorithm: 'openpgp',
+          signature: metadata.signature,
+          fingerprint: '',
+          keyLabel: '',
+          hardwareBacked: false,
+          message: 'Legacy OpenPGP signature. Download the .asc block and verify locally with gpg --verify (Ed25519 signatures verify natively in-browser).'
+        };
+      }
+
+      return { status: 'unsigned', algorithm: 'none', message: '' };
+    }
+
+    function loadPinnedFingerprints() {
+      try {
+        const raw = localStorage.getItem(PINNED_FINGERPRINTS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function savePinnedFingerprints(list) {
+      try {
+        localStorage.setItem(PINNED_FINGERPRINTS_STORAGE_KEY, JSON.stringify(list));
+      } catch {}
+    }
+
+    function triggerTextDownload(filename, content) {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function createSignatureBadge(signatureResult) {
+      if (!signatureResult || signatureResult.status === 'unsigned') return null;
+      const badge = document.createElement('span');
+      badge.className = 'gpg-badge';
+      if (signatureResult.status === 'verified') {
+        badge.classList.add('sig-badge-verified');
+        badge.textContent = signatureResult.hardwareBacked ? 'Verified Ed25519 (HW)' : 'Verified Ed25519';
+      } else if (signatureResult.status === 'invalid') {
+        badge.classList.add('sig-badge-invalid');
+        badge.textContent = 'Signature Invalid';
+      } else if (signatureResult.status === 'unsupported') {
+        badge.classList.add('sig-badge-warn');
+        badge.textContent = signatureResult.algorithm === 'ml-dsa' ? 'ML-DSA Unsupported' : 'Verify Locally';
+      } else {
+        badge.textContent = 'GPG Signed (Legacy)';
+      }
+      return badge;
+    }
+
+    function createFingerprintPinSection(fingerprint, keyLabel) {
+      const wrap = document.createElement('div');
+      wrap.className = 'fingerprint-row';
+
+      const lbl = document.createElement('div');
+      lbl.className = 'fingerprint-label';
+      lbl.textContent = keyLabel ? `Sender Fingerprint (${keyLabel})` : 'Sender Public Key Fingerprint';
+      wrap.appendChild(lbl);
+
+      const val = document.createElement('div');
+      val.className = 'fingerprint-value';
+      val.textContent = fingerprint;
+      wrap.appendChild(val);
+
+      const statusEl = document.createElement('div');
+      statusEl.className = 'fingerprint-status neutral';
+
+      const controls = document.createElement('div');
+      controls.className = 'fingerprint-controls';
+
+      const compareInput = document.createElement('input');
+      compareInput.type = 'text';
+      compareInput.className = 'fingerprint-input';
+      compareInput.placeholder = 'Paste expected SHA256:... fingerprint to compare';
+
+      const updatePinState = () => {
+        const pinned = loadPinnedFingerprints();
+        const isPinned = pinned.some(item => item && item.fingerprint === fingerprint);
+        pinBtn.textContent = isPinned ? 'Unpin Fingerprint' : 'Pin Fingerprint';
+        const typed = compareInput.value.trim();
+        if (typed) {
+          if (typed === fingerprint) {
+            statusEl.className = 'fingerprint-status match';
+            statusEl.textContent = 'Match: pasted fingerprint matches sender key exactly.';
+          } else {
+            statusEl.className = 'fingerprint-status mismatch';
+            statusEl.textContent = 'Mismatch: pasted fingerprint does NOT match sender key!';
+          }
+        } else if (isPinned) {
+          statusEl.className = 'fingerprint-status match';
+          statusEl.textContent = 'Pinned in this browser (localStorage).';
+        } else {
+          statusEl.className = 'fingerprint-status neutral';
+          statusEl.textContent = 'Not pinned yet. Compare out-of-band before pinning.';
+        }
+      };
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'btn-secondary';
+      pinBtn.onclick = () => {
+        const pinned = loadPinnedFingerprints();
+        const exists = pinned.some(item => item && item.fingerprint === fingerprint);
+        if (exists) {
+          savePinnedFingerprints(pinned.filter(item => item && item.fingerprint !== fingerprint));
+        } else {
+          pinned.push({ fingerprint, label: keyLabel || '', pinnedAt: Date.now() });
+          savePinnedFingerprints(pinned);
+        }
+        updatePinState();
+      };
+
+      const copyFpBtn = document.createElement('button');
+      copyFpBtn.type = 'button';
+      copyFpBtn.className = 'btn-secondary';
+      copyFpBtn.textContent = 'Copy';
+      copyFpBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(fingerprint);
+          copyFpBtn.textContent = 'Copied!';
+          setTimeout(() => { copyFpBtn.textContent = 'Copy'; }, 1500);
+        } catch {}
+      };
+
+      compareInput.oninput = updatePinState;
+
+      controls.appendChild(compareInput);
+      controls.appendChild(pinBtn);
+      controls.appendChild(copyFpBtn);
+      wrap.appendChild(controls);
+      wrap.appendChild(statusEl);
+      updatePinState();
+      return wrap;
+    }
+
+    function createSignaturePanel(signatureResult, targetName) {
       const sigPanel = document.createElement('div');
       sigPanel.className = 'signature-panel';
+
+      if (signatureResult.algorithm === 'openpgp') {
+        const signature = signatureResult.signature || '';
+        const header = document.createElement('div');
+        header.className = 'signature-header';
+
+        const title = document.createElement('div');
+        title.className = 'signature-title';
+        title.textContent = 'Legacy GPG Armored Detached Signature';
+
+        const actions = document.createElement('div');
+        actions.className = 'signature-actions';
+
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'btn-secondary';
+        dlBtn.textContent = 'Download .asc';
+        dlBtn.onclick = () => triggerTextDownload(`${targetName}.asc`, signature);
+
+        const copySigBtn = document.createElement('button');
+        copySigBtn.type = 'button';
+        copySigBtn.className = 'btn-secondary';
+        copySigBtn.textContent = 'Copy Signature';
+        copySigBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(signature);
+            copySigBtn.textContent = 'Copied!';
+            setTimeout(() => { copySigBtn.textContent = 'Copy Signature'; }, 1500);
+          } catch {}
+        };
+
+        actions.appendChild(dlBtn);
+        actions.appendChild(copySigBtn);
+        header.appendChild(title);
+        header.appendChild(actions);
+
+        const note = document.createElement('div');
+        note.className = 'signature-hint';
+        note.textContent = 'Ed25519 signatures verify natively in-browser. Legacy OpenPGP signatures are not verified in the browser (OpenPGP.js is not bundled).';
+
+        const pre = document.createElement('pre');
+        pre.className = 'signature-block';
+        pre.textContent = signature;
+
+        const hint = document.createElement('div');
+        hint.className = 'signature-hint';
+        hint.appendChild(document.createTextNode('Verify locally: save both files and run '));
+        const cmd = `gpg --verify ${targetName}.asc ${targetName}`;
+        const code = document.createElement('code');
+        code.textContent = cmd;
+        hint.appendChild(code);
+        hint.appendChild(document.createTextNode(' '));
+        const copyCmdBtn = document.createElement('button');
+        copyCmdBtn.type = 'button';
+        copyCmdBtn.className = 'btn-secondary';
+        copyCmdBtn.style.padding = '2px 8px';
+        copyCmdBtn.style.fontSize = '10px';
+        copyCmdBtn.textContent = 'Copy command';
+        copyCmdBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(cmd);
+            copyCmdBtn.textContent = 'Copied!';
+            setTimeout(() => { copyCmdBtn.textContent = 'Copy command'; }, 1500);
+          } catch {}
+        };
+        hint.appendChild(copyCmdBtn);
+
+        sigPanel.appendChild(header);
+        sigPanel.appendChild(note);
+        sigPanel.appendChild(pre);
+        sigPanel.appendChild(hint);
+        return sigPanel;
+      }
+
+      if (signatureResult.status === 'verified') sigPanel.classList.add('verified');
+      else if (signatureResult.status === 'invalid') sigPanel.classList.add('invalid');
+      else sigPanel.classList.add('warning');
 
       const header = document.createElement('div');
       header.className = 'signature-header';
 
       const title = document.createElement('div');
       title.className = 'signature-title';
-      title.textContent = 'GPG Armored Detached Signature';
+      title.textContent =
+        signatureResult.status === 'verified'
+          ? 'Ed25519 Sender Signature Verified'
+          : signatureResult.status === 'invalid'
+            ? 'Signature Verification Failed'
+            : signatureResult.algorithm === 'ml-dsa'
+              ? 'ML-DSA (FIPS 204) Signature'
+              : 'Ed25519 / SSH-Sig Signature';
 
-      const copySigBtn = document.createElement('button');
-      copySigBtn.className = 'btn-secondary';
-      copySigBtn.textContent = 'Copy Signature';
-      copySigBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(signature);
-          copySigBtn.textContent = 'Copied!';
-          setTimeout(() => { copySigBtn.textContent = 'Copy Signature'; }, 1500);
-        } catch {}
-      };
+      if (signatureResult.status === 'verified') title.style.color = '#7de3a5';
+      else if (signatureResult.status === 'invalid') title.style.color = '#ffb4ab';
+      else title.style.color = '#ffd166';
 
       header.appendChild(title);
-      header.appendChild(copySigBtn);
 
-      const pre = document.createElement('pre');
-      pre.className = 'signature-block';
-      pre.textContent = signature;
+      if (signatureResult.sshsigArmor) {
+        const actions = document.createElement('div');
+        actions.className = 'signature-actions';
 
-      const hint = document.createElement('div');
-      hint.className = 'signature-hint';
-      const label = document.createTextNode('Verify locally: save both files and run ');
-      const code = document.createElement('code');
-      code.textContent = `gpg --verify ${targetName}.asc ${targetName}`;
-      hint.appendChild(label);
-      hint.appendChild(code);
+        const dlSshSig = document.createElement('button');
+        dlSshSig.type = 'button';
+        dlSshSig.className = 'btn-secondary';
+        dlSshSig.textContent = 'Download SSHSIG';
+        dlSshSig.onclick = () => triggerTextDownload(`${targetName}.sig`, signatureResult.sshsigArmor);
+
+        const copySshSig = document.createElement('button');
+        copySshSig.type = 'button';
+        copySshSig.className = 'btn-secondary';
+        copySshSig.textContent = 'Copy SSHSIG';
+        copySshSig.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(signatureResult.sshsigArmor);
+            copySshSig.textContent = 'Copied!';
+            setTimeout(() => { copySshSig.textContent = 'Copy SSHSIG'; }, 1500);
+          } catch {}
+        };
+
+        actions.appendChild(dlSshSig);
+        actions.appendChild(copySshSig);
+        header.appendChild(actions);
+      }
 
       sigPanel.appendChild(header);
-      sigPanel.appendChild(pre);
-      sigPanel.appendChild(hint);
+
+      const msgEl = document.createElement('div');
+      msgEl.className = 'signature-hint';
+      msgEl.style.color = signatureResult.status === 'invalid' ? '#ffb4ab' : 'var(--color-on-surface-variant)';
+      msgEl.textContent = signatureResult.message;
+      sigPanel.appendChild(msgEl);
+
+      if (signatureResult.fingerprint) {
+        sigPanel.appendChild(createFingerprintPinSection(signatureResult.fingerprint, signatureResult.keyLabel));
+      }
+
+      if (signatureResult.sshsigArmor) {
+        const pre = document.createElement('pre');
+        pre.className = 'signature-block';
+        pre.textContent = signatureResult.sshsigArmor;
+        sigPanel.appendChild(pre);
+
+        const cliHint = document.createElement('div');
+        cliHint.className = 'signature-hint';
+        cliHint.appendChild(document.createTextNode('Optional CLI verify: '));
+        const code = document.createElement('code');
+        code.textContent = `ssh-keygen -Y verify -f allowed_signers -I <sender> -n void-drop -s ${targetName}.sig < ${targetName}`;
+        cliHint.appendChild(code);
+        sigPanel.appendChild(cliHint);
+      }
+
       return sigPanel;
     }
 
-    function renderTextNote(text, metadata) {
+    function renderTextNote(text, metadata, signatureResult) {
       const wrapper = document.createElement('div');
       wrapper.className = 'text-payload-container';
 
@@ -1386,10 +2027,8 @@
       title.textContent = 'Received Secure Note';
       titleRow.appendChild(title);
 
-      if (metadata.isGpgSigned) {
-        const badge = document.createElement('span');
-        badge.className = 'gpg-badge';
-        badge.textContent = 'GPG Signed';
+      const badge = createSignatureBadge(signatureResult);
+      if (badge) {
         titleRow.appendChild(badge);
       }
 
@@ -1418,14 +2057,14 @@
       footerRow.appendChild(copyBtn);
       wrapper.appendChild(footerRow);
 
-      if (metadata.isGpgSigned && metadata.signature) {
-        wrapper.appendChild(createSignaturePanel(metadata.signature, 'note.txt'));
+      if (signatureResult && signatureResult.status !== 'unsigned') {
+        wrapper.appendChild(createSignaturePanel(signatureResult, 'note.txt'));
       }
 
       card.appendChild(wrapper);
     }
 
-    function renderFileDownload(buffer, metadata) {
+    function renderFileDownload(buffer, metadata, signatureResult) {
       const safeName = metadata.name || 'download.bin';
       const wrapper = document.createElement('div');
       wrapper.className = 'file-details';
@@ -1448,11 +2087,9 @@
       wrapper.appendChild(nameEl);
       wrapper.appendChild(sizeEl);
 
-      if (metadata.isGpgSigned) {
-        const badge = document.createElement('div');
-        badge.className = 'gpg-badge';
+      const badge = createSignatureBadge(signatureResult);
+      if (badge) {
         badge.style.marginTop = '6px';
-        badge.textContent = 'GPG Signed';
         wrapper.appendChild(badge);
       }
 
@@ -1465,18 +2102,18 @@
       downloadBtn.download = safeName;
       wrapper.appendChild(downloadBtn);
 
-      if (metadata.isGpgSigned && metadata.signature) {
+      if (signatureResult && signatureResult.status !== 'unsigned') {
         const sigWrap = document.createElement('div');
         sigWrap.style.width = '100%';
         sigWrap.style.marginTop = '12px';
-        sigWrap.appendChild(createSignaturePanel(metadata.signature, safeName));
+        sigWrap.appendChild(createSignaturePanel(signatureResult, safeName));
         wrapper.appendChild(sigWrap);
       }
 
       card.appendChild(wrapper);
     }
 
-    function renderGpgDownload(gpgStr, metadata) {
+    function renderGpgDownload(gpgStr, metadata, signatureResult) {
       const safeName = `${metadata.name || 'payload'}.gpg`;
       const wrapper = document.createElement('div');
       wrapper.className = 'gpg-info-card';
@@ -1520,20 +2157,18 @@
       wrapper.appendChild(nameEl);
       wrapper.appendChild(sizeEl);
 
-      if (metadata.isGpgSigned) {
-        const badge = document.createElement('div');
-        badge.className = 'gpg-badge';
-        badge.textContent = 'GPG Signed';
+      const badge = createSignatureBadge(signatureResult);
+      if (badge) {
         wrapper.appendChild(badge);
       }
 
       wrapper.appendChild(downloadBtn);
 
-      if (metadata.isGpgSigned && metadata.signature) {
+      if (signatureResult && signatureResult.status !== 'unsigned') {
         const sigWrap = document.createElement('div');
         sigWrap.style.width = '100%';
         sigWrap.style.marginTop = '12px';
-        sigWrap.appendChild(createSignaturePanel(metadata.signature, safeName));
+        sigWrap.appendChild(createSignaturePanel(signatureResult, safeName));
         wrapper.appendChild(sigWrap);
       }
 

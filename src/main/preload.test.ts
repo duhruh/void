@@ -454,6 +454,17 @@ describe('Preload Bridge', () => {
     await voidDropExposed.getFileBytesBase64('s1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:get-file-bytes', 's1');
 
+    await voidDropExposed.listSigningIdentities();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:list-signing-identities');
+
+    const signReq = {
+      payloadBase64: 'YWJj',
+      algorithm: 'ed25519-ssh',
+      identityId: 'void-local:SHA256:abc',
+    };
+    await voidDropExposed.signPayload(signReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:sign', signReq);
+
     const unsub = voidDropExposed.onChanged(vi.fn());
     expect(ipcRenderer.on).toHaveBeenCalledWith('void-drop:changed', expect.any(Function));
     unsub();
