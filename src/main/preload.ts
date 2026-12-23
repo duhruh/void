@@ -27,6 +27,13 @@ import type { FileTokenInfo } from './fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import type { SecretField } from './clipboardSecurity';
 import type {
+  AuditChainVerificationResult,
+  AuditLogEntry,
+  AuditQueryFilter,
+  AuditRotationResult,
+  AuditStats,
+} from './gatekeeper/auditLog';
+import type {
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
@@ -475,4 +482,26 @@ contextBridge.exposeInMainWorld('voidDrop', {
       ipcRenderer.removeListener('void-drop:changed', listener);
     };
   },
+});
+
+contextBridge.exposeInMainWorld('audit', {
+  query: (filter?: AuditQueryFilter): Promise<AuditLogEntry[]> =>
+    filter !== undefined
+      ? ipcRenderer.invoke('audit:query', filter)
+      : ipcRenderer.invoke('audit:query'),
+  verify: (): Promise<AuditChainVerificationResult> =>
+    ipcRenderer.invoke('audit:verify'),
+  export: (): Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    entryCount?: number;
+    verification?: AuditChainVerificationResult;
+    exportedAt?: string;
+    error?: string;
+  }> => ipcRenderer.invoke('audit:export'),
+  rotate: (): Promise<AuditRotationResult> =>
+    ipcRenderer.invoke('audit:rotate'),
+  getStats: (): Promise<AuditStats> =>
+    ipcRenderer.invoke('audit:stats'),
 });

@@ -38,6 +38,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('security', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('voidDrop', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('audit', expect.any(Object));
   });
 
   it('should route expanded window.vault methods (including copyField) to ipcRenderer.invoke', async () => {
@@ -473,5 +474,32 @@ describe('Preload Bridge', () => {
 
     await vaultExposed.inspectIdentityToken('tok-abc');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:inspect-identity-token', 'tok-abc');
+  });
+
+  it('should route window.audit methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const auditExposed = mockCalls.find(call => call[0] === 'audit')?.[1] as any;
+    expect(auditExposed).toBeDefined();
+
+    await auditExposed.query();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:query');
+
+    const filter = { caller: 'dashboard', newestFirst: true };
+    await auditExposed.query(filter);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:query', filter);
+
+    await auditExposed.verify();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:verify');
+
+    await auditExposed.export();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:export');
+
+    await auditExposed.rotate();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:rotate');
+
+    await auditExposed.getStats();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('audit:stats');
   });
 });

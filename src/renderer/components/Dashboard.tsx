@@ -41,6 +41,7 @@ import TuneIcon from '@mui/icons-material/TuneOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import PeopleIcon from '@mui/icons-material/PeopleOutlineOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
+import HistoryIcon from '@mui/icons-material/HistoryOutlined';
 import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 
 import { AppConfig } from '../../main/config';
@@ -52,6 +53,7 @@ import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignal
 import VoidAnimatedLogo from './VoidAnimatedLogo';
 import SettingsView from './SettingsView';
 import DeveloperView, { type DeveloperCategory } from './DeveloperView';
+import AuditLogView from './AuditLogView';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import type { VaultDescriptor } from '../../main/core/types';
@@ -148,7 +150,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   // Sync / App state
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
-  const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'settings' | 'developer'>('vault');
+  const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'audit' | 'settings' | 'developer'>('vault');
   const [developerCategory, setDeveloperCategory] = useState<DeveloperCategory>('debug');
   const [seasonalIdleOverride, setSeasonalIdleOverride] = useState<number | null>(null);
   const [settingsSaveState, setSettingsSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -614,10 +616,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     };
   }, []);
 
-  // Local Ctrl+N / Ctrl+Shift+N shortcut to open Quick Create (disabled while on Settings or Developer view)
+  // Local Ctrl+N / Ctrl+Shift+N shortcut to open Quick Create (disabled while on Audit, Settings, or Developer view)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeTab === 'settings' || activeTab === 'developer') return;
+      if (activeTab === 'audit' || activeTab === 'settings' || activeTab === 'developer') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         window.windowControl?.openQuickCreate?.();
@@ -1237,6 +1239,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Helper to format center status bar text and action mode
   const getStatusInfo = () => {
+    if (activeTab === 'audit') {
+      return { status: 'Activity', pathText: 'Audit Log' };
+    }
     if (activeTab === 'settings') {
       return { status: 'Settings', pathText: 'Preferences' };
     }
@@ -1550,6 +1555,25 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               }}
             >
               <AttachFileIcon sx={{ fontSize: '20px' }} />
+            </IconButton>
+          </Tooltip>
+
+          <Tooltip title="Activity Log" placement="right">
+            <IconButton
+              aria-label="Activity Log"
+              onClick={() => setActiveTab('audit')}
+              sx={{
+                borderRadius: '12px',
+                width: '40px',
+                height: '40px',
+                backgroundColor: activeTab === 'audit' ? 'var(--color-primary-container)' : 'transparent',
+                color: activeTab === 'audit' ? 'var(--color-on-primary-container)' : 'var(--color-on-surface-variant)',
+                '&:hover': {
+                  backgroundColor: activeTab === 'audit' ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                },
+              }}
+            >
+              <HistoryIcon sx={{ fontSize: '20px' }} />
             </IconButton>
           </Tooltip>
 
@@ -2363,6 +2387,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         >
           <VoidDrop config={config} setConfig={setConfig} />
         </Box>
+        {activeTab === 'audit' && (
+          <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+            <AuditLogView />
+          </Box>
+        )}
         {activeTab === 'settings' && (
           <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
             <SettingsView

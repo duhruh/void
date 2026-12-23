@@ -1064,7 +1064,39 @@ describe('Main Process Entry', () => {
     ).rejects.toThrow(/At least one valid age recipient/i);
   });
 
-  it('enforces contentProtection on Gatekeeper and uses showInactive for agent-consent prompts', async () => {
+  it('registers audit:* IPC handlers and exports via save dialog without accepting renderer paths', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+
+    expect(handlers.has('audit:query')).toBe(true);
+    expect(handlers.has('audit:verify')).toBe(true);
+    expect(handlers.has('audit:export')).toBe(true);
+    expect(handlers.has('audit:rotate')).toBe(true);
+    expect(handlers.has('audit:stats')).toBe(true);
+
+    const verifyResult = await handlers.get('audit:verify')!({});
+    expect(verifyResult).toHaveProperty('valid');
+    expect(verifyResult).toHaveProperty('totalEntries');
+
+    const stats = await handlers.get('audit:stats')!({});
+    expect(stats).toHaveProperty('fileSizeBytes');
+    expect(stats).toHaveProperty('chainValid');
+
+    const exportFilePath = path.join(os.tmpdir(), `void-audit-export-test-${Date.now()}.jsonl`);
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePath: exportFilePath,
+    } as any);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce({ id: 1 } as any);
+
+    const exportResult = await handlers.get('audit:export')!({ sender: {} });
+    expect(dialog.showSaveDialog).toHaveBeenCalled();
+    expect(exportResult.ok).toBe(true);
+    expect(exportResult.filePath).toBe(exportFilePath);
+
+    await fs.promises.rm(exportFilePath, { force: true });
+  });
+
+  it('enforces contentProtection on Gatekeeper, uses showInactive for agent-consent, and audits decision with verified caller', async () => {
     const { handlers } = await bootMainAndGetHandlers();
     const gatekeeperWin = vi.mocked(BrowserWindow).mock.results[4].value;
 
@@ -1114,12 +1146,27 @@ describe('Main Process Entry', () => {
       id: active.id,
       ok: false,
       decision: 'denied',
+      secret: 'should-never-be-logged',
     });
 
     expect(await consentPromise).toMatchObject({
       ok: false,
       decision: 'denied',
     });
+
+    // Verify broker_request entry was audited with real OS caller attribution and zero plaintext secret
+    const queried = await handlers.get('audit:query')!({}, { eventType: 'broker_request', targetHandle: 'void://prod/api-key' });
+    expect(queried.length).toBeGreaterThanOrEqual(1);
+    const entry = queried.find((e: any) => e.caller?.pid === 9001);
+    expect(entry).toMatchObject({
+      eventType: 'broker_request',
+      decision: 'denied',
+      targetHandle: 'void://prod/api-key',
+      caller: expect.objectContaining({ id: 'agent', pid: 9001, verified: true }),
+    });
+    expect(JSON.stringify(entry)).not.toContain('should-never-be-logged');
+    const verifyAfter = await handlers.get('audit:verify')!({});
+    expect(verifyAfter.valid).toBe(true);
   });
 
   it('starts GatekeeperServer with --gatekeeper-endpoint, cleans up legacy runtime file, and forwards req.caller without duplicating it in payload', async () => {
