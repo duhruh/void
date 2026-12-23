@@ -91,8 +91,10 @@ vi.mock('./gatekeeper/gatekeeperServer', () => {
   };
 });
 
-vi.mock('./gatekeeper/ipcTransport', () => {
+vi.mock('./gatekeeper/ipcTransport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./gatekeeper/ipcTransport')>();
   return {
+    ...actual,
     getGatekeeperEndpointPath: vi.fn().mockReturnValue('\\\\.\\pipe\\void-gatekeeper-mock'),
   };
 });

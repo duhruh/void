@@ -97,8 +97,14 @@ import {
   BrokerPolicyStore,
   type BrokerableCandidateEntry,
 } from './broker/policyStore';
+import { createIpcBrokerRouter } from './broker/ipcBrokerRouter';
+import {
+  executeBrokeredSubprocess,
+  type BrokerSubprocessDeps,
+} from './broker/subprocessRunner';
 import { SecretScrubber } from './broker/scrubber';
 import type {
+  BrokerableEntryInfo,
   BrokerHttpRequestInput,
   CanonicalBrokerPolicy,
 } from './broker/types';
@@ -3672,63 +3678,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('broker:list-brokerable', async () => {
-    const store = getBrokerPolicyStore();
-    const vaults = vaultRegistry.listVaults();
-    if (vaults.length === 0) {
-      return store.listBrokerableEntries();
-    }
-
-    const candidates: BrokerableCandidateEntry[] = [];
-    for (const vault of vaults) {
-      try {
-        const backend = vaultRegistry.get(vault.id);
-        const entries = await backend.list();
-        const trustedPolicies = backend.supportsEncryptedIndex
-          ? await loadTrustedPoliciesForVault(vault.id)
-          : {};
-        for (const summary of entries) {
-          let entryPolicy: BrokerPolicy | undefined;
-          if (backend.supportsEncryptedIndex) {
-            if (backend instanceof VoidNativeBackend) {
-              const pending = backend
-                .getPendingPolicyEscalations()
-                .find((esc) => esc.uuid === summary.id);
-              entryPolicy = pending?.proposedPolicy ?? trustedPolicies[summary.id];
-            } else {
-              entryPolicy = trustedPolicies[summary.id];
-            }
-          }
-          candidates.push({
-            vaultId: vault.id,
-            entryId: summary.id,
-            path: summary.path,
-            supportsEncryptedIndex: backend.supportsEncryptedIndex,
-            entryPolicy,
-            trustedPolicy: trustedPolicies[summary.id],
-          });
-        }
-      } catch {
-        // Skip locked or unavailable vaults cleanly
-      }
-    }
-
-    // Include sidecar-only entries whose vault may not yet be mounted
-    const seenHandles = new Set<string>();
-    for (const c of candidates) {
-      try {
-        seenHandles.add(formatOpaqueHandle(c.vaultId, c.entryId));
-      } catch {
-        // Skip invalid candidate handles
-      }
-    }
-    const fromCandidates = await store.listBrokerableEntries(candidates);
-    const sidecarAll = await store.listBrokerableEntries();
-    for (const entry of sidecarAll) {
-      if (!seenHandles.has(entry.handle) && !vaultRegistry.has(entry.vaultId)) {
-        fromCandidates.push(entry);
-      }
-    }
-    return fromCandidates.sort((a, b) => a.handle.localeCompare(b.handle));
+    return listBrokerableEntriesForMain();
   });
 
   ipcMain.handle('broker:list-leases', async () => {
@@ -3753,6 +3703,161 @@ function setupIpcHandlers() {
     };
     return executeBrokeredHttpRequest(request, caller, createBrokerHttpProxyDeps());
   });
+}
+
+async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
+  const store = getBrokerPolicyStore();
+  const vaults = vaultRegistry.listVaults();
+  if (vaults.length === 0) {
+    return store.listBrokerableEntries();
+  }
+
+  const candidates: BrokerableCandidateEntry[] = [];
+  for (const vault of vaults) {
+    try {
+      const backend = vaultRegistry.get(vault.id);
+      const entries = await backend.list();
+      const trustedPolicies = backend.supportsEncryptedIndex
+        ? await loadTrustedPoliciesForVault(vault.id)
+        : {};
+      for (const summary of entries) {
+        let entryPolicy: BrokerPolicy | undefined;
+        if (backend.supportsEncryptedIndex) {
+          if (backend instanceof VoidNativeBackend) {
+            const pending = backend
+              .getPendingPolicyEscalations()
+              .find((esc) => esc.uuid === summary.id);
+            entryPolicy = pending?.proposedPolicy ?? trustedPolicies[summary.id];
+          } else {
+            entryPolicy = trustedPolicies[summary.id];
+          }
+        }
+        candidates.push({
+          vaultId: vault.id,
+          entryId: summary.id,
+          path: summary.path,
+          supportsEncryptedIndex: backend.supportsEncryptedIndex,
+          entryPolicy,
+          trustedPolicy: trustedPolicies[summary.id],
+        });
+      }
+    } catch {
+      // Skip locked or unavailable vaults cleanly
+    }
+  }
+
+  // Include sidecar-only entries whose vault may not yet be mounted
+  const seenHandles = new Set<string>();
+  for (const c of candidates) {
+    try {
+      seenHandles.add(formatOpaqueHandle(c.vaultId, c.entryId));
+    } catch {
+      // Skip invalid candidate handles
+    }
+  }
+  const fromCandidates = await store.listBrokerableEntries(candidates);
+  const sidecarAll = await store.listBrokerableEntries();
+  for (const entry of sidecarAll) {
+    if (!seenHandles.has(entry.handle) && !vaultRegistry.has(entry.vaultId)) {
+      fromCandidates.push(entry);
+    }
+  }
+  return fromCandidates.sort((a, b) => a.handle.localeCompare(b.handle));
+}
+
+function createBrokerSubprocessDeps(): BrokerSubprocessDeps {
+  return {
+    getPolicy: async (handle) => {
+      const parsed = parseOpaqueHandle(handle);
+      return loadBrokerPolicyWithoutDecryption(parsed.vaultId, parsed.entryId);
+    },
+    hasValidLease: async (caller, handle, scope) => {
+      const fp = buildCallerFingerprint(caller);
+      const active =
+        leaseManager.findActive(fp, handle, scope) ??
+        leaseManager.findActive(fp, handle, 'env');
+      return {
+        valid: Boolean(active),
+        touchVerified: Boolean(active?.touchVerified),
+        ...(active ? { leaseId: active.leaseId } : {}),
+      };
+    },
+    requestConsent: async (req) => {
+      const res = await showGatekeeperPrompt({
+        id: generateGatekeeperPromptId('broker'),
+        mode: 'agent-consent',
+        caller: req.caller,
+        payload: {
+          targetHandle: req.targetHandle,
+          allowedHosts: req.allowedHosts,
+          injectMode: 'env_subprocess',
+          requestedTtlSeconds: req.requestedTtlSeconds,
+          requireTouch: req.requireTouch,
+          reason: req.reason,
+        },
+      });
+      const approved = Boolean(
+        res.ok &&
+          (res.decision === 'approved' ||
+            res.decision === 'approved_once' ||
+            res.decision === 'approved_ttl')
+      );
+      if (
+        approved &&
+        res.decision === 'approved_ttl' &&
+        typeof res.leaseTtlSeconds === 'number' &&
+        res.leaseTtlSeconds > 0
+      ) {
+        leaseManager.grant({
+          callerFingerprint: buildCallerFingerprint(req.caller),
+          callerName:
+            req.caller.processName ||
+            req.caller.executablePath ||
+            `pid:${req.caller.pid}`,
+          callerPid: req.caller.pid,
+          handle: req.targetHandle,
+          scope: 'env',
+          injectMode: 'env',
+          ttlSeconds: res.leaseTtlSeconds,
+          ...(req.requestedTtlSeconds > 0
+            ? { maxLeaseSeconds: req.requestedTtlSeconds }
+            : {}),
+          touchVerified: Boolean(res.touchVerified),
+        });
+      }
+      return {
+        approved,
+        touchVerified: Boolean(res.touchVerified),
+        ...(res.leaseTtlSeconds !== undefined ? { leaseTtlSeconds: res.leaseTtlSeconds } : {}),
+        ...(res.decision ? { decision: res.decision } : {}),
+        ...(res.errorMessage ? { reason: res.errorMessage } : {}),
+      };
+    },
+    resolveSecret: async (handle, caller) => {
+      const parsed = parseOpaqueHandle(handle);
+      const entry = await vaultRegistry.getEntry(parsed.vaultId, parsed.entryId, {
+        caller: caller.processName || 'broker-subprocess',
+        callerPid: caller.pid,
+        purpose: 'broker-exec',
+      });
+      return entry.secret;
+    },
+    recordAudit: (event) => {
+      recordAuditEvent({
+        eventType: event.eventType,
+        decision: event.decision,
+        caller: {
+          id: event.caller.processName || event.caller.executablePath || 'unknown',
+          pid: event.caller.pid,
+          ...(event.caller.executablePath ? { executablePath: event.caller.executablePath } : {}),
+          verified: event.caller.verified,
+        },
+        targetHandle: event.targetHandle,
+        touchVerified: event.touchVerified,
+        ...(event.metadata ? { metadata: event.metadata } : {}),
+      });
+    },
+  };
 }
 
 async function loadBrokerPolicyWithoutDecryption(
@@ -3953,6 +4058,16 @@ app.whenReady().then(async () => {
       endpoint: getGatekeeperEndpointPath(),
       bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
       onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
+      onBrokerAction: createIpcBrokerRouter(
+        {
+          listBrokerable: () => listBrokerableEntriesForMain(),
+          executeHttp: (req, caller) =>
+            executeBrokeredHttpRequest(req, caller, createBrokerHttpProxyDeps()),
+          executeSubprocess: (req, caller) =>
+            executeBrokeredSubprocess(req, caller, createBrokerSubprocessDeps()),
+        },
+        { requireVerifiedCaller: true }
+      ),
     });
     gatekeeperServer.start().catch((err) => {
       console.error('Failed to start Gatekeeper IPC server:', err);

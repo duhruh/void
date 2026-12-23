@@ -48,8 +48,11 @@ export interface GatekeeperAuditEvent {
   timestamp: string;
 }
 
+export type BrokerIpcAction = 'broker_list' | 'broker_http' | 'broker_exec';
+
 interface RawGatekeeperMessage extends Partial<Omit<LegacyPinentryRequest, 'action' | 'caller'>> {
-  action?: 'getpin' | 'confirm' | 'message' | 'shutdown';
+  action?: 'getpin' | 'confirm' | 'message' | 'shutdown' | BrokerIpcAction;
+  [key: string]: unknown;
 }
 
 export interface GatekeeperServerOptions {
@@ -64,6 +67,11 @@ export interface GatekeeperServerOptions {
   onPrompt: (req: LegacyPinentryRequest) => Promise<LegacyPinentryResponse>;
   onShutdown?: () => void;
   onAuditDecision?: (event: GatekeeperAuditEvent) => void;
+  onBrokerAction?: (
+    action: BrokerIpcAction,
+    payload: Record<string, unknown>,
+    caller?: CallerAttribution
+  ) => Promise<Record<string, unknown>>;
 }
 
 const ERR_CANCELLED = 83886179;
@@ -90,6 +98,11 @@ export class GatekeeperServer {
   private readonly onPrompt: (req: LegacyPinentryRequest) => Promise<LegacyPinentryResponse>;
   private readonly onShutdown?: () => void;
   private readonly onAuditDecision?: (event: GatekeeperAuditEvent) => void;
+  private readonly onBrokerAction?: (
+    action: BrokerIpcAction,
+    payload: Record<string, unknown>,
+    caller?: CallerAttribution
+  ) => Promise<Record<string, unknown>>;
   private queue: Promise<void> = Promise.resolve();
   private started = false;
 
@@ -102,6 +115,7 @@ export class GatekeeperServer {
     this.onPrompt = options.onPrompt;
     this.onShutdown = options.onShutdown;
     this.onAuditDecision = options.onAuditDecision;
+    this.onBrokerAction = options.onBrokerAction;
 
     if (options.transport) {
       this.transport = options.transport;
@@ -174,7 +188,17 @@ export class GatekeeperServer {
       return { ok: true };
     }
 
-    if (msg.action !== 'getpin' && msg.action !== 'confirm' && msg.action !== 'message') {
+    const isBrokerAction =
+      msg.action === 'broker_list' ||
+      msg.action === 'broker_http' ||
+      msg.action === 'broker_exec';
+
+    if (
+      !isBrokerAction &&
+      msg.action !== 'getpin' &&
+      msg.action !== 'confirm' &&
+      msg.action !== 'message'
+    ) {
       return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Unknown action' };
     }
 
@@ -194,8 +218,23 @@ export class GatekeeperServer {
       }
     }
 
+    if (isBrokerAction) {
+      if (!this.onBrokerAction) {
+        return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Broker actions are not enabled' };
+      }
+      try {
+        return await this.onBrokerAction(msg.action as BrokerIpcAction, msg as Record<string, unknown>, caller);
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          errorCode: ERR_CANCELLED,
+          errorMessage: err instanceof Error ? err.message : 'Broker operation failed',
+        };
+      }
+    }
+
     const req: LegacyPinentryRequest = {
-      action: msg.action,
+      action: msg.action as 'getpin' | 'confirm' | 'message',
       title: typeof msg.title === 'string' ? msg.title : '',
       desc: typeof msg.desc === 'string' ? msg.desc : '',
       prompt: typeof msg.prompt === 'string' ? msg.prompt : '',

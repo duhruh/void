@@ -115,4 +115,56 @@ describe('GatekeeperServer', () => {
       await server.stop();
     }
   });
+
+  it('dispatches broker_list, broker_http, and broker_exec only after peer verification and caller attribution', async () => {
+    const endpoint = makeTestEndpoint();
+    const onBrokerAction = vi.fn(async (action, payload, caller) => ({
+      ok: true,
+      action,
+      echoedHandle: payload.handle,
+      callerPid: caller?.pid,
+      callerName: caller?.processName,
+    }));
+
+    const server = new GatekeeperServer({
+      endpoint,
+      verifyPeer: () => ({
+        pid: 888,
+        sid: 'S-1-5-21-USER',
+        verified: true,
+        transport: 'named-pipe',
+      }),
+      expectedIdentity: { checkSid: true, sid: 'S-1-5-21-USER' },
+      resolveCaller: async (peer) => ({
+        ...peer,
+        processName: 'void-mcp.exe',
+      }),
+      onPrompt: async () => ({ ok: true }),
+      onBrokerAction,
+    });
+
+    await server.start();
+    try {
+      const listRes = await sendJson(endpoint, { action: 'broker_list' });
+      expect(listRes).toMatchObject({ ok: true, action: 'broker_list', callerPid: 888, callerName: 'void-mcp.exe' });
+
+      const httpRes = await sendJson(endpoint, {
+        action: 'broker_http',
+        handle: 'void://work/openai',
+        method: 'GET',
+        url: 'https://api.openai.com/v1/models',
+      });
+      expect(httpRes).toMatchObject({ ok: true, action: 'broker_http', echoedHandle: 'void://work/openai' });
+
+      const execRes = await sendJson(endpoint, {
+        action: 'broker_exec',
+        secrets: { OPENAI_API_KEY: 'void://work/openai' },
+        command: 'node',
+      });
+      expect(execRes).toMatchObject({ ok: true, action: 'broker_exec', callerPid: 888 });
+      expect(onBrokerAction).toHaveBeenCalledTimes(3);
+    } finally {
+      await server.stop();
+    }
+  });
 });

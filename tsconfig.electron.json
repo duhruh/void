@@ -12,7 +12,8 @@
   },
   "include": [
     "src/main/**/*",
-    "src/preload/**/*"
+    "src/preload/**/*",
+    "src/cli/**/*"
   ],
   "exclude": [
     "**/*.test.ts"
