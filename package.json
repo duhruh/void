@@ -3,6 +3,10 @@
   "version": "1.7.0",
   "description": "Void - A beautiful, themed GUI wrapper for the gopass CLI",
   "main": "dist-electron/main/main.js",
+  "bin": {
+    "void-run": "dist-electron/cli/voidRun.js",
+    "void-mcp": "dist-electron/cli/voidMcp.js"
+  },
   "scripts": {
     "dev": "vite",
     "build:electron": "tsc -p tsconfig.electron.json",
