@@ -4,11 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"void-pinentry/internal/ipc"
 )
 
 type mockHandler struct {
@@ -159,42 +160,38 @@ func TestAssuanLoopFullSession(t *testing.T) {
 }
 
 func TestVoidClientConnectsToMockServer(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	endpoint, err := ipc.EphemeralEndpoint()
 	if err != nil {
-		t.Fatalf("listen failed: %v", err)
+		t.Fatalf("EphemeralEndpoint failed: %v", err)
+	}
+	ln, err := ipc.Listen(endpoint)
+	if err != nil {
+		t.Fatalf("ipc.Listen failed: %v", err)
 	}
 	defer ln.Close()
 
-	port := ln.Addr().(*net.TCPAddr).Port
-	token := "test-secret-token-123"
-
 	receivedCh := make(chan ipcRequest, 1)
+	peerCh := make(chan ipc.PeerInfo, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-		line, err := bufio.NewReader(conn).ReadBytes('\n')
-		if err != nil {
+		peerCh <- conn.Peer()
+		var req ipcRequest
+		if err := ipc.ReadFrame(bufio.NewReader(conn), &req); err != nil {
 			return
 		}
-		var req ipcRequest
-		_ = json.Unmarshal(line, &req)
 		receivedCh <- req
-		resp, _ := json.Marshal(PromptResult{OK: true, Pin: "hunter2"})
-		_, _ = conn.Write(append(resp, '\n'))
+		_ = ipc.WriteFrame(conn, PromptResult{OK: true, Pin: "hunter2"})
 	}()
 
 	tmpDir := t.TempDir()
-	rtBytes, _ := json.Marshal(RuntimeInfo{Port: port, Token: token, PID: os.Getpid()})
-	if err := os.WriteFile(filepath.Join(tmpDir, "pinentry-runtime.json"), rtBytes, 0600); err != nil {
-		t.Fatalf("write runtime json: %v", err)
-	}
 	metaBytes, _ := json.Marshal(PinentryMeta{AutoLaunch: false})
 	_ = os.WriteFile(filepath.Join(tmpDir, "pinentry-meta.json"), metaBytes, 0600)
 
-	client := NewVoidClient(tmpDir)
+	client := NewVoidClientWithEndpoint(tmpDir, endpoint)
 	state := newSessionState()
 	state.Options["display"] = ":0"
 	state.Title = "Unlock"
@@ -206,8 +203,12 @@ func TestVoidClientConnectsToMockServer(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	req := <-receivedCh
-	if req.Token != token || req.Action != "getpin" || req.Title != "Unlock" || req.Desc != "Test Key" || req.Prompt != "PIN:" {
+	if req.Action != "getpin" || req.Title != "Unlock" || req.Desc != "Test Key" || req.Prompt != "PIN:" {
 		t.Errorf("unexpected IPC request: %+v", req)
+	}
+	peer := <-peerCh
+	if !peer.Verified || peer.PID != os.Getpid() {
+		t.Errorf("expected verified peer pid %d, got %+v", os.Getpid(), peer)
 	}
 }
 

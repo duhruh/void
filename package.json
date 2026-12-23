@@ -47,7 +47,8 @@
         "from": "dist-pinentry/${os}-${arch}",
         "to": "bin",
         "filter": [
-          "pinentry-void*"
+          "pinentry-void*",
+          "void-gatekeeper-ipc*"
         ]
       }
     ],
