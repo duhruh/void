@@ -1,4 +1,4 @@
-# RFC 0002: Void v3 — AI-Native Personal Security Agent, Privacy Firewall & Visual Evolution
+# RFC 0002: Void v3: AI-Native Personal Security Agent, Privacy Firewall & Visual Evolution
 
 - **Status:** Draft / Proposed
 - **Target Release:** Void v3.x (Sequenced after RFC 0001)
@@ -16,7 +16,7 @@ However, a hardened folder-and-form password manager still forces *humans* to do
 
 **RFC 0002** defines Void's next evolution: **actively embracing AI so Void feels unmistakably AI-first**, without betraying its zero-trust, local-first security thesis.
 
-> **Core Principle:** *Deterministic security, probabilistic UX — local-first, zero-cloud-secret-exposure.*  
+> **Core Principle:** *Deterministic security, probabilistic UX. Local-first, zero-cloud-secret-exposure.*  
 > AI **explains, classifies, searches, parses, and proposes**. Deterministic code **holds keys, generates entropy, enforces policies, and authorizes access**.
 
 Rather than bolting a generic chatbot sidebar onto a traditional vault, Void v3 centers on **one cohesive 3-part AI-first core loop**:
@@ -54,7 +54,7 @@ Every AI invocation in Void declares a `dataTier`. The main-process `AiOrchestra
 
 Because AI-first workflows process untrusted text (pasted onboarding emails, PDFs, `.env` snippets, and HTTP responses returned via `Void Broker`):
 
-1. **Untrusted input isolation:** Pasted text, document chunks, and API responses are treated strictly as inert data—never concatenated with executable tool instructions or allowed to trigger automatic IPC mutations.
+1. **Untrusted input isolation:** Pasted text, document chunks, and API responses are treated strictly as inert data, never concatenated with executable tool instructions or allowed to trigger automatic IPC mutations.
 2. **Draft-then-Approve UX:** Unstructured ingestion, taxonomy refactors, policy drafts, and repo onboarding always render an editable preview card in the UI requiring explicit user approval before writing to a `VaultBackend`.
 3. **Output sanitization:** All AI-generated Markdown, summaries, and Q&A answers pass through RFC 0001's sanitized renderer, strict CSP, and link-protocol allowlist (`https:` only, no auto-opened URLs).
 4. **Main-process enforcement:** The sandboxed renderer never holds direct provider API keys or bypasses `AiOrchestrator` tier checks.
@@ -201,16 +201,16 @@ export interface IngestedEntryDraft {
 
 ### 4.1 Intent-First Capture & Retrieval ("No More Filing")
 
-- **Drop Anything In (Unstructured → Typed Entry):** Paste an onboarding email, `.env` dump, router sticker OCR text, cloud service-account JSON, or recovery-codes block straight into Void. Tier-2 local AI parses it strictly in volatile RAM into an `IngestedEntryDraft` with suggested logical path, tags, metadata key-values, TOTP URI, expiration date, and duplicate warnings. The Intent Bar smoothly expands in place into a confirmation card—one click saves and syncs via `jj`/`git`.
+- **Drop Anything In (Unstructured → Typed Entry):** Paste an onboarding email, `.env` dump, router sticker OCR text, cloud service-account JSON, or recovery-codes block straight into Void. Tier-2 local AI parses it strictly in volatile RAM into an `IngestedEntryDraft` with suggested logical path, tags, metadata key-values, TOTP URI, expiration date, and duplicate warnings. The Intent Bar smoothly expands in place into a confirmation card, where one click saves and syncs via `jj`/`git`.
 - **Unified Intent Bar (`Ctrl+Shift+P`):** Evolves [QuickAccess.tsx](../src/renderer/components/QuickAccess.tsx) while strictly preserving **sub-50 ms deterministic fuzzy search and instant copy** for muscle-memory lookups:
-  - *Encrypted semantic search:* Queries `ai-index.age` (embedded strictly from paths, tags, metadata keys, and note titles—never secret values) for meaning-based retrieval (`"austin staging postgres"`, `"passport renewal"`, `"home router wifi"`).
+  - *Encrypted semantic search:* Queries `ai-index.age` (embedded strictly from paths, tags, metadata keys, and note titles, never secret values) for meaning-based retrieval (`"austin staging postgres"`, `"passport renewal"`, `"home router wifi"`).
   - *Natural-language commands:* Extends `/new domain user` to intent actions (`/share aws-staging for 1h signed`, `/lease openai to cursor 30m`, `/audit today`, `/redact and drop`).
   - *Ephemeral RAM-only Document Q&A:* Lets users ask questions directly against **explicitly selected** encrypted Markdown notes or PDF attachments (leases, insurance, LLC filings, runbooks). Decrypted text never hits disk and is zeroed when the drawer closes.
 - **Vault Cleanup & Taxonomy Refactoring:** Analyzes non-secret metadata (paths, tags, URLs, keys) to detect stale accounts, duplicates, and folder sprawl, proposing a single undoable reorganization commit on `jj`/`git`.
 
 ### 4.2 Ambient Guardian & Outbound Privacy Firewall
 
-The Outbound Privacy Firewall turns Void's vault into an active **personal data-loss prevention shield**—protecting users even outside Void itself:
+The Outbound Privacy Firewall turns Void's vault into an active **personal data-loss prevention shield**, protecting users even outside Void itself:
 
 ```mermaid
 sequenceDiagram
@@ -252,7 +252,7 @@ The default Home view shifts from a static list of hundreds of secrets to a calm
 
 - **Activity & Agent Digest:** Plain-English daily summary of RFC 0001's hash-chained audit log (broker calls, blocked host redirects, paste firewall saves, unusual parent processes).
 - **Live Agent Lease Strip:** Glanceable view of active scoped `Void Broker` leases with one-click revoke.
-- **Prioritized Action Queue:** Surfaces only the top 2–3 blast-radius-ranked items (*"180-day AWS key with broad scope"*, *"3 classical-only secrets remaining for PQ `age` migration"*, *"Cursor requested `stripe-test` read-only 5× — promote to scoped policy?"*).
+- **Prioritized Action Queue:** Surfaces only the top 2–3 blast-radius-ranked items (*"180-day AWS key with broad scope"*, *"3 classical-only secrets remaining for PQ `age` migration"*, *"Cursor requested `stripe-test` read-only 5×. Promote to scoped policy?"*).
 - **Guided Multi-Step Workflows (User-Confirmed):**
   - **Repo Onboarding for AI Agents:** Scans `.env.example`, maps existing or CSPRNG-generated secrets, writes `.env.void` with `void://` handles, drafts `BrokerPolicy` rules, and emits `void-mcp` config.
   - **Account / Email Migration:** Finds every entry tied to an old email address or domain and guides phased updates by blast radius.
@@ -265,7 +265,7 @@ The default Home view shifts from a static list of hundreds of secrets to a calm
 
 ## 5. Brand Refresh, Visual Identity & Black-Hole Motion Language ("Obsidian & Spectral Light")
 
-Void v3 updates the visual language without abandoning its clean Material Design 3 foundation—shifting away from "flat lilac password manager" toward **quiet, high-craft obsidian glass where light, gradient, and motion carry meaning** (no cliché sparkle icons or rainbow noise).
+Void v3 updates the visual language without abandoning its clean, modern desktop foundation, shifting away from "flat lilac password manager" toward **quiet, high-craft obsidian glass where light, gradient, and motion carry meaning** (no cliché sparkle icons or rainbow noise).
 
 ### 5.1 Palette & Surface Evolution
 
@@ -294,14 +294,14 @@ Glow is strictly **functional status**, never permanent decoration:
 
 ### 5.3 New Brand Mark & Bespoke Wordmark
 
-Void retires the legacy v1 padlock-shackle + keyhole icon in favor of a **black-hole singularity**—embodying zero-escape security, effortless gravitational capture, and a native living AI orb:
+Void retires the legacy v1 padlock-shackle + keyhole icon in favor of a **black-hole singularity**, embodying zero-escape security, effortless gravitational capture, and a native living AI orb:
 
-- **Mark — "Silver Core Mist" Black Hole:**
+- **Mark: "Silver Core Mist" Black Hole:**
   - Tightly framed inside a `128×128` viewBox (`r = 44` glowing Photon Ring, **~69% visual occupancy**) so it never collapses into a tiny dot or "recording button" in the `40px` titlebar or `16px` system tray.
   - **Unbroken 360° luminous Photon Ring** rendered in Void's spectral gradient (`#7C3AED → #B599FF → #38BDF8 → #3CD3C1`), with a subtle inner caustic rim edge (`r = 42.5`).
   - **3D cosmic obsidian abyss** (`#020105` core transitioning into deep `#0D0920` / `#221647` near the rim) so the center reads as recessed depth rather than a flat black dot.
-  - **Pure radial Silver Core Mist** (`#F8FAFC → #CBD5E1` → smoky slate `#64748B` → pitch black `#020105`). No color-blinking or hard white dot—only a silky, ultra-subtle breath or stillness.
-- **Wordmark — Uppercase Geometric Monoline `VOID`:**
+  - **Pure radial Silver Core Mist** (`#F8FAFC → #CBD5E1` → smoky slate `#64748B` → pitch black `#020105`). No color-blinking or hard white dot; only a silky, ultra-subtle breath or stillness.
+- **Wordmark: Uppercase Geometric Monoline `VOID`:**
   - Custom rounded-cap, rounded-join geometric monoline letterforms (`stroke-linecap="round"`, `stroke-linejoin="round"`) derived from the Hidden `V` silhouette, with circular `O` and `D` echoing the Photon Ring.
   - **No harsh white wipe/flash** across letters; active state uses only a soft synced spectral bloom or seamless **Aurora Tide** gradient wave.
 - **Optical Proportion Target:** **`~1.10×`** black-hole diameter to letter cap height (tuned optically inside `1.05×–1.12×` with dynamic kerning).
@@ -311,17 +311,17 @@ Void retires the legacy v1 padlock-shackle + keyhole icon in favor of a **black-
 
 ### 5.4 Void Singularity Motion Library (`src/renderer/components/motion/`)
 
-Generic whole-logo spinning is retired in favor of a **reusable, semantic motion library** composed of two components — `<VoidSingularity />` and `<VoidLockup />`. Every loading, waiting, and brand moment in Void maps cleanly to one of **seven intentional primitives** (all respecting `prefers-reduced-motion: reduce`):
+Generic whole-logo spinning is retired in favor of a **reusable, semantic motion library** composed of two components: `<VoidSingularity />` and `<VoidLockup />`. Every loading, waiting, and brand moment in Void maps cleanly to one of **seven intentional primitives** (all respecting `prefers-reduced-motion: reduce`):
 
 | Primitive | Visual Mechanics | Semantic Role / Where It Lives | Color & Restraint Rules |
 |---|---|---|---|
 | **`unified-lockup`** *(Unified `V[◉]ID` Wave)* | Seamless **Aurora Tide** color wave flowing across `V`, the `1.10×` Silver Core Mist black hole, `I`, and `D`, then rebounding back. | Standalone brand presence: Splash screen, Home Briefing hero, About/Settings header, README/marketing. | Pure non-blinking Silver Core Mist (whisper breath or still); no harsh white wipe. |
-| **`aurora-tide`** *(Fixed)* | Gemini-inspired crossed/ping-ponging iridescent waves washing *through* the unbroken Photon Ring and back — zero mechanical spin. | **General indeterminate AI loading**: Intent Bar search/reasoning, Note/PDF Q&A streaming, Briefing digest generation. | Pure non-blinking Silver Core Mist (`0.94 ↔ 1.05` subtle breath); `AI Crisp` default cadence (`~1.8–2.2 s`). |
-| **`gravitational-pull`** | Three staggered concentric spectral rings continuously collapsing *inward* toward the event horizon — zero spin. | **Active ingestion & cryptographic work**: decrypting entries/PDFs, parsing unstructured pastes, rebuilding encrypted `ai-index.age`. | Spectral violet → sky → cyan collapsing into deep obsidian abyss. |
-| **`singularity-pulse`** *(Fixed — Violet-Silver Exhale)* | Calm rhythmic compression and brightening of the Silver Core Mist + gentle sonar exhale ring — zero spin. | **Human presence & consent waits**: Void Gatekeeper consent cards, YubiKey physical touch (`UIF`), Windows Hello / Touch ID prompts. | **Lavender-violet / silver exhale (`#B599FF` → `#7C3AED` / `#94A3B8`) — NO green.** |
+| **`aurora-tide`** *(Fixed)* | Gemini-inspired crossed/ping-ponging iridescent waves washing *through* the unbroken Photon Ring and back, with zero mechanical spin. | **General indeterminate AI loading**: Intent Bar search/reasoning, Note/PDF Q&A streaming, Briefing digest generation. | Pure non-blinking Silver Core Mist (`0.94 ↔ 1.05` subtle breath); `AI Crisp` default cadence (`~1.8–2.2 s`). |
+| **`gravitational-pull`** | Three staggered concentric spectral rings continuously collapsing *inward* toward the event horizon, with zero spin. | **Active ingestion & cryptographic work**: decrypting entries/PDFs, parsing unstructured pastes, rebuilding encrypted `ai-index.age`. | Spectral violet → sky → cyan collapsing into deep obsidian abyss. |
+| **`singularity-pulse`** *(Fixed: Violet-Silver Exhale)* | Calm rhythmic compression and brightening of the Silver Core Mist + gentle sonar exhale ring, with zero spin. | **Human presence & consent waits**: Void Gatekeeper consent cards, YubiKey physical touch (`UIF`), Windows Hello / Touch ID prompts. | **Lavender-violet / silver exhale (`#B599FF` → `#7C3AED` / `#94A3B8`), with NO green.** |
 | **`dual-phase-plasma`** | Fast opposing cyan-white photon crest (`~1.8 s` CW) racing over a slower violet plasma wake (`~2.9 s` CCW). | **High-energy / networked / multi-step indeterminate execution**: live `Void Broker` proxied calls, Repo Onboarding runs, account migrations, ONNX runtime download. | High-contrast active motion distinctly reserved for in-flight external/network operations (never generic UI spinners). |
-| **`standing-wave`** | Concentric spectral band swelling from the Silver Core Mist outward to the Photon Ring and rebounding back inside — zero spin. | **Bidirectional P2P & live scanning resonance**: Void Drop WebRTC peer discovery/handshake beacon, `jj`/`git` bidirectional remote sync, Void Drop pre-flight PII scan. | Calm radial resonance communicating "waiting / syncing / scanning in both directions." |
-| **`horizon-progress`** *(Gravitational Lock Completion)* | Determinate `0% → 100%` spectral arc closing cleanly into a tactile **Gravitational Lock**: micro-compression (`1.0 → 0.925 → 1.0`), brief pearl-bright Silver Core Mist, and one clean **silver-violet exhale wave** (`#E2E8F0 → #B599FF → #7C3AED`) settling calmly to rest. | **Determinate radial progress**: explicit percentage transfers (large Void Drop binary streams, bulk GPG → Age PQ migration), and Velopack update splash option. *Alternative:* pair **`unified-lockup`** with a slim spectral linear progress bar beneath it. | **Zero green snap, zero abrupt stop** — stays 100% inside the spectral obsidian/silver identity. |
+| **`standing-wave`** | Concentric spectral band swelling from the Silver Core Mist outward to the Photon Ring and rebounding back inside, with zero spin. | **Bidirectional P2P & live scanning resonance**: Void Drop WebRTC peer discovery/handshake beacon, `jj`/`git` bidirectional remote sync, Void Drop pre-flight PII scan. | Calm radial resonance communicating "waiting / syncing / scanning in both directions." |
+| **`horizon-progress`** *(Gravitational Lock Completion)* | Determinate `0% → 100%` spectral arc closing cleanly into a tactile **Gravitational Lock**: micro-compression (`1.0 → 0.925 → 1.0`), brief pearl-bright Silver Core Mist, and one clean **silver-violet exhale wave** (`#E2E8F0 → #B599FF → #7C3AED`) settling calmly to rest. | **Determinate radial progress**: explicit percentage transfers (large Void Drop binary streams, bulk GPG → Age PQ migration), and Velopack update splash option. *Alternative:* pair **`unified-lockup`** with a slim spectral linear progress bar beneath it. | **Zero green snap, zero abrupt stop.** Stays 100% inside the spectral obsidian/silver identity. |
 
 #### Reusable Component API Sketch (`src/renderer/components/motion/`)
 
@@ -365,7 +365,7 @@ RFC 0002 begins after RFC 0001 milestones **M1–M5** land.
 ### M6: Brand Identity, Obsidian & Spectral UI, and Black-Hole Motion Engine
 - Ship new **Silver Core Mist** SVG/PNG/ICO assets (`16px` tray, `32px`, `256px`, `512px`, dark + light variants) and custom uppercase monoline **`VOID` / `V[◉]ID`** lockups.
 - Apply **Obsidian & Spectral Light** CSS tokens, specular glass edges, and state-driven ambient glow matrix across Dashboard, Intent Bar, Gatekeeper, and Void Drop.
-- Replace spinning `VoidAnimatedLogo` with the reusable **Void Singularity Motion Library (`src/renderer/components/motion/`)** (`<VoidSingularity />` and `<VoidLockup />`) implementing all 7 semantic variants: **`unified-lockup`**, **`aurora-tide`** (fixed non-blinking core), **`gravitational-pull`**, **`singularity-pulse`** (violet-silver exhale, zero green), **`dual-phase-plasma`**, **`standing-wave`**, and **`horizon-progress`** (**Gravitational Lock** completion: micro-compression + pearl-bright mist + single silver-violet exhale wave, zero green snap — plus slim spectral linear progress bar alternative for update splash screens).
+- Replace spinning `VoidAnimatedLogo` with the reusable **Void Singularity Motion Library (`src/renderer/components/motion/`)** (`<VoidSingularity />` and `<VoidLockup />`) implementing all 7 semantic variants: **`unified-lockup`**, **`aurora-tide`** (fixed non-blinking core), **`gravitational-pull`**, **`singularity-pulse`** (violet-silver exhale, zero green), **`dual-phase-plasma`**, **`standing-wave`**, and **`horizon-progress`** (**Gravitational Lock** completion: micro-compression + pearl-bright mist + single silver-violet exhale wave, zero green snap; plus a slim spectral linear progress bar alternative for update splash screens).
 
 ### M7: Pluggable `AiProvider` Core, Tier-1 Micro-AI & Encrypted `ai-index.age`
 - Implement `src/main/core/ai/` interfaces, `AiOrchestrator` hard data-tier enforcement, and `DisabledProvider` default.

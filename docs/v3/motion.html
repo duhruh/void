@@ -1,0 +1,1309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Void Motion Library Reference</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body.mode-dark {
+      background-color: #08070D;
+      color: #ECE8F6;
+      --bg-header: rgba(8, 7, 13, 0.88);
+      --bg-card: rgba(16, 14, 24, 0.72);
+      --bg-stage: #0B0A10;
+      --bg-stage-glow: radial-gradient(circle at 50% 44%, rgba(124, 58, 237, 0.14) 0%, rgba(56, 189, 248, 0.05) 44%, transparent 72%);
+      --bg-pill: rgba(255, 255, 255, 0.05);
+      --bg-code: #0E0C17;
+      --bg-track: rgba(255, 255, 255, 0.1);
+      --border-hair: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text-main: #F1EEF8;
+      --text-soft: rgba(226, 220, 242, 0.72);
+      --text-muted: rgba(204, 196, 226, 0.5);
+      --accent-bg: rgba(124, 58, 237, 0.16);
+      --accent-border: rgba(181, 153, 255, 0.42);
+      --accent-fg: #E0D4FF;
+      --cta-bg: #F2EFF9;
+      --cta-fg: #0B0A10;
+      --aura-top: radial-gradient(60% 100% at 50% 0%, rgba(124, 58, 237, 0.12) 0%, rgba(56, 189, 248, 0.04) 50%, transparent 100%);
+    }
+
+    body.mode-light {
+      background-color: #FAF9FD;
+      color: #181426;
+      --bg-header: rgba(250, 249, 253, 0.9);
+      --bg-card: rgba(255, 255, 255, 0.85);
+      --bg-stage: #FAF9FD;
+      --bg-stage-glow: radial-gradient(circle at 50% 44%, rgba(109, 40, 217, 0.08) 0%, rgba(2, 132, 199, 0.04) 44%, transparent 72%);
+      --bg-pill: rgba(74, 59, 117, 0.06);
+      --bg-code: #F2EFFA;
+      --bg-track: rgba(74, 59, 117, 0.14);
+      --border-hair: rgba(74, 59, 117, 0.14);
+      --border-strong: rgba(74, 59, 117, 0.25);
+      --text-main: #181426;
+      --text-soft: rgba(34, 27, 58, 0.72);
+      --text-muted: rgba(54, 44, 84, 0.55);
+      --accent-bg: rgba(109, 40, 217, 0.09);
+      --accent-border: rgba(109, 40, 217, 0.35);
+      --accent-fg: #5B21B6;
+      --cta-bg: #171426;
+      --cta-fg: #FAF9FD;
+      --aura-top: radial-gradient(60% 100% at 50% 0%, rgba(109, 40, 217, 0.07) 0%, rgba(2, 132, 199, 0.03) 50%, transparent 100%);
+    }
+
+    #app {
+      --dur-mult: 1;
+    }
+
+    .top-aura { background: var(--aura-top); }
+
+    .motion-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-hair);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+    body.mode-light .motion-card {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+
+    .stage-box {
+      background-image: var(--bg-stage-glow);
+      background-color: var(--bg-stage);
+      border: 1px solid var(--border-hair);
+    }
+
+    .inline-pill {
+      background: var(--bg-pill);
+      border: 1px solid var(--border-hair);
+      color: var(--text-soft);
+    }
+
+    .ctrl-btn {
+      background: transparent;
+      border: 1px solid var(--border-hair);
+      color: var(--text-soft);
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+    }
+    .ctrl-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+    .ctrl-btn.active {
+      background: var(--cta-bg);
+      border-color: var(--cta-bg);
+      color: var(--cta-fg);
+    }
+
+    .copy-btn {
+      background: var(--bg-pill);
+      border: 1px solid var(--border-hair);
+      color: var(--text-soft);
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+    }
+    .copy-btn:hover {
+      border-color: var(--accent-border);
+      color: var(--text-main);
+    }
+    .copy-btn.copied {
+      background: var(--accent-bg);
+      border-color: var(--accent-border);
+      color: var(--accent-fg);
+    }
+
+    /* ==================== KEYFRAMES (ALL DRIVEN BY --dur-mult) ==================== */
+    @keyframes spin-cw {
+      from { transform: rotate(0deg); }
+      to   { transform: rotate(360deg); }
+    }
+    @keyframes spin-ccw {
+      from { transform: rotate(360deg); }
+      to   { transform: rotate(0deg); }
+    }
+
+    /* 1. unified-lockup: whisper breath on pure Silver Core Mist */
+    @keyframes ul-mist-breath {
+      0%, 100% { transform: scale(0.96); }
+      50%      { transform: scale(1.04); }
+    }
+    .ul-mist {
+      transform-origin: 89px 44px;
+      animation: ul-mist-breath calc(3.8s * var(--dur-mult)) ease-in-out infinite;
+    }
+
+    /* 2. aurora-tide: subtle non-blinking breath on pure Silver Core Mist */
+    @keyframes at-mist-breath {
+      0%, 100% { transform: scale(0.94); }
+      50%      { transform: scale(1.05); }
+    }
+    .at-mist {
+      transform-origin: 64px 64px;
+      animation: at-mist-breath calc(3.6s * var(--dur-mult)) ease-in-out infinite;
+    }
+
+    /* 3. gravitational-pull: 3 staggered inward-collapsing spectral rings */
+    @keyframes gp-pull {
+      0%   { transform: scale(1.44); opacity: 0; }
+      28%  { opacity: 0.78; }
+      82%  { opacity: 0.55; }
+      100% { transform: scale(0.92); opacity: 0; }
+    }
+    @keyframes gp-horizon {
+      0%, 100% { opacity: 0.65; }
+      50%      { opacity: 1; }
+    }
+    @keyframes gp-mist {
+      0%, 100% { transform: scale(0.84); opacity: 0.72; }
+      50%      { transform: scale(1.12); opacity: 1; }
+    }
+    .gp-wave {
+      transform-origin: 64px 64px;
+      animation: gp-pull calc(2.1s * var(--dur-mult)) cubic-bezier(0.35, 0, 0.7, 1) infinite;
+    }
+    .gp-w1 { animation-delay: 0s; }
+    .gp-w2 { animation-delay: calc(-0.7s * var(--dur-mult)); }
+    .gp-w3 { animation-delay: calc(-1.4s * var(--dur-mult)); }
+    .gp-horizon {
+      animation: gp-horizon calc(1.4s * var(--dur-mult)) ease-in-out infinite;
+    }
+    .gp-mist {
+      transform-origin: 64px 64px;
+      animation: gp-mist calc(2.2s * var(--dur-mult)) ease-in-out infinite;
+    }
+
+    /* 4. singularity-pulse: rhythmic compression + lavender-violet / silver exhale (zero green) */
+    @keyframes sp-ring {
+      0%   { transform: scale(1.0); }
+      26%  { transform: scale(0.93); }
+      48%  { transform: scale(1.06); }
+      72%  { transform: scale(0.99); }
+      100% { transform: scale(1.0); }
+    }
+    @keyframes sp-mist {
+      0%   { transform: scale(0.88); opacity: 0.78; }
+      26%  { transform: scale(0.74); opacity: 1; }
+      48%  { transform: scale(1.14); opacity: 0.94; }
+      72%  { transform: scale(0.92); opacity: 0.82; }
+      100% { transform: scale(0.88); opacity: 0.78; }
+    }
+    @keyframes sp-exhale {
+      0%   { transform: scale(0.92); opacity: 0.22; }
+      32%  { transform: scale(0.95); opacity: 0.44; }
+      56%  { transform: scale(1.25); opacity: 0.78; }
+      100% { transform: scale(1.38); opacity: 0; }
+    }
+    .sp-ring {
+      transform-origin: 64px 64px;
+      animation: sp-ring calc(2.2s * var(--dur-mult)) cubic-bezier(0.32, 0, 0.25, 1) infinite;
+    }
+    .sp-mist {
+      transform-origin: 64px 64px;
+      animation: sp-mist calc(2.2s * var(--dur-mult)) cubic-bezier(0.32, 0, 0.25, 1) infinite;
+    }
+    .sp-exhale {
+      transform-origin: 64px 64px;
+      animation: sp-exhale calc(2.2s * var(--dur-mult)) ease-out infinite;
+    }
+    .sp-shimmer {
+      transform-origin: 64px 64px;
+      animation: spin-cw calc(2.8s * var(--dur-mult)) linear infinite;
+    }
+
+    /* 5. dual-phase-plasma: fast opposing cyan-white crest & violet wake */
+    .dp-cw {
+      transform-origin: 64px 64px;
+      animation: spin-cw calc(1.8s * var(--dur-mult)) linear infinite;
+    }
+    .dp-ccw {
+      transform-origin: 64px 64px;
+      animation: spin-ccw calc(2.9s * var(--dur-mult)) linear infinite;
+    }
+    .dp-mist {
+      transform-origin: 64px 64px;
+      animation: gp-mist calc(2.2s * var(--dur-mult)) ease-in-out infinite;
+    }
+
+    input[type="range"].scrub-slider {
+      accent-color: #7C3AED;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ul-mist, .at-mist, .gp-wave, .gp-horizon, .gp-mist,
+      .sp-ring, .sp-mist, .sp-exhale, .sp-shimmer,
+      .dp-cw, .dp-ccw, .dp-mist {
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="mode-dark antialiased min-h-screen transition-colors duration-200">
+  <div id="app" class="relative min-h-screen">
+    <div class="top-aura fixed top-0 inset-x-0 h-[340px] pointer-events-none z-0"></div>
+
+    <!-- Sticky Header -->
+    <header
+      class="sticky top-0 z-40 h-14 border-b backdrop-blur-xl"
+      style="background: var(--bg-header); border-color: var(--border-hair);"
+    >
+      <div class="max-w-[1200px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 shrink-0">
+          <a href="./index.html" class="flex items-center gap-2.5" aria-label="Void overview">
+            <svg viewBox="0 0 202 88" width="60" height="26" class="block">
+              <defs>
+                <linearGradient id="hdr-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+                  <stop id="hdr-t0" offset="0%" stop-color="#7C3AED" />
+                  <stop id="hdr-t1" offset="28%" stop-color="#B599FF" />
+                  <stop id="hdr-t2" offset="50%" stop-color="#E0F2FE" />
+                  <stop id="hdr-t3" offset="72%" stop-color="#38BDF8" />
+                  <stop id="hdr-t4" offset="100%" stop-color="#3CD3C1" />
+                </linearGradient>
+                <radialGradient id="hdr-silver" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                  <stop offset="30%" stop-color="#CBD5E1" stop-opacity="0.65" />
+                  <stop offset="70%" stop-color="#475569" stop-opacity="0.22" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+              </defs>
+              <g fill="none" stroke="url(#hdr-tide)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+                <path d="M 127.8 24 L 127.8 64" />
+                <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+              </g>
+              <circle cx="89" cy="44" r="20.6" fill="#040309" />
+              <circle cx="89" cy="44" r="16.2" fill="url(#hdr-silver)" />
+              <circle cx="89" cy="44" r="22" fill="none" stroke="url(#hdr-tide)" stroke-width="4.2" />
+            </svg>
+            <span class="h-4 w-px" style="background: var(--border-hair);"></span>
+            <span class="text-xs font-medium tracking-wide" style="color: var(--text-muted);">Motion</span>
+          </a>
+          <nav class="hidden md:flex items-center gap-4 ml-3 text-xs" style="color: var(--text-muted);">
+            <a href="./index.html" class="hover:opacity-100 opacity-75 transition-opacity" style="color: var(--text-main);">Overview</a>
+            <a href="./docs.html" class="hover:opacity-100 opacity-75 transition-opacity" style="color: var(--text-main);">Docs</a>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-2 sm:gap-3">
+          <div class="flex items-center gap-1" role="group" aria-label="Animation speed">
+            <button type="button" data-rate="0.65" data-dur="1.54" class="speed-btn ctrl-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">Calm</button>
+            <button type="button" data-rate="1.0" data-dur="1.0" class="speed-btn ctrl-btn active text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">AI Crisp</button>
+            <button type="button" data-rate="1.55" data-dur="0.64" class="speed-btn ctrl-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">Hyper</button>
+          </div>
+          <button id="btn-theme" type="button" class="ctrl-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Light</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="relative z-10 max-w-[1200px] mx-auto px-4 sm:px-6 pt-12 pb-24 space-y-12">
+      <!-- Intro -->
+      <section class="max-w-2xl space-y-3">
+        <div class="text-xs font-mono uppercase tracking-[0.14em]" style="color: var(--text-muted);">
+          RFC 0002 Section 5.4 Reference
+        </div>
+        <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight" style="color: var(--text-main);">
+          Void Singularity Motion Library
+        </h1>
+        <p class="text-sm sm:text-base leading-relaxed" style="color: var(--text-soft);">
+          All 7 approved motion primitives preserved together in one reference showcase so they can later be extracted into a shareable React component package (<code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidSingularity /&gt;</code> and <code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidLockup /&gt;</code>). Every primitive respects <code class="font-mono text-xs">prefers-reduced-motion: reduce</code> and keeps green off the black-hole mark.
+        </p>
+      </section>
+
+      <!-- 1. Featured Full-Width Card: unified-lockup -->
+      <section aria-label="Unified Lockup Primitive">
+        <div class="motion-card rounded-2xl p-5 sm:p-6 space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div class="space-y-1">
+              <div class="flex items-center gap-2.5 flex-wrap">
+                <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">unified-lockup</span>
+                <h2 class="text-base font-semibold" style="color: var(--text-main);">Unified V[◉]ID Wave</h2>
+              </div>
+              <p class="text-xs sm:text-sm" style="color: var(--text-soft);">
+                Standalone brand presence: splash screen, Home Briefing hero, Settings header, README, and marketing. Continuous Aurora Tide wave across the <code class="font-mono text-xs">1.10×</code> optical lockup with zero white wipe flash.
+              </p>
+            </div>
+            <button type="button" data-copy-svg="svg-unified-lockup" class="copy-btn text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="stage-box rounded-xl px-6 py-10 flex flex-col sm:flex-row items-center justify-center gap-10 sm:gap-16">
+            <div class="flex flex-col items-center gap-3">
+              <svg id="svg-unified-lockup" viewBox="0 0 202 88" width="224" height="98" class="block shrink-0" role="img" aria-label="Unified V black-hole I D lockup wave">
+                <defs>
+                  <linearGradient id="m-ul-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+                    <stop id="m-ul-t0" offset="0%" stop-color="#7C3AED" />
+                    <stop id="m-ul-t1" offset="28%" stop-color="#B599FF" />
+                    <stop id="m-ul-t2" offset="50%" stop-color="#E0F2FE" />
+                    <stop id="m-ul-t3" offset="72%" stop-color="#38BDF8" />
+                    <stop id="m-ul-t4" offset="100%" stop-color="#3CD3C1" />
+                  </linearGradient>
+                  <radialGradient id="m-ul-silver" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                    <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.7" />
+                    <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+                    <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                  </radialGradient>
+                  <filter id="m-ul-glow" x="-25%" y="-35%" width="150%" height="170%">
+                    <feGaussianBlur stdDeviation="2.4" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+                <g fill="none" stroke="url(#m-ul-tide)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" filter="url(#m-ul-glow)">
+                  <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+                  <path d="M 127.8 24 L 127.8 64" />
+                  <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+                </g>
+                <circle cx="89" cy="44" r="20.6" fill="#040309" />
+                <circle class="ul-mist" cx="89" cy="44" r="16.2" fill="url(#m-ul-silver)" />
+                <circle cx="89" cy="44" r="22" fill="none" stroke="url(#m-ul-tide)" stroke-width="3.6" filter="url(#m-ul-glow)" />
+              </svg>
+              <span class="text-xs font-mono" style="color: var(--text-muted);">Hero scale · 224×98</span>
+            </div>
+
+            <div class="hidden sm:block h-16 w-px" style="background: var(--border-hair);"></div>
+
+            <div class="flex flex-col items-center gap-3">
+              <div class="inline-pill px-4 py-2 rounded-lg flex items-center gap-2">
+                <svg viewBox="0 0 202 88" width="76" height="33" class="block shrink-0" aria-hidden="true">
+                  <g fill="none" stroke="url(#m-ul-tide)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+                    <path d="M 127.8 24 L 127.8 64" />
+                    <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+                  </g>
+                  <circle cx="89" cy="44" r="20.6" fill="#040309" />
+                  <circle class="ul-mist" cx="89" cy="44" r="16.2" fill="url(#m-ul-silver)" />
+                  <circle cx="89" cy="44" r="22" fill="none" stroke="url(#m-ul-tide)" stroke-width="4.2" />
+                </svg>
+              </div>
+              <span class="text-xs font-mono" style="color: var(--text-muted);">Titlebar scale · 76×33</span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs" style="color: var(--text-muted);">
+            <span>Component: <code class="font-mono" style="color: var(--text-soft);">&lt;VoidLockup variant="integrated" animated ratio={1.10} /&gt;</code></span>
+            <span>Pure non-blinking Silver Core Mist · 1.10× optical ratio · zero white flash</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2-6. Five Indeterminate Singularity Primitives -->
+      <section aria-label="Indeterminate Motion Primitives" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <!-- 2. aurora-tide -->
+        <article class="motion-card rounded-2xl p-5 flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-2">
+            <div class="space-y-1 min-w-0">
+              <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border inline-block" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">aurora-tide</span>
+              <h2 class="text-sm font-semibold pt-1" style="color: var(--text-main);">Aurora Tide (Fixed)</h2>
+            </div>
+            <button type="button" data-copy-svg="svg-aurora-tide" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="stage-box rounded-xl py-6 px-4 flex flex-col items-center justify-center gap-4 min-h-[172px]">
+            <svg id="svg-aurora-tide" viewBox="0 0 128 128" width="88" height="88" class="block shrink-0" role="img" aria-label="Aurora Tide pure silver core loader">
+              <defs>
+                <radialGradient id="m-at-abyss" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#020105" />
+                  <stop offset="56%" stop-color="#020105" />
+                  <stop offset="86%" stop-color="#140D2E" />
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45" />
+                </radialGradient>
+                <radialGradient id="m-at-silver" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                  <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.7" />
+                  <stop offset="54%" stop-color="#64748B" stop-opacity="0.34" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="m-at-base" x1="18" y1="18" x2="110" y2="110" gradientUnits="userSpaceOnUse">
+                  <stop id="m-at-b0" offset="0%" stop-color="#7C3AED" />
+                  <stop id="m-at-b1" offset="38%" stop-color="#B599FF" />
+                  <stop id="m-at-b2" offset="68%" stop-color="#38BDF8" />
+                  <stop id="m-at-b3" offset="100%" stop-color="#3CD3C1" />
+                </linearGradient>
+                <linearGradient id="m-at-crest" x1="110" y1="18" x2="18" y2="110" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0" />
+                  <stop id="m-at-c1" offset="50%" stop-color="#F0FDFA" stop-opacity="0.92" />
+                  <stop offset="100%" stop-color="#3CD3C1" stop-opacity="0" />
+                </linearGradient>
+                <filter id="m-at-glow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="3.4" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <circle cx="64" cy="64" r="40.5" fill="url(#m-at-abyss)" />
+              <circle class="at-mist" cx="64" cy="64" r="31" fill="url(#m-at-silver)" />
+              <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-at-base)" stroke-width="8.5" stroke-opacity="0.46" filter="url(#m-at-glow)" />
+              <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-at-base)" stroke-width="5.2" />
+              <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-at-crest)" stroke-width="3.4" />
+            </svg>
+            <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+              <svg viewBox="0 0 128 128" width="20" height="20" class="shrink-0" aria-hidden="true">
+                <circle cx="64" cy="64" r="40" fill="#06040D" />
+                <circle class="at-mist" cx="64" cy="64" r="30" fill="url(#m-at-silver)" />
+                <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-at-base)" stroke-width="10" />
+                <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-at-crest)" stroke-width="6" />
+              </svg>
+              <span>Thinking...</span>
+            </div>
+          </div>
+
+          <p class="text-xs leading-relaxed flex-1" style="color: var(--text-soft);">
+            General indeterminate AI loading: Intent Bar reasoning, Note/PDF Q&amp;A streaming, Briefing digest generation. Crossed non-directional waves, zero spin, non-blinking core.
+          </p>
+        </article>
+
+        <!-- 3. gravitational-pull -->
+        <article class="motion-card rounded-2xl p-5 flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-2">
+            <div class="space-y-1 min-w-0">
+              <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border inline-block" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">gravitational-pull</span>
+              <h2 class="text-sm font-semibold pt-1" style="color: var(--text-main);">Gravitational Pull</h2>
+            </div>
+            <button type="button" data-copy-svg="svg-gravitational-pull" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="stage-box rounded-xl py-6 px-4 flex flex-col items-center justify-center gap-4 min-h-[172px]">
+            <svg id="svg-gravitational-pull" viewBox="0 0 128 128" width="88" height="88" class="block shrink-0" role="img" aria-label="Gravitational Pull loader">
+              <defs>
+                <radialGradient id="m-gp-abyss" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#020105" />
+                  <stop offset="56%" stop-color="#020105" />
+                  <stop offset="86%" stop-color="#140D2E" />
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.48" />
+                </radialGradient>
+                <radialGradient id="m-gp-silver" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.95" />
+                  <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.7" />
+                  <stop offset="52%" stop-color="#64748B" stop-opacity="0.32" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="m-gp-grad" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                  <stop id="m-gp-g0" offset="0%" stop-color="#B599FF" />
+                  <stop id="m-gp-g1" offset="50%" stop-color="#38BDF8" />
+                  <stop id="m-gp-g2" offset="100%" stop-color="#3CD3C1" />
+                </linearGradient>
+                <filter id="m-gp-glow" x="-35%" y="-35%" width="170%" height="170%">
+                  <feGaussianBlur stdDeviation="2.6" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <circle class="gp-wave gp-w1" cx="64" cy="64" r="42" fill="none" stroke="url(#m-gp-grad)" stroke-width="2.6" />
+              <circle class="gp-wave gp-w2" cx="64" cy="64" r="42" fill="none" stroke="url(#m-gp-grad)" stroke-width="2.6" />
+              <circle class="gp-wave gp-w3" cx="64" cy="64" r="42" fill="none" stroke="url(#m-gp-grad)" stroke-width="2.6" />
+              <circle cx="64" cy="64" r="38" fill="url(#m-gp-abyss)" />
+              <circle class="gp-mist" cx="64" cy="64" r="28" fill="url(#m-gp-silver)" />
+              <circle class="gp-horizon" cx="64" cy="64" r="39.5" fill="none" stroke="url(#m-gp-grad)" stroke-width="4.4" filter="url(#m-gp-glow)" />
+            </svg>
+            <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+              <svg viewBox="0 0 128 128" width="20" height="20" class="shrink-0" aria-hidden="true">
+                <circle class="gp-wave gp-w1" cx="64" cy="64" r="42" fill="none" stroke="#3CD3C1" stroke-width="6" />
+                <circle class="gp-wave gp-w2" cx="64" cy="64" r="42" fill="none" stroke="#A78BFA" stroke-width="6" />
+                <circle cx="64" cy="64" r="35" fill="#06040D" stroke="#38BDF8" stroke-width="7" />
+                <circle cx="64" cy="64" r="25" fill="url(#m-gp-silver)" />
+              </svg>
+              <span>Decrypting...</span>
+            </div>
+          </div>
+
+          <p class="text-xs leading-relaxed flex-1" style="color: var(--text-soft);">
+            Active ingestion and cryptographic work: decrypting entries or PDFs, parsing unstructured pastes, rebuilding encrypted <code class="font-mono">ai-index.age</code>. Three inward-collapsing waves, zero spin.
+          </p>
+        </article>
+
+        <!-- 4. singularity-pulse -->
+        <article class="motion-card rounded-2xl p-5 flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-2">
+            <div class="space-y-1 min-w-0">
+              <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border inline-block" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">singularity-pulse</span>
+              <h2 class="text-sm font-semibold pt-1" style="color: var(--text-main);">Singularity Pulse (Fixed)</h2>
+            </div>
+            <button type="button" data-copy-svg="svg-singularity-pulse" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="stage-box rounded-xl py-6 px-4 flex flex-col items-center justify-center gap-4 min-h-[172px]">
+            <svg id="svg-singularity-pulse" viewBox="0 0 128 128" width="88" height="88" class="block shrink-0" role="img" aria-label="Singularity Pulse with violet-silver exhale">
+              <defs>
+                <radialGradient id="m-sp-abyss" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#020105" />
+                  <stop offset="56%" stop-color="#020105" />
+                  <stop offset="86%" stop-color="#140D2E" />
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.44" />
+                </radialGradient>
+                <radialGradient id="m-sp-mist" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98" />
+                  <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.72" />
+                  <stop offset="52%" stop-color="#64748B" stop-opacity="0.34" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="m-sp-ring-grad" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                  <stop id="m-sp-r0" offset="0%" stop-color="#7C3AED" />
+                  <stop id="m-sp-r1" offset="48%" stop-color="#B599FF" />
+                  <stop id="m-sp-r2" offset="100%" stop-color="#38BDF8" />
+                </linearGradient>
+                <linearGradient id="m-sp-exhale-grad" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                  <stop id="m-sp-e0" offset="0%" stop-color="#B599FF" />
+                  <stop id="m-sp-e1" offset="55%" stop-color="#7C3AED" />
+                  <stop id="m-sp-e2" offset="100%" stop-color="#94A3B8" />
+                </linearGradient>
+                <linearGradient id="m-sp-sheen" x1="20" y1="20" x2="108" y2="64" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0" />
+                  <stop offset="50%" stop-color="#E2E8F0" stop-opacity="0.92" />
+                  <stop offset="100%" stop-color="#B599FF" stop-opacity="0" />
+                </linearGradient>
+                <filter id="m-sp-glow" x="-35%" y="-35%" width="170%" height="170%">
+                  <feGaussianBlur stdDeviation="3" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <circle class="sp-exhale" cx="64" cy="64" r="44" fill="none" stroke="url(#m-sp-exhale-grad)" stroke-width="2.4" />
+              <g class="sp-ring">
+                <circle cx="64" cy="64" r="40.5" fill="url(#m-sp-abyss)" />
+                <circle class="sp-mist" cx="64" cy="64" r="32" fill="url(#m-sp-mist)" />
+                <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-sp-ring-grad)" stroke-width="5" filter="url(#m-sp-glow)" />
+                <g class="sp-shimmer">
+                  <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-sp-sheen)" stroke-width="2.8" />
+                </g>
+              </g>
+            </svg>
+            <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+              <svg viewBox="0 0 128 128" width="20" height="20" class="shrink-0" aria-hidden="true">
+                <circle class="sp-exhale" cx="64" cy="64" r="42" fill="none" stroke="#B599FF" stroke-width="6" />
+                <g class="sp-ring">
+                  <circle cx="64" cy="64" r="38" fill="#06040D" stroke="#B599FF" stroke-width="9" />
+                  <circle class="sp-mist" cx="64" cy="64" r="28" fill="url(#m-sp-mist)" />
+                </g>
+              </svg>
+              <span>Touch YubiKey</span>
+            </div>
+          </div>
+
+          <p class="text-xs leading-relaxed flex-1" style="color: var(--text-soft);">
+            Human presence and consent waits: Gatekeeper consent cards, YubiKey physical touch (<code class="font-mono">UIF</code>), Windows Hello and Touch ID. Lavender-violet and silver exhale, zero green.
+          </p>
+        </article>
+
+        <!-- 5. dual-phase-plasma -->
+        <article class="motion-card rounded-2xl p-5 flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-2">
+            <div class="space-y-1 min-w-0">
+              <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border inline-block" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">dual-phase-plasma</span>
+              <h2 class="text-sm font-semibold pt-1" style="color: var(--text-main);">Dual-Phase Plasma</h2>
+            </div>
+            <button type="button" data-copy-svg="svg-dual-phase-plasma" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="stage-box rounded-xl py-6 px-4 flex flex-col items-center justify-center gap-4 min-h-[172px]">
+            <svg id="svg-dual-phase-plasma" viewBox="0 0 128 128" width="88" height="88" class="block shrink-0" role="img" aria-label="Dual-Phase Plasma loader">
+              <defs>
+                <radialGradient id="m-dp-abyss" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#020105" />
+                  <stop offset="56%" stop-color="#020105" />
+                  <stop offset="86%" stop-color="#140D2E" />
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45" />
+                </radialGradient>
+                <radialGradient id="m-dp-silver" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.95" />
+                  <stop offset="20%" stop-color="#CBD5E1" stop-opacity="0.72" />
+                  <stop offset="48%" stop-color="#64748B" stop-opacity="0.34" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="m-dp-base" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                  <stop id="m-dp-b0" offset="0%" stop-color="#7C3AED" />
+                  <stop id="m-dp-b1" offset="52%" stop-color="#38BDF8" />
+                  <stop id="m-dp-b2" offset="100%" stop-color="#3CD3C1" />
+                </linearGradient>
+                <linearGradient id="m-dp-crest" x1="20" y1="20" x2="108" y2="64" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#3CD3C1" />
+                  <stop offset="55%" stop-color="#67E8F9" />
+                  <stop offset="100%" stop-color="#FFFFFF" />
+                </linearGradient>
+                <linearGradient id="m-dp-wake" x1="20" y1="108" x2="108" y2="20" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#C4B5FD" />
+                  <stop offset="100%" stop-color="#7C3AED" />
+                </linearGradient>
+                <filter id="m-dp-glow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="3.2" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <circle cx="64" cy="64" r="40.5" fill="url(#m-dp-abyss)" />
+              <circle class="dp-mist" cx="64" cy="64" r="30" fill="url(#m-dp-silver)" />
+              <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-dp-base)" stroke-opacity="0.38" stroke-width="4" />
+              <g class="dp-ccw">
+                <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-dp-wake)" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="60 204" stroke-opacity="0.72" filter="url(#m-dp-glow)" />
+              </g>
+              <g class="dp-cw">
+                <circle cx="64" cy="64" r="42" fill="none" stroke="url(#m-dp-crest)" stroke-width="6.2" stroke-linecap="round" stroke-dasharray="78 186" filter="url(#m-dp-glow)" />
+              </g>
+            </svg>
+            <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+              <svg viewBox="0 0 128 128" width="20" height="20" class="shrink-0" aria-hidden="true">
+                <circle cx="64" cy="64" r="41" fill="#06040D" stroke="#7C3AED" stroke-opacity="0.45" stroke-width="8" />
+                <circle class="dp-mist" cx="64" cy="64" r="30" fill="url(#m-dp-silver)" />
+                <g class="dp-cw">
+                  <circle cx="64" cy="64" r="42" fill="none" stroke="#67E8F9" stroke-width="10" stroke-linecap="round" stroke-dasharray="84 180" />
+                </g>
+              </svg>
+              <span>Broker request...</span>
+            </div>
+          </div>
+
+          <p class="text-xs leading-relaxed flex-1" style="color: var(--text-soft);">
+            High-energy, networked, or multi-step execution: live Void Broker calls, repo onboarding, account migrations, and ONNX downloads. Fast cyan crest CW over slower violet wake CCW.
+          </p>
+        </article>
+
+        <!-- 6. standing-wave -->
+        <article class="motion-card rounded-2xl p-5 flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-2">
+            <div class="space-y-1 min-w-0">
+              <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border inline-block" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">standing-wave</span>
+              <h2 class="text-sm font-semibold pt-1" style="color: var(--text-main);">Standing Wave</h2>
+            </div>
+            <button type="button" data-copy-svg="svg-standing-wave" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="stage-box rounded-xl py-6 px-4 flex flex-col items-center justify-center gap-4 min-h-[172px]">
+            <svg id="svg-standing-wave" viewBox="0 0 128 128" width="88" height="88" class="block shrink-0" role="img" aria-label="Standing Wave Void Drop P2P beacon">
+              <defs>
+                <radialGradient id="m-sw-wave" cx="64" cy="64" r="56" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                  <stop id="m-sw-w1" offset="22%" stop-color="#B599FF" stop-opacity="0.62" />
+                  <stop id="m-sw-w2" offset="40%" stop-color="#38BDF8" stop-opacity="0.78" />
+                  <stop id="m-sw-w3" offset="56%" stop-color="#020105" stop-opacity="0.92" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="m-sw-ring-grad" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                  <stop id="m-sw-r0" offset="0%" stop-color="#7C3AED" />
+                  <stop id="m-sw-r1" offset="50%" stop-color="#38BDF8" />
+                  <stop id="m-sw-r2" offset="100%" stop-color="#3CD3C1" />
+                </linearGradient>
+                <filter id="m-sw-glow" x="-35%" y="-35%" width="170%" height="170%">
+                  <feGaussianBlur stdDeviation="3.2" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <circle cx="64" cy="64" r="41" fill="#040309" />
+              <circle cx="64" cy="64" r="41" fill="url(#m-sw-wave)" />
+              <circle id="m-sw-halo" cx="64" cy="64" r="42" fill="none" stroke="url(#m-sw-ring-grad)" stroke-width="8" stroke-opacity="0.32" filter="url(#m-sw-glow)" />
+              <circle id="m-sw-ring" cx="64" cy="64" r="42" fill="none" stroke="url(#m-sw-ring-grad)" stroke-width="4.8" />
+            </svg>
+            <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+              <svg viewBox="0 0 128 128" width="20" height="20" class="shrink-0" aria-hidden="true">
+                <circle cx="64" cy="64" r="41" fill="#040309" />
+                <circle cx="64" cy="64" r="41" fill="url(#m-sw-wave)" />
+                <circle id="m-sw-sm-ring" cx="64" cy="64" r="42" fill="none" stroke="url(#m-sw-ring-grad)" stroke-width="9" />
+              </svg>
+              <span>Waiting for peer...</span>
+            </div>
+          </div>
+
+          <p class="text-xs leading-relaxed flex-1" style="color: var(--text-soft);">
+            Bidirectional P2P and live scanning resonance: Void Drop WebRTC handshakes, <code class="font-mono">jj</code>/<code class="font-mono">git</code> bidirectional sync, and pre-flight PII scans. Swells out and rebounds, zero spin.
+          </p>
+        </article>
+
+        <!-- Library Design Notes Card -->
+        <article class="motion-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div class="space-y-2">
+            <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border inline-block" style="border-color: var(--border-strong); color: var(--text-muted);">Design Rules</span>
+            <h2 class="text-sm font-semibold pt-1" style="color: var(--text-main);">Restraint &amp; Semantics</h2>
+            <ul class="text-xs space-y-2 leading-relaxed pt-1" style="color: var(--text-soft);">
+              <li>No whole-logo mechanical spinning anywhere.</li>
+              <li>Pure Silver Core Mist never color-blinks between tints.</li>
+              <li>Zero green on the black-hole mark or exhale rings. Emerald is reserved for tiny UI badges and checkmarks.</li>
+              <li>All primitives frame <code class="font-mono">r=42</code> inside <code class="font-mono">128×128</code> (~69% occupancy) for crisp rendering down to <code class="font-mono">16px</code>.</li>
+            </ul>
+          </div>
+          <div class="text-xs pt-3 border-t" style="border-color: var(--border-hair); color: var(--text-muted);">
+            Speed presets: Calm (0.65×), AI Crisp (1.0× default), Hyper (1.55×)
+          </div>
+        </article>
+      </section>
+
+      <!-- 7. Full-Width Interactive Determinate Card: horizon-progress (Gravitational Lock) -->
+      <section aria-label="Horizon Progress Primitive">
+        <div class="motion-card rounded-2xl p-5 sm:p-6 space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div class="space-y-1 max-w-2xl">
+              <div class="flex items-center gap-2.5 flex-wrap">
+                <span class="font-mono text-xs font-medium px-2 py-0.5 rounded-full border" style="background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-fg);">horizon-progress</span>
+                <h2 class="text-base font-semibold" style="color: var(--text-main);">Gravitational Lock Completion</h2>
+              </div>
+              <p class="text-xs sm:text-sm" style="color: var(--text-soft);">
+                Determinate <code class="font-mono text-xs">0% → 100%</code> radial arc closing into a tactile micro-compression (<code class="font-mono text-xs">1.0 → 0.925 → 1.0</code>), pearl-bright Silver Core Mist, and one clean silver-violet exhale wave. Zero green snap and zero abrupt stop.
+              </p>
+            </div>
+            <button type="button" data-copy-svg="svg-horizon-progress" class="copy-btn text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer shrink-0">Copy SVG</button>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- Radial Gravitational Lock Stage -->
+            <div class="stage-box rounded-xl p-6 flex flex-col items-center justify-center gap-5">
+              <div class="flex items-center gap-8">
+                <svg id="svg-horizon-progress" viewBox="0 0 128 128" width="108" height="108" class="block shrink-0" role="img" aria-label="Gravitational Lock progress completion">
+                  <defs>
+                    <radialGradient id="m-hp-abyss" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#020105" />
+                      <stop offset="56%" stop-color="#020105" />
+                      <stop offset="86%" stop-color="#140D2E" />
+                      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45" />
+                    </radialGradient>
+                    <radialGradient id="m-hp-silver" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98" />
+                      <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.72" />
+                      <stop offset="54%" stop-color="#64748B" stop-opacity="0.34" />
+                      <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                    </radialGradient>
+                    <linearGradient id="m-hp-grad" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                      <stop id="m-hp-g0" offset="0%" stop-color="#7C3AED" />
+                      <stop id="m-hp-g1" offset="50%" stop-color="#B599FF" />
+                      <stop id="m-hp-g2" offset="100%" stop-color="#3CD3C1" />
+                    </linearGradient>
+                    <linearGradient id="m-hp-exhale-grad" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                      <stop id="m-hp-e0" offset="0%" stop-color="#E2E8F0" />
+                      <stop id="m-hp-e1" offset="55%" stop-color="#B599FF" />
+                      <stop id="m-hp-e2" offset="100%" stop-color="#7C3AED" />
+                    </linearGradient>
+                    <filter id="m-hp-glow" x="-35%" y="-35%" width="170%" height="170%">
+                      <feGaussianBlur stdDeviation="3" result="blur" />
+                      <feMerge>
+                        <feMergeNode in="blur" />
+                        <feMergeNode in="SourceGraphic" />
+                      </feMerge>
+                    </filter>
+                  </defs>
+                  <circle id="m-hp-exhale" cx="64" cy="64" r="42" fill="none" stroke="url(#m-hp-exhale-grad)" stroke-width="2.6" opacity="0" style="transform-origin: 64px 64px;" />
+                  <g id="m-hp-stage" style="transform-origin: 64px 64px;">
+                    <circle cx="64" cy="64" r="40" fill="url(#m-hp-abyss)" />
+                    <circle id="m-hp-mist" cx="64" cy="64" r="30.5" fill="url(#m-hp-silver)" style="transform-origin: 64px 64px;" />
+                    <circle cx="64" cy="64" r="42" fill="none" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="4.2" />
+                    <circle id="m-hp-arc" cx="64" cy="64" r="42" fill="none" stroke="url(#m-hp-grad)" stroke-width="5.2" stroke-linecap="round" stroke-dasharray="264" stroke-dashoffset="264" transform="rotate(-90 64 64)" filter="url(#m-hp-glow)" />
+                  </g>
+                </svg>
+
+                <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+                  <span id="m-hp-dot" class="inline-block w-1.5 h-1.5 rounded-full bg-violet-300 shrink-0"></span>
+                  <span id="m-hp-label" class="font-mono tabular-nums">Updating 0%</span>
+                </div>
+              </div>
+
+              <!-- Interactive Scrub / Replay Controls -->
+              <div class="w-full max-w-md space-y-3 pt-2 border-t" style="border-color: var(--border-hair);">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <button id="btn-hp-replay" type="button" class="ctrl-btn active text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">Replay 0→100%</button>
+                    <button id="btn-hp-loop" type="button" class="ctrl-btn active text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">Auto-loop: On</button>
+                  </div>
+                  <span id="m-hp-readout" class="text-xs font-mono tabular-nums" style="color: var(--text-muted);">0%</span>
+                </div>
+                <div class="flex items-center gap-3">
+                  <label for="hp-scrub" class="text-xs shrink-0" style="color: var(--text-muted);">Scrub</label>
+                  <input id="hp-scrub" type="range" min="0" max="100" value="0" class="scrub-slider w-full cursor-pointer" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Companion Alternative: V[◉]ID + Slim Spectral Linear Bar -->
+            <div class="stage-box rounded-xl p-6 flex flex-col items-center justify-center gap-5">
+              <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">
+                Update Splash Alternative
+              </div>
+              <svg id="svg-linear-lockup" viewBox="0 0 202 88" width="160" height="70" class="block shrink-0" role="img" aria-label="V black-hole I D with slim spectral progress bar">
+                <defs>
+                  <linearGradient id="m-lb-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+                    <stop id="m-lb-t0" offset="0%" stop-color="#7C3AED" />
+                    <stop id="m-lb-t1" offset="28%" stop-color="#B599FF" />
+                    <stop id="m-lb-t2" offset="50%" stop-color="#E0F2FE" />
+                    <stop id="m-lb-t3" offset="72%" stop-color="#38BDF8" />
+                    <stop id="m-lb-t4" offset="100%" stop-color="#3CD3C1" />
+                  </linearGradient>
+                  <radialGradient id="m-lb-silver" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                    <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.7" />
+                    <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+                    <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                  </radialGradient>
+                  <filter id="m-lb-glow" x="-25%" y="-35%" width="150%" height="170%">
+                    <feGaussianBlur stdDeviation="2.4" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+                <g fill="none" stroke="url(#m-lb-tide)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" filter="url(#m-lb-glow)">
+                  <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+                  <path d="M 127.8 24 L 127.8 64" />
+                  <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+                </g>
+                <circle cx="89" cy="44" r="20.6" fill="#040309" />
+                <circle cx="89" cy="44" r="16.2" fill="url(#m-lb-silver)" />
+                <circle cx="89" cy="44" r="22" fill="none" stroke="url(#m-lb-tide)" stroke-width="3.6" filter="url(#m-lb-glow)" />
+              </svg>
+
+              <div class="relative w-full max-w-[200px] h-[3px] rounded-full overflow-hidden" style="background: var(--bg-track);">
+                <div id="m-lb-bar" class="h-full rounded-full" style="width: 0%; background: linear-gradient(90deg, #7C3AED 0%, #38BDF8 55%, #3CD3C1 100%);"></div>
+                <div id="m-lb-shimmer" class="absolute top-0 bottom-0 w-[44%] opacity-0 pointer-events-none" style="left: -44%; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.92), transparent);"></div>
+              </div>
+
+              <div class="inline-pill flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs">
+                <span class="inline-block w-1.5 h-1.5 rounded-full bg-cyan-300 shrink-0"></span>
+                <span id="m-lb-label" class="font-mono tabular-nums">Updating 0%</span>
+              </div>
+              <p class="text-xs text-center max-w-xs" style="color: var(--text-muted);">
+                Optional pairing of <code class="font-mono">unified-lockup</code> with a 3px spectral progress bar and single shimmer sweep on completion.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Library Reference & Exportable Tokens -->
+      <section aria-label="Library Reference and Design Tokens" class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-semibold tracking-tight" style="color: var(--text-main);">Shareable Library Reference &amp; Tokens</h2>
+            <p class="text-xs sm:text-sm mt-1" style="color: var(--text-soft);">Exact palette stops, geometry constants, and TypeScript component contract from RFC 0002.</p>
+          </div>
+          <button id="btn-copy-tokens" type="button" class="copy-btn text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer shrink-0">Copy Tokens JSON</button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <!-- Token Summary Table -->
+          <div class="motion-card rounded-2xl p-5 overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead>
+                <tr class="border-b" style="border-color: var(--border-hair); color: var(--text-muted);">
+                  <th class="pb-2.5 font-medium">Token</th>
+                  <th class="pb-2.5 font-medium">Obsidian Dark</th>
+                  <th class="pb-2.5 font-medium">Alabaster Light</th>
+                </tr>
+              </thead>
+              <tbody class="font-mono divide-y" style="border-color: var(--border-hair); color: var(--text-soft);">
+                <tr>
+                  <td class="py-2.5 font-sans font-medium" style="color: var(--text-main);">Spectral Signature</td>
+                  <td class="py-2.5">#7C3AED → #B599FF → #38BDF8 → #3CD3C1</td>
+                  <td class="py-2.5">#5B21B6 → #7C3AED → #0284C7 → #0D9488</td>
+                </tr>
+                <tr>
+                  <td class="py-2.5 font-sans font-medium" style="color: var(--text-main);">Silver Core Mist</td>
+                  <td class="py-2.5">#F8FAFC → #CBD5E1 → #64748B → #020105</td>
+                  <td class="py-2.5">#F8FAFC → #CBD5E1 → #64748B → #070510</td>
+                </tr>
+                <tr>
+                  <td class="py-2.5 font-sans font-medium" style="color: var(--text-main);">Exhale Wave</td>
+                  <td class="py-2.5">#E2E8F0 → #B599FF → #7C3AED</td>
+                  <td class="py-2.5">#CBD5E1 → #6D28D9 → #5B21B6</td>
+                </tr>
+                <tr>
+                  <td class="py-2.5 font-sans font-medium" style="color: var(--text-main);">Mark Geometry</td>
+                  <td class="py-2.5" colspan="2">128×128 viewBox · r=42 ring · ~69% occupancy</td>
+                </tr>
+                <tr>
+                  <td class="py-2.5 font-sans font-medium" style="color: var(--text-main);">Lockup Geometry</td>
+                  <td class="py-2.5" colspan="2">202×88 viewBox · 1.10× ratio · r=22 black hole</td>
+                </tr>
+                <tr>
+                  <td class="py-2.5 font-sans font-medium" style="color: var(--text-main);">Speed Presets</td>
+                  <td class="py-2.5" colspan="2">calm: 0.65× · crisp: 1.0× (default) · hyper: 1.55×</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- TypeScript API Sketch -->
+          <div class="motion-card rounded-2xl p-5 overflow-x-auto" style="background: var(--bg-code);">
+            <pre class="text-xs font-mono leading-relaxed" style="color: var(--text-soft);"><code>export type VoidSingularityVariant =
+  | 'aurora-tide'
+  | 'gravitational-pull'
+  | 'singularity-pulse'
+  | 'dual-phase-plasma'
+  | 'standing-wave'
+  | 'horizon-progress';
+
+export type VoidMotionSpeed = 'calm' | 'crisp' | 'hyper';
+export type VoidMotionTone = 'spectral' | 'alert';
+
+export interface VoidSingularityProps {
+  variant: VoidSingularityVariant;
+  size?: number;
+  speed?: VoidMotionSpeed;
+  tone?: VoidMotionTone;
+  progress?: number; // 0..1 for horizon-progress
+  label?: string;
+}
+
+export interface VoidLockupProps {
+  variant?: 'integrated' | 'horizontal';
+  animated?: boolean;
+  adaptive?: boolean;
+  active?: boolean;
+  ratio?: number; // default: 1.10
+  height?: number;
+}</code></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const app = document.getElementById('app');
+    const btnTheme = document.getElementById('btn-theme');
+    const speedBtns = document.querySelectorAll('.speed-btn');
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let isDark = true;
+    let speedRate = 1.0;
+
+    /* ==================== SPEED PRESETS (SYNCED CSS + rAF) ==================== */
+    speedBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        speedRate = Number(btn.dataset.rate);
+        app.style.setProperty('--dur-mult', btn.dataset.dur);
+        speedBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    /* ==================== THEME TOGGLE ==================== */
+    function applyPalette() {
+      const tide = isDark
+        ? ['#7C3AED', '#B599FF', '#E0F2FE', '#38BDF8', '#3CD3C1']
+        : ['#5B21B6', '#7C3AED', '#0284C7', '#0369A1', '#0D9488'];
+      ['hdr-t', 'm-ul-t', 'm-lb-t'].forEach((p) => {
+        tide.forEach((c, i) => document.getElementById(`${p}${i}`).setAttribute('stop-color', c));
+      });
+
+      document.getElementById('m-at-b0').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('m-at-b1').setAttribute('stop-color', isDark ? '#B599FF' : '#7C3AED');
+      document.getElementById('m-at-b2').setAttribute('stop-color', isDark ? '#38BDF8' : '#0284C7');
+      document.getElementById('m-at-b3').setAttribute('stop-color', isDark ? '#3CD3C1' : '#0D9488');
+      document.getElementById('m-at-c1').setAttribute('stop-color', isDark ? '#F0FDFA' : '#7DD3FC');
+
+      document.getElementById('m-gp-g0').setAttribute('stop-color', isDark ? '#B599FF' : '#6D28D9');
+      document.getElementById('m-gp-g1').setAttribute('stop-color', isDark ? '#38BDF8' : '#0284C7');
+      document.getElementById('m-gp-g2').setAttribute('stop-color', isDark ? '#3CD3C1' : '#0D9488');
+
+      document.getElementById('m-sp-r0').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('m-sp-r1').setAttribute('stop-color', isDark ? '#B599FF' : '#6D28D9');
+      document.getElementById('m-sp-r2').setAttribute('stop-color', isDark ? '#38BDF8' : '#0284C7');
+      document.getElementById('m-sp-e0').setAttribute('stop-color', isDark ? '#B599FF' : '#6D28D9');
+      document.getElementById('m-sp-e1').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('m-sp-e2').setAttribute('stop-color', isDark ? '#94A3B8' : '#64748B');
+
+      document.getElementById('m-dp-b0').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('m-dp-b1').setAttribute('stop-color', isDark ? '#38BDF8' : '#0284C7');
+      document.getElementById('m-dp-b2').setAttribute('stop-color', isDark ? '#3CD3C1' : '#0D9488');
+
+      document.getElementById('m-sw-r0').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('m-sw-r1').setAttribute('stop-color', isDark ? '#38BDF8' : '#0284C7');
+      document.getElementById('m-sw-r2').setAttribute('stop-color', isDark ? '#3CD3C1' : '#0D9488');
+
+      document.getElementById('m-hp-g0').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('m-hp-g1').setAttribute('stop-color', isDark ? '#B599FF' : '#7C3AED');
+      document.getElementById('m-hp-g2').setAttribute('stop-color', isDark ? '#3CD3C1' : '#0D9488');
+      document.getElementById('m-hp-e0').setAttribute('stop-color', isDark ? '#E2E8F0' : '#CBD5E1');
+      document.getElementById('m-hp-e1').setAttribute('stop-color', isDark ? '#B599FF' : '#6D28D9');
+      document.getElementById('m-hp-e2').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+    }
+
+    btnTheme.addEventListener('click', () => {
+      isDark = !isDark;
+      document.body.classList.toggle('mode-dark', isDark);
+      document.body.classList.toggle('mode-light', !isDark);
+      btnTheme.textContent = isDark ? 'Light' : 'Dark';
+      applyPalette();
+    });
+
+    /* ==================== CLIPBOARD HELPERS (WORKS OVER file://) ==================== */
+    function copyText(text, btn, doneLabel) {
+      const prev = btn.textContent;
+      const finish = () => {
+        btn.textContent = doneLabel;
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = prev;
+          btn.classList.remove('copied');
+        }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(finish).catch(() => fallbackCopy(text, finish));
+      } else {
+        fallbackCopy(text, finish);
+      }
+    }
+
+    function fallbackCopy(text, cb) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      cb();
+    }
+
+    const serializer = new XMLSerializer();
+    document.querySelectorAll('[data-copy-svg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const svg = document.getElementById(btn.dataset.copySvg);
+        if (!svg) return;
+        const markup = serializer.serializeToString(svg);
+        copyText(markup, btn, 'Copied SVG');
+      });
+    });
+
+    const VOID_MOTION_TOKENS = {
+      name: 'Void Singularity Motion Library',
+      version: 'rfc-0002',
+      palette: {
+        dark: {
+          canvas: '#08070D',
+          spectral: ['#7C3AED', '#B599FF', '#E0F2FE', '#38BDF8', '#3CD3C1'],
+          silverCoreMist: ['#F8FAFC', '#CBD5E1', '#64748B', '#020105'],
+          exhale: ['#E2E8F0', '#B599FF', '#7C3AED'],
+        },
+        light: {
+          canvas: '#FAF9FD',
+          spectral: ['#5B21B6', '#7C3AED', '#0284C7', '#0369A1', '#0D9488'],
+          silverCoreMist: ['#F8FAFC', '#CBD5E1', '#64748B', '#070510'],
+          exhale: ['#CBD5E1', '#6D28D9', '#5B21B6'],
+        },
+      },
+      geometry: {
+        markViewBox: '0 0 128 128',
+        markRingRadius: 42,
+        lockupViewBox: '0 0 202 88',
+        lockupRatio: 1.1,
+        lockupRingRadius: 22,
+      },
+      speeds: {
+        calm: { rate: 0.65, durMult: 1.54 },
+        crisp: { rate: 1.0, durMult: 1.0 },
+        hyper: { rate: 1.55, durMult: 0.64 },
+      },
+      rules: {
+        noMechanicalWholeLogoSpin: true,
+        noGreenOnBlackHoleMark: true,
+        respectPrefersReducedMotion: true,
+      },
+      primitives: [
+        { id: 'unified-lockup', component: 'VoidLockup', role: 'Standalone brand wave across V[O]ID lockup', spin: false },
+        { id: 'aurora-tide', component: 'VoidSingularity', role: 'General indeterminate AI loading (non-blinking core)', spin: false },
+        { id: 'gravitational-pull', component: 'VoidSingularity', role: 'Active decryption, ingestion, and index builds', spin: false },
+        { id: 'singularity-pulse', component: 'VoidSingularity', role: 'Gatekeeper consent and hardware touch waits (violet-silver exhale)', spin: false },
+        { id: 'dual-phase-plasma', component: 'VoidSingularity', role: 'Networked broker calls, migrations, and ONNX downloads', spin: true },
+        { id: 'standing-wave', component: 'VoidSingularity', role: 'Bidirectional Void Drop P2P and git/jj sync beacons', spin: false },
+        { id: 'horizon-progress', component: 'VoidSingularity', role: 'Determinate 0..100% progress with Gravitational Lock completion', fillMs: 2600, finishMs: 850, settleMs: 2000 },
+      ],
+    };
+
+    document.getElementById('btn-copy-tokens').addEventListener('click', (e) => {
+      copyText(JSON.stringify(VOID_MOTION_TOKENS, null, 2), e.currentTarget, 'Copied JSON');
+    });
+
+    /* ==================== SHARED rAF MOTION LOOP ==================== */
+    const hdrStops = [1, 2, 3].map((i) => document.getElementById(`hdr-t${i}`));
+    const ulStops = [1, 2, 3].map((i) => document.getElementById(`m-ul-t${i}`));
+    const lbStops = [1, 2, 3].map((i) => document.getElementById(`m-lb-t${i}`));
+
+    const atBase = document.getElementById('m-at-base');
+    const atCrest = document.getElementById('m-at-crest');
+    const atB1 = document.getElementById('m-at-b1');
+    const atB2 = document.getElementById('m-at-b2');
+
+    const swW1 = document.getElementById('m-sw-w1');
+    const swW2 = document.getElementById('m-sw-w2');
+    const swW3 = document.getElementById('m-sw-w3');
+    const swHalo = document.getElementById('m-sw-halo');
+    const swRing = document.getElementById('m-sw-ring');
+    const swSmRing = document.getElementById('m-sw-sm-ring');
+
+    const hpStage = document.getElementById('m-hp-stage');
+    const hpArc = document.getElementById('m-hp-arc');
+    const hpMist = document.getElementById('m-hp-mist');
+    const hpExhale = document.getElementById('m-hp-exhale');
+    const hpLabel = document.getElementById('m-hp-label');
+    const hpReadout = document.getElementById('m-hp-readout');
+    const hpScrub = document.getElementById('hp-scrub');
+    const btnHpReplay = document.getElementById('btn-hp-replay');
+    const btnHpLoop = document.getElementById('btn-hp-loop');
+
+    const lbBar = document.getElementById('m-lb-bar');
+    const lbShimmer = document.getElementById('m-lb-shimmer');
+    const lbLabel = document.getElementById('m-lb-label');
+
+    const CIRC = 264;
+    const FILL_MS = 2600;
+    const FINISH_MS = 850;
+    const SETTLE_MS = 2000;
+    const TOTAL_MS = FILL_MS + FINISH_MS + SETTLE_MS;
+
+    let waveT = 0;
+    let hpElapsed = 0;
+    let autoLoop = true;
+    let manualMode = false;
+
+    function clamp01(v) { return Math.max(0.02, Math.min(0.98, v)); }
+    function easeOutCubic(x) { return 1 - Math.pow(1 - x, 3); }
+    function easeInOutSine(x) { return -(Math.cos(Math.PI * x) - 1) / 2; }
+
+    function setLoopBtn() {
+      btnHpLoop.textContent = autoLoop ? 'Auto-loop: On' : 'Auto-loop: Off';
+      btnHpLoop.classList.toggle('active', autoLoop);
+    }
+
+    btnHpLoop.addEventListener('click', () => {
+      autoLoop = !autoLoop;
+      if (autoLoop) manualMode = false;
+      setLoopBtn();
+    });
+
+    btnHpReplay.addEventListener('click', () => {
+      hpElapsed = 0;
+      manualMode = false;
+      hpScrub.value = '0';
+      if (prefersReduced) {
+        renderProgress(FILL_MS + FINISH_MS);
+      }
+    });
+
+    hpScrub.addEventListener('input', () => {
+      autoLoop = false;
+      manualMode = true;
+      setLoopBtn();
+      const val = Number(hpScrub.value);
+      if (val >= 100) {
+        hpElapsed = FILL_MS + FINISH_MS * 0.35;
+      } else {
+        hpElapsed = (val / 100) * FILL_MS;
+      }
+      renderProgress(hpElapsed);
+    });
+
+    function renderWaves(t) {
+      // Unified lockup / header / linear bar Aurora Tide
+      const u = 0.5 + 0.36 * Math.sin(t * 1.9);
+      const offs = [clamp01(u - 0.22), clamp01(u), clamp01(u + 0.22)].map((x) => `${(x * 100).toFixed(1)}%`);
+      offs.forEach((off, i) => {
+        hdrStops[i].setAttribute('offset', off);
+        ulStops[i].setAttribute('offset', off);
+        lbStops[i].setAttribute('offset', off);
+      });
+
+      // Aurora Tide radial crossed waves
+      const wA = Math.sin(t * 2.1);
+      const wB = Math.sin(t * 1.43 + 1.1);
+      atBase.setAttribute('x1', (64 - 46 + wA * 20).toFixed(1));
+      atBase.setAttribute('y1', (64 - 46 - wB * 18).toFixed(1));
+      atBase.setAttribute('x2', (64 + 46 + wA * 20).toFixed(1));
+      atBase.setAttribute('y2', (64 + 46 - wB * 18).toFixed(1));
+      atB1.setAttribute('offset', `${(clamp01(0.35 + 0.24 * wA) * 100).toFixed(1)}%`);
+      atB2.setAttribute('offset', `${(clamp01(0.68 + 0.2 * wA) * 100).toFixed(1)}%`);
+      atCrest.setAttribute('x1', (64 + 48 * wB).toFixed(1));
+      atCrest.setAttribute('y1', (64 - 48 * Math.cos(t * 1.43)).toFixed(1));
+      atCrest.setAttribute('x2', (64 - 48 * wB).toFixed(1));
+      atCrest.setAttribute('y2', (64 + 48 * Math.cos(t * 1.43)).toFixed(1));
+
+      // Standing Wave bidirectional resonance
+      const p = 0.5 + 0.5 * Math.sin(t * 2.1);
+      const peak = 0.16 + p * 0.62;
+      swW1.setAttribute('offset', `${(Math.max(0.04, peak - 0.14) * 100).toFixed(1)}%`);
+      swW2.setAttribute('offset', `${(peak * 100).toFixed(1)}%`);
+      swW3.setAttribute('offset', `${(Math.min(0.96, peak + 0.18) * 100).toFixed(1)}%`);
+      swHalo.setAttribute('stroke-opacity', (0.18 + 0.54 * p).toFixed(2));
+      swRing.setAttribute('stroke-width', (4.4 + 1.8 * p).toFixed(2));
+      swSmRing.setAttribute('stroke-width', (8.2 + 2.2 * p).toFixed(2));
+    }
+
+    function renderProgress(elMs) {
+      const pct = elMs < FILL_MS ? (manualMode ? elMs / FILL_MS : easeInOutSine(elMs / FILL_MS)) : 1;
+      const inFinish = elMs >= FILL_MS && elMs < FILL_MS + FINISH_MS;
+      const settled = elMs >= FILL_MS + FINISH_MS;
+      const f = inFinish ? (elMs - FILL_MS) / FINISH_MS : settled ? 1 : 0;
+
+      // Radial Gravitational Lock
+      const off = CIRC * (1 - pct);
+      hpArc.setAttribute('stroke-dashoffset', off.toFixed(2));
+      const comp = inFinish ? 1 - 0.075 * Math.sin(Math.PI * Math.min(1, f * 1.35)) : 1;
+      hpStage.style.transform = `scale(${comp.toFixed(3)})`;
+      const exh = inFinish ? easeOutCubic(f) : 0;
+      hpExhale.style.transform = `scale(${(1 + 0.38 * exh).toFixed(3)})`;
+      hpExhale.setAttribute('opacity', inFinish ? (0.85 * (1 - f)).toFixed(2) : '0');
+      hpMist.style.opacity = inFinish ? (0.78 + 0.22 * Math.sin(Math.PI * f)).toFixed(2) : '0.86';
+
+      const pctInt = Math.round(pct * 100);
+      if (elMs < FILL_MS) {
+        hpLabel.textContent = `Updating ${pctInt}%`;
+        hpReadout.textContent = `${pctInt}%`;
+        lbLabel.textContent = `Updating ${pctInt}%`;
+      } else if (inFinish) {
+        hpLabel.textContent = 'Locking...';
+        hpReadout.textContent = 'Locking';
+        lbLabel.textContent = 'Ready';
+      } else {
+        hpLabel.textContent = 'Locked & ready';
+        hpReadout.textContent = 'Locked & ready';
+        lbLabel.textContent = 'Ready';
+      }
+
+      if (!manualMode) {
+        hpScrub.value = String(pctInt);
+      }
+
+      // Slim Spectral Linear Bar companion
+      lbBar.style.width = `${(pct * 100).toFixed(1)}%`;
+      lbBar.style.opacity = settled ? '0.58' : inFinish ? (1 - 0.42 * f).toFixed(2) : '1';
+      if (inFinish) {
+        lbShimmer.style.opacity = (Math.sin(Math.PI * f) * 0.95).toFixed(2);
+        lbShimmer.style.left = `${(-44 + f * 164).toFixed(1)}%`;
+      } else {
+        lbShimmer.style.opacity = '0';
+      }
+    }
+
+    if (prefersReduced) {
+      renderWaves(0.5);
+      renderProgress(FILL_MS * 0.72);
+    } else {
+      let lastTs = performance.now();
+      function loop(ts) {
+        const dt = Math.min(64, ts - lastTs);
+        lastTs = ts;
+        waveT += (dt / 1000) * speedRate;
+        renderWaves(waveT);
+
+        if (!manualMode) {
+          if (autoLoop) {
+            hpElapsed = (hpElapsed + dt * speedRate) % TOTAL_MS;
+          } else if (hpElapsed < TOTAL_MS) {
+            hpElapsed = Math.min(TOTAL_MS, hpElapsed + dt * speedRate);
+          }
+          renderProgress(hpElapsed);
+        }
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>
