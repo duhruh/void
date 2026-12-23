@@ -1238,4 +1238,48 @@ describe('Main Process Entry', () => {
       process.argv = origArgv;
     }
   });
+
+  it('registers broker policy and lease IPC handlers and validates handles/policies', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+
+    expect(handlers.has('broker:get-policy')).toBe(true);
+    expect(handlers.has('broker:set-policy')).toBe(true);
+    expect(handlers.has('broker:delete-policy')).toBe(true);
+    expect(handlers.has('broker:list-brokerable')).toBe(true);
+    expect(handlers.has('broker:list-leases')).toBe(true);
+    expect(handlers.has('broker:revoke-lease')).toBe(true);
+    expect(handlers.has('broker:revoke-all-leases')).toBe(true);
+
+    const handle = 'void://gopass/broker-ipc-test';
+    await handlers.get('broker:delete-policy')!({}, handle);
+
+    const initial = await handlers.get('broker:get-policy')!({}, handle);
+    expect(initial.brokerable).toBe(false);
+
+    const saved = await handlers.get('broker:set-policy')!({}, handle, {
+      brokerable: true,
+      allowed_hosts: ['api.openai.com'],
+      inject_mode: 'http_header',
+      header_template: 'Authorization: Bearer {{secret}}',
+      require_touch: true,
+      max_lease_seconds: 300,
+    });
+    expect(saved.brokerable).toBe(true);
+    expect(saved.allowed_hosts).toEqual(['api.openai.com']);
+
+    const brokerable = await handlers.get('broker:list-brokerable')!({});
+    expect(brokerable.some((item: any) => item.handle === handle)).toBe(true);
+
+    await expect(handlers.get('broker:get-policy')!({}, 'void://gopass/../bad')).rejects.toThrow();
+    await expect(
+      handlers.get('broker:set-policy')!({}, handle, { brokerable: true, allowed_hosts: ['*'] })
+    ).rejects.toThrow();
+
+    expect(await handlers.get('broker:list-leases')!({})).toEqual([]);
+    expect(await handlers.get('broker:revoke-lease')!({}, 'nonexistent')).toBe(false);
+    expect(await handlers.get('broker:revoke-all-leases')!({})).toBe(0);
+
+    expect(await handlers.get('broker:delete-policy')!({}, handle)).toBe(true);
+    expect((await handlers.get('broker:get-policy')!({}, handle)).brokerable).toBe(false);
+  });
 });

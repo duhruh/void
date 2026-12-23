@@ -33,10 +33,14 @@ import type {
   AuditStats,
 } from '../main/gatekeeper/auditLog';
 import type {
+  BrokerableEntryInfo,
   BrokerHttpRequestInput,
   BrokerHttpResponseResult,
+  BrokerLease,
+  CanonicalBrokerPolicy,
 } from '../main/broker/types';
 import type {
+  BrokerPolicy,
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
@@ -224,6 +228,16 @@ declare global {
       getStats(): Promise<AuditStats>;
     };
     broker?: {
+      getPolicy(handle: string): Promise<CanonicalBrokerPolicy>;
+      setPolicy(
+        handle: string,
+        policy: Partial<BrokerPolicy | CanonicalBrokerPolicy>
+      ): Promise<CanonicalBrokerPolicy>;
+      deletePolicy(handle: string): Promise<boolean>;
+      listBrokerable(): Promise<BrokerableEntryInfo[]>;
+      listLeases(): Promise<BrokerLease[]>;
+      revokeLease(leaseId: string): Promise<boolean>;
+      revokeAllLeases(): Promise<number>;
       httpRequest(request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult>;
     };
   }

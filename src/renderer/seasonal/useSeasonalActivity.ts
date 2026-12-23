@@ -214,11 +214,21 @@ export function useSeasonalActivity(
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (!document.hidden && typeof forcedRef.current !== 'number') {
+        const state = activityRef.current;
+        state.lastActivityAt = nowMs();
+        state.idleLevel = 0;
+        writeIdleVar(0);
+      }
+    };
+
     window.addEventListener('mousemove', handleMouseMove, { passive: true });
     document.addEventListener('mouseleave', handleMouseLeave, { passive: true });
     window.addEventListener('mousedown', handleMouseDown, { passive: true });
     window.addEventListener('keydown', handleKeyDown, { passive: true });
     window.addEventListener('wheel', handleWheel, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
@@ -226,6 +236,7 @@ export function useSeasonalActivity(
       window.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('wheel', handleWheel);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [enabled, containerRef, writeIdleVar]);
 

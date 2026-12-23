@@ -89,6 +89,19 @@ import {
   type AuditLogInput,
   type AuditQueryFilter,
 } from './gatekeeper/auditLog';
+import { formatOpaqueHandle, parseOpaqueHandle } from './broker/handles';
+import { LeaseManager } from './broker/leaseManager';
+import { buildCallerFingerprint, isHostAllowed } from './broker/policy';
+import {
+  BROKER_POLICIES_FILENAME,
+  BrokerPolicyStore,
+  type BrokerableCandidateEntry,
+} from './broker/policyStore';
+import { SecretScrubber } from './broker/scrubber';
+import type {
+  BrokerHttpRequestInput,
+  CanonicalBrokerPolicy,
+} from './broker/types';
 import { PolicyViolationError } from './core/errors';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -135,11 +148,6 @@ import {
   executeBrokeredHttpRequest,
   type BrokerHttpProxyDeps,
 } from './broker/httpProxy';
-import type {
-  BrokerHttpRequestInput,
-  BrokerInjectMode,
-  CanonicalBrokerPolicy,
-} from './broker/types';
 import type {
   AccessContext,
   BrokerPolicy,
@@ -190,6 +198,19 @@ const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const voidDropRamStore = new VoidDropRamStore();
 const vaultRegistry = new VaultRegistry();
 let auditLog: AuditLog | null = null;
+let brokerPolicyStore: BrokerPolicyStore | null = null;
+const leaseManager = new LeaseManager();
+
+function getBrokerPolicyStore(): BrokerPolicyStore {
+  if (!brokerPolicyStore) {
+    const filePath =
+      process.env.VITEST === 'true'
+        ? path.join(os.tmpdir(), `void-test-broker-policies-${process.pid}-${randomUUID()}.json`)
+        : path.join(app.getPath('userData'), BROKER_POLICIES_FILENAME);
+    brokerPolicyStore = new BrokerPolicyStore({ filePath });
+  }
+  return brokerPolicyStore;
+}
 
 function getAuditLog(): AuditLog {
   if (!auditLog) {
@@ -1732,6 +1753,7 @@ function getClipboardPurgeDelaySeconds(): number {
 
 function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
+  leaseManager.purgeAll();
   vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
@@ -3586,64 +3608,188 @@ function setupIpcHandlers() {
     return getAuditLog().getStats();
   });
 
-  // Scoped HTTP credential proxy IPC handler.
-  // Note: loadPolicy uses vaultRegistry.getEntry only as a standalone fallback and MUST be swapped
-  // to PR #76's brokerPolicyStore (along with leaseManager, handles, and scrubber) during
-  // integration so policy lookups never decrypt entry contents.
-  const normalizeLegacyInjectMode = (
-    mode: BrokerPolicy['inject_mode'] | BrokerInjectMode | undefined
-  ): BrokerInjectMode => {
-    switch (mode) {
-      case 'http_header':
-      case 'http_query':
-      case 'env':
-      case 'raw_break_glass':
-        return mode;
-      case 'raw':
-        return 'raw_break_glass';
-      default:
-        return 'http_header';
+  // Secret broker policy & in-memory lease management IPC handlers
+  ipcMain.handle('broker:get-policy', async (_, handle: string) => {
+    const parsed = parseOpaqueHandle(handle);
+    const store = getBrokerPolicyStore();
+    if (vaultRegistry.has(parsed.vaultId)) {
+      const backend = vaultRegistry.get(parsed.vaultId);
+      if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
+        const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
+        const trustedPolicy = trustedPolicies[parsed.entryId];
+        let entryPolicy: BrokerPolicy | undefined;
+        try {
+          const entry = await backend.get(parsed.entryId, { caller: 'void-ui', userInitiated: true });
+          entryPolicy = entry.policy;
+        } catch {
+          // Entry may be locked or missing; fall back to trust anchor / sidecar / default-deny
+        }
+        const resolved = await store.resolvePolicy({
+          handle: parsed.canonical,
+          supportsEncryptedIndex: true,
+          entryPolicy,
+          trustedPolicy,
+        });
+        return resolved.policy;
+      }
     }
-  };
+    return store.getPolicy(parsed.canonical);
+  });
 
-  type MaybeCanonicalBrokerPolicy = Omit<BrokerPolicy, 'inject_mode'> & {
-    inject_mode?: BrokerPolicy['inject_mode'] | BrokerInjectMode;
-    query_param?: string;
-  };
-
-  const toCanonicalPolicy = (
-    policy: MaybeCanonicalBrokerPolicy | undefined
-  ): CanonicalBrokerPolicy | null => {
-    if (!policy || policy.brokerable !== true) {
-      return null;
+  ipcMain.handle(
+    'broker:set-policy',
+    async (_, handle: string, policy: Partial<BrokerPolicy | CanonicalBrokerPolicy>) => {
+      const parsed = parseOpaqueHandle(handle);
+      const saved = await getBrokerPolicyStore().setPolicy(parsed.canonical, policy);
+      if (vaultRegistry.has(parsed.vaultId)) {
+        const backend = vaultRegistry.get(parsed.vaultId);
+        if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
+          const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
+          trustedPolicies[parsed.entryId] = {
+            brokerable: saved.brokerable,
+            allow_raw_read: saved.allow_raw_read,
+            allowed_hosts: [...saved.allowed_hosts],
+            inject_mode: saved.inject_mode,
+            ...(saved.header_template !== undefined ? { header_template: saved.header_template } : {}),
+            ...(saved.query_param !== undefined ? { query_param: saved.query_param } : {}),
+            require_touch: saved.require_touch,
+            max_lease_seconds: saved.max_lease_seconds,
+          };
+          await saveTrustedPoliciesForVault(parsed.vaultId, trustedPolicies);
+        }
+      }
+      // Fail-closed: revoke active leases for this handle whenever its policy changes
+      leaseManager.revokeForHandle(parsed.canonical);
+      return saved;
     }
-    const canonical: CanonicalBrokerPolicy = {
-      ...policy,
-      brokerable: true,
-      allow_raw_read: Boolean(policy.allow_raw_read),
-      allowed_hosts: Array.isArray(policy.allowed_hosts) ? [...policy.allowed_hosts] : [],
-      inject_mode: normalizeLegacyInjectMode(policy.inject_mode),
-      require_touch: policy.require_touch !== false,
-      max_lease_seconds: typeof policy.max_lease_seconds === 'number' ? policy.max_lease_seconds : 0,
+  );
+
+  ipcMain.handle('broker:delete-policy', async (_, handle: string) => {
+    const parsed = parseOpaqueHandle(handle);
+    const removed = await getBrokerPolicyStore().deletePolicy(parsed.canonical);
+    leaseManager.revokeForHandle(parsed.canonical);
+    return removed;
+  });
+
+  ipcMain.handle('broker:list-brokerable', async () => {
+    const store = getBrokerPolicyStore();
+    const vaults = vaultRegistry.listVaults();
+    if (vaults.length === 0) {
+      return store.listBrokerableEntries();
+    }
+
+    const candidates: BrokerableCandidateEntry[] = [];
+    for (const vault of vaults) {
+      try {
+        const backend = vaultRegistry.get(vault.id);
+        const entries = await backend.list();
+        const trustedPolicies = backend.supportsEncryptedIndex
+          ? await loadTrustedPoliciesForVault(vault.id)
+          : {};
+        for (const summary of entries) {
+          let entryPolicy: BrokerPolicy | undefined;
+          if (backend.supportsEncryptedIndex) {
+            if (backend instanceof VoidNativeBackend) {
+              const pending = backend
+                .getPendingPolicyEscalations()
+                .find((esc) => esc.uuid === summary.id);
+              entryPolicy = pending?.proposedPolicy ?? trustedPolicies[summary.id];
+            } else {
+              entryPolicy = trustedPolicies[summary.id];
+            }
+          }
+          candidates.push({
+            vaultId: vault.id,
+            entryId: summary.id,
+            path: summary.path,
+            supportsEncryptedIndex: backend.supportsEncryptedIndex,
+            entryPolicy,
+            trustedPolicy: trustedPolicies[summary.id],
+          });
+        }
+      } catch {
+        // Skip locked or unavailable vaults cleanly
+      }
+    }
+
+    // Include sidecar-only entries whose vault may not yet be mounted
+    const seenHandles = new Set<string>();
+    for (const c of candidates) {
+      try {
+        seenHandles.add(formatOpaqueHandle(c.vaultId, c.entryId));
+      } catch {
+        // Skip invalid candidate handles
+      }
+    }
+    const fromCandidates = await store.listBrokerableEntries(candidates);
+    const sidecarAll = await store.listBrokerableEntries();
+    for (const entry of sidecarAll) {
+      if (!seenHandles.has(entry.handle) && !vaultRegistry.has(entry.vaultId)) {
+        fromCandidates.push(entry);
+      }
+    }
+    return fromCandidates.sort((a, b) => a.handle.localeCompare(b.handle));
+  });
+
+  ipcMain.handle('broker:list-leases', async () => {
+    return leaseManager.listActive();
+  });
+
+  ipcMain.handle('broker:revoke-lease', async (_, leaseId: string) => {
+    assertNonEmptyString(leaseId, 'leaseId');
+    return leaseManager.revoke(leaseId);
+  });
+
+  ipcMain.handle('broker:revoke-all-leases', async () => {
+    return leaseManager.purgeAll();
+  });
+
+  ipcMain.handle('broker:http-request', async (_, request: BrokerHttpRequestInput) => {
+    const caller: CallerAttribution = {
+      pid: process.pid,
+      processName: 'void-renderer',
+      verified: true,
+      transport: 'internal',
     };
-    if (typeof policy.header_template === 'string') {
-      canonical.header_template = policy.header_template;
-    }
-    if (typeof policy.query_param === 'string') {
-      canonical.query_param = policy.query_param;
-    }
-    return canonical;
-  };
+    return executeBrokeredHttpRequest(request, caller, createBrokerHttpProxyDeps());
+  });
+}
 
-  const defaultBrokerHttpProxyDeps: BrokerHttpProxyDeps = {
-    loadPolicy: async (vaultId, entryId, caller) => {
-      const entry = await vaultRegistry.getEntry(vaultId, entryId, {
-        caller: caller.processName || 'broker-http-proxy',
-        callerPid: caller.pid,
-        purpose: 'broker-policy-lookup',
+async function loadBrokerPolicyWithoutDecryption(
+  vaultId: string,
+  entryId: string
+): Promise<CanonicalBrokerPolicy> {
+  const canonical = formatOpaqueHandle(vaultId, entryId);
+  const store = getBrokerPolicyStore();
+  if (vaultRegistry.has(vaultId)) {
+    const backend = vaultRegistry.get(vaultId);
+    if (backend.supportsEncryptedIndex) {
+      const trustedPolicies = await loadTrustedPoliciesForVault(vaultId);
+      const trustedPolicy = trustedPolicies[entryId];
+      let entryPolicy: BrokerPolicy | undefined;
+      if (backend instanceof VoidNativeBackend) {
+        const pending = backend
+          .getPendingPolicyEscalations()
+          .find((esc) => esc.uuid === entryId);
+        entryPolicy = pending?.proposedPolicy ?? trustedPolicy;
+      } else {
+        entryPolicy = trustedPolicy;
+      }
+      const resolved = await store.resolvePolicy({
+        handle: canonical,
+        supportsEncryptedIndex: true,
+        entryPolicy,
+        trustedPolicy,
       });
-      return toCanonicalPolicy(entry.policy);
-    },
+      return resolved.policy;
+    }
+  }
+  return store.getPolicy(canonical);
+}
+
+function createBrokerHttpProxyDeps(): BrokerHttpProxyDeps {
+  return {
+    loadPolicy: (vaultId, entryId) => loadBrokerPolicyWithoutDecryption(vaultId, entryId),
     resolveSecret: async (vaultId, entryId, caller) => {
       const entry = await vaultRegistry.getEntry(vaultId, entryId, {
         caller: caller.processName || 'broker-http-proxy',
@@ -3682,17 +3828,24 @@ function setupIpcHandlers() {
         ...(event.metadata ? { metadata: event.metadata } : {}),
       });
     },
+    findLease: (caller, handle, scope) =>
+      leaseManager.findActive(buildCallerFingerprint(caller), handle, scope),
+    grantLease: (lease) =>
+      leaseManager.grant({
+        callerFingerprint: buildCallerFingerprint(lease.caller),
+        callerName: lease.caller.processName || lease.caller.executablePath || `pid:${lease.caller.pid}`,
+        callerPid: lease.caller.pid,
+        handle: lease.handle,
+        scope: lease.scope,
+        injectMode: lease.injectMode,
+        ttlSeconds: lease.ttlSeconds,
+        touchVerified: lease.touchVerified,
+        oneShot: lease.oneShot,
+      }),
+    parseHandle: parseOpaqueHandle,
+    isHostAllowed,
+    createScrubber: (secrets) => new SecretScrubber(secrets),
   };
-
-  ipcMain.handle('broker:http-request', async (_, request: BrokerHttpRequestInput) => {
-    const caller: CallerAttribution = {
-      pid: process.pid,
-      processName: 'void-renderer',
-      verified: true,
-      transport: 'internal',
-    };
-    return executeBrokeredHttpRequest(request, caller, defaultBrokerHttpProxyDeps);
-  });
 }
 
 // App lifecycle
@@ -3893,12 +4046,14 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
+  leaseManager.purgeAll();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
 });
 
 app.on('will-quit', () => {
+  leaseManager.purgeAll();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();

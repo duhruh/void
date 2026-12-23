@@ -47,6 +47,7 @@ export default function HolidayTesterDialog({
         config={config}
         isDarkMode={isDarkMode}
         forcedIdleLevel={idleOverride}
+        allowFrost={true}
       />
 
       <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600, position: 'relative', zIndex: 1 }}>
