@@ -328,6 +328,22 @@ describe('Preload Bridge', () => {
 
     await securityExposed.getPostureAudit();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:posture-audit');
+
+    await securityExposed.hardenGpgAgentTtl();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:harden-gpg-agent-ttl');
+
+    await securityExposed.enableVoidPinentry();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:enable-pinentry-void');
+
+    const touchReq = { policy: 'on', adminPin: '12345678', slot: 'dec' };
+    await securityExposed.setYubiKeyTouchPolicy(touchReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:set-yubikey-touch', touchReq);
+
+    await securityExposed.installTool('ykman');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:install-tool', 'ykman');
+
+    await securityExposed.getToolCatalog();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('security:tool-catalog');
   });
 
   it('should expose fileTokens IPC bridge and NOT expose gpg.readFileBase64', async () => {

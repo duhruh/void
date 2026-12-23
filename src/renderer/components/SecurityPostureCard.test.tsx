@@ -128,4 +128,140 @@ describe('SecurityPostureCard', () => {
     render(<SecurityPostureCard open={false} />);
     expect(window.security?.getPostureAudit).not.toHaveBeenCalled();
   });
+
+  it('supports one-click TTL fix, enable pinentry, install ykman, download link, identity manager, and YubiKey Admin PIN modal', async () => {
+    const actionableReport: SecurityPostureReport = {
+      ...riskReport,
+      checks: [
+        {
+          id: 'yubikey-touch',
+          title: 'YubiKey Touch Policy (UIF)',
+          severity: 'info',
+          statusLabel: 'ykman missing',
+          summary: 'Install ykman.',
+          actions: [
+            { id: 'install-ykman', label: 'Install ykman', kind: 'install-tool', toolId: 'ykman', variant: 'contained' },
+            { id: 'download-ykman', label: 'Download Page', kind: 'open-url', url: 'https://www.yubico.com/support/download/yubikey-manager/', variant: 'outlined' },
+          ],
+        },
+        {
+          id: 'yubikey-touch-risk',
+          title: 'YubiKey Decrypt Touch',
+          severity: 'risk',
+          statusLabel: 'Risk',
+          summary: 'Touch policy is off.',
+          actions: [
+            { id: 'set-yubikey-touch', label: 'Require Touch on Decrypt', kind: 'set-yubikey-touch', variant: 'contained', requiresAdminPin: true },
+          ],
+        },
+        {
+          id: 'gpg-agent-ttl',
+          title: 'GPG Agent PIN Cache TTL',
+          severity: 'warn',
+          statusLabel: 'Warning',
+          summary: 'Long TTL.',
+          remediationCommand: 'default-cache-ttl 60\nmax-cache-ttl 300',
+          actions: [
+            { id: 'fix-gpg-agent-ttl', label: 'Update GPG Agent PIN Cache TTL', kind: 'fix-gpg-agent-ttl', variant: 'contained' },
+          ],
+        },
+        {
+          id: 'vault-recipients',
+          title: 'Vault Recipient Redundancy',
+          severity: 'risk',
+          statusLabel: 'Risk',
+          summary: 'Single recipient.',
+          actions: [
+            { id: 'open-identity-manager', label: 'Manage Keys & Recipients', kind: 'open-identity-manager', variant: 'outlined' },
+          ],
+        },
+        {
+          id: 'pinentry-void',
+          title: 'Void Pinentry Integration',
+          severity: 'warn',
+          statusLabel: 'Inactive',
+          summary: 'Inactive.',
+          actions: [
+            { id: 'enable-pinentry-void', label: 'Enable Void Pinentry', kind: 'enable-pinentry-void', variant: 'contained' },
+          ],
+        },
+      ],
+    };
+
+    const onOpenIdentityManager = vi.fn();
+    window.windowControl = {
+      openExternal: vi.fn().mockResolvedValue(true),
+    } as any;
+    window.security = {
+      getPostureAudit: vi.fn().mockResolvedValue(actionableReport),
+      hardenGpgAgentTtl: vi.fn().mockResolvedValue({
+        ok: true,
+        changed: true,
+        defaultCacheTtl: 60,
+        maxCacheTtl: 300,
+        reloaded: true,
+      }),
+      enableVoidPinentry: vi.fn().mockResolvedValue({ ok: true, status: { active: true } as any }),
+      installTool: vi.fn().mockResolvedValue({ ok: true, toolId: 'ykman', message: 'Installed ykman via winget.' }),
+      setYubiKeyTouchPolicy: vi.fn().mockResolvedValue({
+        ok: true,
+        slot: 'dec',
+        policy: 'on',
+        message: 'YubiKey OpenPGP dec touch policy set to "on".',
+      }),
+    };
+
+    render(
+      <SecurityPostureCard
+        open={true}
+        onOpenIdentityManager={onOpenIdentityManager}
+      />
+    );
+
+    // 1. Update GPG Agent PIN Cache TTL
+    fireEvent.click(await screen.findByRole('button', { name: 'Update GPG Agent PIN Cache TTL' }));
+    await waitFor(() => {
+      expect(window.security?.hardenGpgAgentTtl).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId('posture-action-feedback')).toHaveTextContent(
+      /default-cache-ttl 60s/i
+    );
+
+    // 2. Enable Void Pinentry
+    fireEvent.click(screen.getByRole('button', { name: 'Enable Void Pinentry' }));
+    await waitFor(() => {
+      expect(window.security?.enableVoidPinentry).toHaveBeenCalledTimes(1);
+    });
+
+    // 3. Install ykman & open Download Page
+    fireEvent.click(screen.getByRole('button', { name: 'Install ykman' }));
+    await waitFor(() => {
+      expect(window.security?.installTool).toHaveBeenCalledWith('ykman');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Download Page' }));
+    await waitFor(() => {
+      expect(window.windowControl.openExternal).toHaveBeenCalledWith(
+        'https://www.yubico.com/support/download/yubikey-manager/'
+      );
+    });
+
+    // 4. Manage Keys & Recipients callback
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Keys & Recipients' }));
+    expect(onOpenIdentityManager).toHaveBeenCalledTimes(1);
+
+    // 5. YubiKey Admin PIN modal
+    fireEvent.click(screen.getByRole('button', { name: 'Require Touch on Decrypt' }));
+    expect(await screen.findByTestId('yubikey-touch-dialog')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('OpenPGP Admin PIN'), {
+      target: { value: '12345678' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Touch Policy' }));
+    await waitFor(() => {
+      expect(window.security?.setYubiKeyTouchPolicy).toHaveBeenCalledWith({
+        policy: 'on',
+        adminPin: '12345678',
+        slot: 'dec',
+      });
+    });
+  });
 });

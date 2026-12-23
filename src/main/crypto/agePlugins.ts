@@ -15,6 +15,7 @@ export interface AgePluginSpec {
   readonly identityPrefix: string;
   readonly platforms: readonly NodeJS.Platform[];
   readonly setupGuide: string;
+  readonly downloadUrl: string;
   readonly pqCaveat?: string;
 }
 
@@ -28,6 +29,7 @@ export const AGE_PLUGIN_SPECS: readonly AgePluginSpec[] = [
     setupGuide:
       'Install age-plugin-yubikey (e.g., `brew install age-plugin-yubikey`, `cargo install age-plugin-yubikey`, ' +
       'or GitHub Releases), insert your YubiKey, and run `age-plugin-yubikey --generate`.',
+    downloadUrl: 'https://github.com/str4d/age-plugin-yubikey/releases/latest',
     pqCaveat: YUBIKEY_PQ_CAVEAT,
   },
   {
@@ -39,6 +41,7 @@ export const AGE_PLUGIN_SPECS: readonly AgePluginSpec[] = [
     setupGuide:
       'Install age-plugin-fido2-hmac (from GitHub Releases or your package manager), ' +
       'insert a FIDO2 authenticator supporting hmac-secret, and run `age-plugin-fido2-hmac -g`.',
+    downloadUrl: 'https://github.com/olastor/age-plugin-fido2-hmac/releases/latest',
   },
   {
     name: 'tpm',
@@ -49,6 +52,7 @@ export const AGE_PLUGIN_SPECS: readonly AgePluginSpec[] = [
     setupGuide:
       'Install age-plugin-tpm (requires a TPM 2.0 device and appropriate user permissions), ' +
       'then run `age-plugin-tpm --generate --output identity.txt`.',
+    downloadUrl: 'https://github.com/Foxboron/age-plugin-tpm/releases/latest',
   },
   {
     name: 'se',
@@ -59,6 +63,7 @@ export const AGE_PLUGIN_SPECS: readonly AgePluginSpec[] = [
     setupGuide:
       'Install age-plugin-se on a Mac with a Secure Enclave (`brew install age-plugin-se`), ' +
       'then run `age-plugin-se keygen --access-control=any-biometry-or-passcode -o identity.txt`.',
+    downloadUrl: 'https://github.com/remko/age-plugin-se/releases/latest',
   },
 ];
 
@@ -69,6 +74,7 @@ export interface AgePluginInfo {
   version?: string;
   recipientPrefix: string;
   setupGuide: string;
+  downloadUrl: string;
   platformSupported: boolean;
   pqCaveat?: string;
 }
@@ -217,6 +223,7 @@ export async function detectAgePlugins(deps: DetectAgePluginsDeps = {}): Promise
         available: false,
         recipientPrefix: spec.recipientPrefix,
         setupGuide: spec.setupGuide,
+        downloadUrl: spec.downloadUrl,
         platformSupported,
         ...(spec.pqCaveat ? { pqCaveat: spec.pqCaveat } : {}),
       };

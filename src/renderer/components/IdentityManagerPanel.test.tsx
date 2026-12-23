@@ -193,4 +193,75 @@ describe('IdentityManagerPanel', () => {
       /Rotation required/i
     );
   });
+
+  it('shows optional plugin messaging and one-click install/download actions for missing age and plugins', async () => {
+    const missingAgeInventory: IdentityInventory = {
+      ...mockInventory,
+      age: {
+        ...mockInventory.age,
+        available: false,
+        version: undefined,
+        supportsPQ: false,
+        plugins: [
+          {
+            name: 'yubikey',
+            binary: 'age-plugin-yubikey',
+            available: false,
+            recipientPrefix: 'age1yubikey1',
+            setupGuide: 'Install age-plugin-yubikey.',
+            downloadUrl: 'https://github.com/str4d/age-plugin-yubikey/releases/latest',
+            platformSupported: true,
+          },
+        ],
+      },
+    };
+
+    window.windowControl = {
+      openExternal: vi.fn().mockResolvedValue(true),
+    } as any;
+    window.security = {
+      getPostureAudit: vi.fn(),
+      installTool: vi.fn().mockResolvedValue({
+        ok: true,
+        toolId: 'age',
+        message: 'Installed age v1.4.0.',
+      }),
+    };
+    window.vault!.listIdentities = vi
+      .fn()
+      .mockResolvedValueOnce(missingAgeInventory)
+      .mockResolvedValueOnce(mockInventory);
+
+    render(<IdentityManagerPanel vaults={[ageVault]} open={true} />);
+
+    expect(
+      await screen.findByText(/Optional hardware plugins for/i)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('plugin-card-yubikey')).toHaveTextContent(
+      'Optional · Not installed'
+    );
+
+    // Click Install age
+    fireEvent.click(screen.getByRole('button', { name: 'Install age' }));
+    await waitFor(() => {
+      expect(window.security?.installTool).toHaveBeenCalledWith('age');
+    });
+    await waitFor(() => {
+      expect(window.vault?.listIdentities).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText(/Installed age v1\.4\.0\./i)).toBeInTheDocument();
+
+    // Open plugin download page when missing
+    window.vault!.listIdentities = vi.fn().mockResolvedValue(missingAgeInventory);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const pluginDownloadBtn = await screen.findByRole('button', {
+      name: 'Download page for age-plugin-yubikey',
+    });
+    fireEvent.click(pluginDownloadBtn);
+    await waitFor(() => {
+      expect(window.windowControl.openExternal).toHaveBeenCalledWith(
+        'https://github.com/str4d/age-plugin-yubikey/releases/latest'
+      );
+    });
+  });
 });

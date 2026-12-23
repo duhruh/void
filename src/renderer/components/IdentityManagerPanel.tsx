@@ -19,11 +19,22 @@ import SyncLockIcon from '@mui/icons-material/SyncLockOutlined';
 import SecurityIcon from '@mui/icons-material/SecurityOutlined';
 import WarningIcon from '@mui/icons-material/WarningAmberOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
+import DownloadIcon from '@mui/icons-material/DownloadOutlined';
+import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
 import type {
   IdentityInventory,
   RecipientInfo,
   VaultDescriptor,
 } from '../../main/core/types';
+import type { InstallableToolId } from '../../main/toolInstaller';
+
+const AGE_RELEASES_URL = 'https://github.com/FiloSottile/age/releases/latest';
+const PLUGIN_FALLBACK_URLS: Record<string, string> = {
+  'age-plugin-yubikey': 'https://github.com/str4d/age-plugin-yubikey/releases/latest',
+  'age-plugin-fido2-hmac': 'https://github.com/olastor/age-plugin-fido2-hmac/releases/latest',
+  'age-plugin-tpm': 'https://github.com/Foxboron/age-plugin-tpm/releases/latest',
+  'age-plugin-se': 'https://github.com/remko/age-plugin-se/releases/latest',
+};
 
 export interface IdentityManagerPanelProps {
   vaults?: VaultDescriptor[];
@@ -74,6 +85,8 @@ export default function IdentityManagerPanel({
   const [newRecipient, setNewRecipient] = useState('');
   const [mutating, setMutating] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [installingTool, setInstallingTool] = useState<InstallableToolId | null>(null);
+  const [fallbackDownloadUrl, setFallbackDownloadUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (propVaultId && ageVaults.some((v) => v.id === propVaultId)) {
@@ -225,6 +238,43 @@ export default function IdentityManagerPanel({
     }
   };
 
+  const handleOpenExternal = async (url: string) => {
+    try {
+      await window.windowControl?.openExternal(url);
+    } catch {
+      // Ignore external link failures in UI.
+    }
+  };
+
+  const handleInstallTool = async (toolId: InstallableToolId, fallbackUrl?: string) => {
+    if (!window.security?.installTool) {
+      if (fallbackUrl) {
+        await handleOpenExternal(fallbackUrl);
+      }
+      return;
+    }
+    setInstallingTool(toolId);
+    setError('');
+    setStatusMessage('');
+    setFallbackDownloadUrl(null);
+    try {
+      const res = await window.security.installTool(toolId);
+      if (!res.ok) {
+        setError(res.error || `Failed to install ${toolId}.`);
+        setFallbackDownloadUrl(res.fallbackUrl || fallbackUrl || null);
+        return;
+      }
+      setStatusMessage(res.message || `Installed ${toolId}.`);
+      await loadInventory();
+      onRecipientsChanged?.();
+    } catch (err: any) {
+      setError(err?.message || `Failed to install ${toolId}.`);
+      setFallbackDownloadUrl(fallbackUrl || null);
+    } finally {
+      setInstallingTool(null);
+    }
+  };
+
   const selectedVault = ageVaults.find((v) => v.id === selectedVaultId) || null;
   const caveatText = inventory?.age.yubikeyPqCaveat || DEFAULT_YUBIKEY_CAVEAT;
 
@@ -256,7 +306,26 @@ export default function IdentityManagerPanel({
       </Box>
 
       {error && (
-        <Alert severity="error" onClose={() => setError('')}>
+        <Alert
+          severity="error"
+          onClose={() => {
+            setError('');
+            setFallbackDownloadUrl(null);
+          }}
+          action={
+            fallbackDownloadUrl ? (
+              <Button
+                color="inherit"
+                size="small"
+                endIcon={<OpenInNewIcon fontSize="small" />}
+                onClick={() => handleOpenExternal(fallbackDownloadUrl)}
+                sx={{ textTransform: 'none' }}
+              >
+                Download Page
+              </Button>
+            ) : undefined
+          }
+        >
           {error}
         </Alert>
       )}
@@ -286,7 +355,7 @@ export default function IdentityManagerPanel({
             </Typography>
           </Box>
           {inventory && (
-            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }}>
               <Chip
                 size="small"
                 color={inventory.age.available ? 'success' : 'error'}
@@ -302,6 +371,35 @@ export default function IdentityManagerPanel({
                 color={inventory.age.supportsPQ ? 'success' : 'warning'}
                 label={inventory.age.supportsPQ ? 'PQ Ready (age1pq1)' : 'Upgrade to age v1.3+'}
               />
+              {(!inventory.age.available || !inventory.age.supportsPQ) && (
+                <>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    disabled={installingTool !== null}
+                    startIcon={
+                      installingTool === 'age' ? (
+                        <CircularProgress size={14} />
+                      ) : (
+                        <DownloadIcon fontSize="small" />
+                      )
+                    }
+                    onClick={() => handleInstallTool('age', AGE_RELEASES_URL)}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {inventory.age.available ? 'Upgrade age' : 'Install age'}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="text"
+                    endIcon={<OpenInNewIcon fontSize="small" />}
+                    onClick={() => handleOpenExternal(AGE_RELEASES_URL)}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    Download Page
+                  </Button>
+                </>
+              )}
             </Box>
           )}
         </Box>
@@ -317,53 +415,92 @@ export default function IdentityManagerPanel({
           </Typography>
         </Alert>
 
+        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+          Optional hardware plugins for <strong>age</strong> vaults — not required for classic gopass/GPG vaults or standard <code>age1pq1...</code> software keys.
+        </Typography>
+
         {/* Plugin Matrix */}
         {inventory && (
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 1 }}>
-            {inventory.age.plugins.map((plugin) => (
-              <Box
-                key={plugin.name}
-                data-testid={`plugin-card-${plugin.name}`}
-                sx={{
-                  border: '1px solid var(--color-surface-variant)',
-                  borderRadius: '10px',
-                  p: 1.25,
-                  backgroundColor: 'var(--color-surface)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 0.5,
-                }}
-              >
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.5 }}>
-                  <Typography variant="body2" sx={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>
-                    {plugin.binary}
+            {inventory.age.plugins.map((plugin) => {
+              const pluginUrl = plugin.downloadUrl || PLUGIN_FALLBACK_URLS[plugin.binary];
+              const isInstalling = installingTool === plugin.binary;
+              return (
+                <Box
+                  key={plugin.name}
+                  data-testid={`plugin-card-${plugin.name}`}
+                  sx={{
+                    border: '1px solid var(--color-surface-variant)',
+                    borderRadius: '10px',
+                    p: 1.25,
+                    backgroundColor: 'var(--color-surface)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 0.5,
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.5 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>
+                      {plugin.binary}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      color={plugin.available ? 'success' : 'default'}
+                      variant={plugin.available ? 'filled' : 'outlined'}
+                      label={
+                        plugin.available
+                          ? plugin.version
+                            ? `Installed v${plugin.version}`
+                            : 'Installed'
+                          : plugin.platformSupported
+                            ? 'Optional · Not installed'
+                            : 'Unsupported OS'
+                      }
+                      sx={{ height: 20, fontSize: '0.68rem' }}
+                    />
+                  </Box>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
+                    Prefix: {plugin.recipientPrefix}...
                   </Typography>
-                  <Chip
-                    size="small"
-                    color={plugin.available ? 'success' : 'default'}
-                    variant={plugin.available ? 'filled' : 'outlined'}
-                    label={
-                      plugin.available
-                        ? plugin.version
-                          ? `Installed v${plugin.version}`
-                          : 'Installed'
-                        : plugin.platformSupported
-                          ? 'Missing'
-                          : 'Unsupported OS'
-                    }
-                    sx={{ height: 20, fontSize: '0.68rem' }}
-                  />
+                  {!plugin.available && (
+                    <>
+                      <Typography variant="caption" sx={{ color: 'var(--color-outline)', lineHeight: 1.35 }}>
+                        {plugin.setupGuide}
+                      </Typography>
+                      {plugin.platformSupported && (
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mt: 0.5 }}>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={installingTool !== null}
+                            startIcon={isInstalling ? <CircularProgress size={14} /> : <DownloadIcon fontSize="small" />}
+                            aria-label={`Install ${plugin.binary}`}
+                            onClick={() =>
+                              handleInstallTool(plugin.binary as InstallableToolId, pluginUrl)
+                            }
+                            sx={{ textTransform: 'none', borderRadius: '8px' }}
+                          >
+                            Install
+                          </Button>
+                          {pluginUrl && (
+                            <Button
+                              size="small"
+                              variant="text"
+                              endIcon={<OpenInNewIcon fontSize="small" />}
+                              aria-label={`Download page for ${plugin.binary}`}
+                              onClick={() => handleOpenExternal(pluginUrl)}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                            >
+                              Download Page
+                            </Button>
+                          )}
+                        </Box>
+                      )}
+                    </>
+                  )}
                 </Box>
-                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
-                  Prefix: {plugin.recipientPrefix}...
-                </Typography>
-                {!plugin.available && (
-                  <Typography variant="caption" sx={{ color: 'var(--color-outline)', lineHeight: 1.35 }}>
-                    {plugin.setupGuide}
-                  </Typography>
-                )}
-              </Box>
-            ))}
+              );
+            })}
           </Box>
         )}
 

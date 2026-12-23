@@ -209,6 +209,7 @@ export interface AgePluginSummary {
   version?: string;
   recipientPrefix: string;
   setupGuide: string;
+  downloadUrl?: string;
   platformSupported: boolean;
   pqCaveat?: string;
 }

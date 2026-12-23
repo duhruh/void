@@ -4,8 +4,28 @@ import * as path from 'path';
 import type { AppConfig } from './config';
 import { listMounts as defaultListMounts, type MountInfo } from './gopass';
 import { getPinentryStatus as defaultGetPinentryStatus, type PinentryStatus } from './pinentryInstaller';
+import { getToolDownloadUrl, type InstallableToolId } from './toolInstaller';
 
 export type PostureSeverity = 'pass' | 'warn' | 'risk' | 'info';
+
+export type PostureActionKind =
+  | 'fix-gpg-agent-ttl'
+  | 'enable-pinentry-void'
+  | 'set-yubikey-touch'
+  | 'install-tool'
+  | 'open-url'
+  | 'upgrade-age-pq'
+  | 'open-identity-manager';
+
+export interface PostureAction {
+  id: string;
+  label: string;
+  kind: PostureActionKind;
+  toolId?: InstallableToolId;
+  url?: string;
+  variant?: 'contained' | 'outlined' | 'text';
+  requiresAdminPin?: boolean;
+}
 
 export type YubiKeyTouchPolicy =
   | 'on'
@@ -48,6 +68,7 @@ export interface PostureCheckItem {
   detail?: string;
   remediationCommand?: string;
   remediationHint?: string;
+  actions?: PostureAction[];
 }
 
 export interface SecurityPostureReport {
@@ -406,6 +427,22 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       statusLabel: 'ykman missing',
       summary: 'Install YubiKey Manager (ykman) to audit OpenPGP hardware touch policies.',
       remediationHint: 'If you use a YubiKey, install ykman so Void can verify touch-to-decrypt protection.',
+      actions: [
+        {
+          id: 'install-ykman',
+          label: 'Install ykman',
+          kind: 'install-tool',
+          toolId: 'ykman',
+          variant: 'contained',
+        },
+        {
+          id: 'download-ykman',
+          label: 'Download Page',
+          kind: 'open-url',
+          url: getToolDownloadUrl('ykman'),
+          variant: 'outlined',
+        },
+      ],
     });
   } else if (!yubikey.detected) {
     checks.push({
@@ -431,6 +468,15 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
         detail,
         remediationCommand: 'ykman openpgp keys set-touch dec on',
         remediationHint: 'Use "fixed" instead of "on" to permanently lock the touch requirement against accidental changes.',
+        actions: [
+          {
+            id: 'set-yubikey-touch',
+            label: 'Require Touch on Decrypt',
+            kind: 'set-yubikey-touch',
+            variant: 'contained',
+            requiresAdminPin: true,
+          },
+        ],
       });
     } else if (yubikey.dec === 'cached' || yubikey.dec === 'cached-fixed') {
       checks.push({
@@ -442,6 +488,15 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
         detail,
         remediationCommand: 'ykman openpgp keys set-touch dec on',
         remediationHint: 'Switch to "on" or "fixed" to require a physical touch for every decryption.',
+        actions: [
+          {
+            id: 'set-yubikey-touch',
+            label: 'Require Touch on Decrypt',
+            kind: 'set-yubikey-touch',
+            variant: 'contained',
+            requiresAdminPin: true,
+          },
+        ],
       });
     } else if (yubikey.dec === 'on' || yubikey.dec === 'fixed') {
       checks.push({
@@ -484,6 +539,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       detail: ttlDetail,
       remediationCommand: remediationLines.join('\n'),
       remediationHint: 'Add to gpg-agent.conf, then run: gpgconf --reload gpg-agent',
+      actions: [
+        {
+          id: 'fix-gpg-agent-ttl',
+          label: 'Update GPG Agent PIN Cache TTL',
+          kind: 'fix-gpg-agent-ttl',
+          variant: 'contained',
+        },
+      ],
     });
   } else {
     checks.push({
@@ -513,6 +576,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       statusLabel: 'Warning',
       summary: 'No recipients were found in the root store .gpg-id file.',
       remediationCommand: 'gopass recipients add <key-id>',
+      actions: [
+        {
+          id: 'open-identity-manager',
+          label: 'Manage Keys & Recipients',
+          kind: 'open-identity-manager',
+          variant: 'outlined',
+        },
+      ],
     });
   } else if (recipientCount === 1) {
     checks.push({
@@ -524,6 +595,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       detail: '1 recipient configured in root .gpg-id',
       remediationCommand: 'gopass recipients add <backup-key-id>',
       remediationHint: 'Add a backup hardware key or offline recovery key as a second recipient.',
+      actions: [
+        {
+          id: 'open-identity-manager',
+          label: 'Manage Keys & Recipients',
+          kind: 'open-identity-manager',
+          variant: 'outlined',
+        },
+      ],
     });
   } else {
     checks.push({
@@ -562,6 +641,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       statusLabel: 'Classical',
       summary: 'Using classical OpenPGP keys. Plan migration to hybrid post-quantum age (age1pq1...) for Harvest-Now-Decrypt-Later protection.',
       detail: `Detected: ${algorithms.algorithms.join(', ')} · Target: age1pq1... (ML-KEM-768 + X25519)`,
+      actions: [
+        {
+          id: 'upgrade-age-pq',
+          label: 'Upgrade to Age PQ',
+          kind: 'upgrade-age-pq',
+          variant: 'outlined',
+        },
+      ],
     });
   }
 
@@ -582,6 +669,22 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       severity: 'info',
       statusLabel: 'No GPG',
       summary: 'GnuPG (gpgconf) was not detected on PATH.',
+      actions: [
+        {
+          id: 'install-gnupg',
+          label: 'Install GnuPG',
+          kind: 'install-tool',
+          toolId: 'gnupg',
+          variant: 'outlined',
+        },
+        {
+          id: 'download-gnupg',
+          label: 'Download GnuPG',
+          kind: 'open-url',
+          url: getToolDownloadUrl('gnupg'),
+          variant: 'text',
+        },
+      ],
     });
   } else if (pinentryStatus.active) {
     checks.push({
@@ -599,6 +702,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       statusLabel: 'Inactive',
       summary: 'pinentry-void is not currently configured as the active gpg-agent pinentry program.',
       remediationHint: 'Enable "Use Void Pinentry as default GPG prompt" in Settings and save.',
+      actions: [
+        {
+          id: 'enable-pinentry-void',
+          label: 'Enable Void Pinentry',
+          kind: 'enable-pinentry-void',
+          variant: 'contained',
+        },
+      ],
     });
   }
 

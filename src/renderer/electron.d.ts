@@ -4,6 +4,16 @@ import type { VoidDropConsumeResult } from '../main/voidDropStore';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
 import type { SecurityPostureReport } from '../main/securityPosture';
+import type {
+  HardenGpgAgentTtlResult,
+  SetYubiKeyTouchPolicyRequest,
+  SetYubiKeyTouchPolicyResult,
+} from '../main/securityActions';
+import type {
+  InstallableToolId,
+  ToolCatalogEntry,
+  ToolInstallResult,
+} from '../main/toolInstaller';
 import type { UpdateStatus } from '../main/updater';
 import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
@@ -145,6 +155,11 @@ declare global {
     };
     security?: {
       getPostureAudit(): Promise<SecurityPostureReport>;
+      hardenGpgAgentTtl?(): Promise<HardenGpgAgentTtlResult>;
+      enableVoidPinentry?(): Promise<{ ok: boolean; status: PinentryStatus; error?: string }>;
+      setYubiKeyTouchPolicy?(req: SetYubiKeyTouchPolicyRequest): Promise<SetYubiKeyTouchPolicyResult>;
+      installTool?(toolId: InstallableToolId): Promise<ToolInstallResult>;
+      getToolCatalog?(): Promise<ToolCatalogEntry[]>;
     };
     voidDrop?: {
       list(): Promise<VoidDropRecord[]>;

@@ -110,6 +110,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   vaultsRef.current = vaults;
   const [selectedStore, setSelectedStore] = useState<string>('all');
   const [manageMountsOpen, setManageMountsOpen] = useState(false);
+  const [vaultManagerInitialTab, setVaultManagerInitialTab] = useState(0);
   const [migrationWizardOpen, setMigrationWizardOpen] = useState(false);
   const [migrationSourceVaultId, setMigrationSourceVaultId] = useState<string | undefined>(undefined);
 
@@ -1674,7 +1675,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             <IconButton 
               size="small" 
               aria-label="Manage Mounts"
-              onClick={() => setManageMountsOpen(true)}
+              onClick={() => {
+                setVaultManagerInitialTab(0);
+                setManageMountsOpen(true);
+              }}
               sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '8px', p: '6px' }}
             >
               <TuneIcon fontSize="small" />
@@ -2371,6 +2375,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 const classical = vaults.find((v) => v.kind === 'gopass');
                 openMigrationWizard(classical?.id);
               }}
+              onOpenIdentityManager={() => {
+                setVaultManagerInitialTab(3);
+                setManageMountsOpen(true);
+              }}
             />
           </Box>
         )}
@@ -2525,6 +2533,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       <VaultManagerDialog
         open={manageMountsOpen}
         onClose={() => setManageMountsOpen(false)}
+        initialTab={vaultManagerInitialTab}
         vaults={vaults.length > 0 ? vaults : mounts.map((m) => ({
           id: m.alias,
           alias: m.alias,
