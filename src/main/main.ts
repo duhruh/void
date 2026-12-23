@@ -186,7 +186,7 @@ function getAuditLog(): AuditLog {
   if (!auditLog) {
     const filePath =
       process.env.VITEST === 'true'
-        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}.jsonl`)
+        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}-${randomUUID()}.jsonl`)
         : path.join(app.getPath('userData'), DEFAULT_AUDIT_LOG_FILENAME);
     auditLog = new AuditLog({ filePath });
   }

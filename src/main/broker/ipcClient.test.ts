@@ -1,4 +1,6 @@
+import * as fs from 'fs';
 import * as net from 'net';
+import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import { getEphemeralGatekeeperEndpointPath, MAX_FRAME_SIZE_BYTES } from '../gatekeeper/ipcTransport';
 import { brokerExecViaIpc, brokerHttpViaIpc, brokerListViaIpc, sendBrokerIpcRequest } from './ipcClient';
@@ -10,12 +12,25 @@ function makeEndpoint(): string {
   return getEphemeralGatekeeperEndpointPath();
 }
 
+function ensureUnixSocketDir(endpoint: string): void {
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(path.dirname(endpoint), { recursive: true, mode: 0o700 });
+  }
+}
+
+function cleanupUnixSocket(endpoint: string): void {
+  if (process.platform !== 'win32') {
+    fs.rmSync(endpoint, { force: true });
+  }
+}
+
 describe('ipcClient', () => {
   it('sends NDJSON broker actions over OS-native IPC and parses responses', async () => {
     const endpoint = makeEndpoint();
     const received: Record<string, unknown>[] = [];
 
     const server = net.createServer((socket) => {
+      socket.on('error', () => {});
       let buf = '';
       socket.on('data', (chunk) => {
         buf += chunk.toString('utf-8');
@@ -67,6 +82,7 @@ describe('ipcClient', () => {
       });
     });
 
+    ensureUnixSocketDir(endpoint);
     await new Promise<void>((resolve) => server.listen(endpoint, resolve));
     try {
       const list = await brokerListViaIpc({ endpoint });
@@ -90,6 +106,7 @@ describe('ipcClient', () => {
       expect(received.map((m) => m.action)).toEqual(['broker_list', 'broker_http', 'broker_exec']);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanupUnixSocket(endpoint);
     }
   });
 
@@ -104,16 +121,19 @@ describe('ipcClient', () => {
     ).rejects.toThrow(/maximum frame size/i);
 
     const server = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.on('data', () => {
         socket.end(`${JSON.stringify({ ok: true, body: 'y'.repeat(MAX_FRAME_SIZE_BYTES + 100) })}\n`);
       });
     });
 
+    ensureUnixSocketDir(endpoint);
     await new Promise<void>((resolve) => server.listen(endpoint, resolve));
     try {
       await expect(brokerListViaIpc({ endpoint })).rejects.toThrow(/maximum frame size/i);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanupUnixSocket(endpoint);
     }
   });
 
