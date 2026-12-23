@@ -211,10 +211,15 @@ export function executeGopassBinary(args: string[], stdinData?: string | Buffer)
     const env = { ...process.env, GOPASS_NO_COLOR: 'true', GOPASS_NON_INTERACTIVE: 'true' };
     const child = spawn(processPath, args, { env });
 
-    let chunks: Buffer[] = [];
-    let stderr = '';
+    const chunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
 
     if (child.stdin) {
+      if (typeof child.stdin.on === 'function') {
+        child.stdin.on('error', () => {
+          // Prevent unhandled EPIPE when gopass exits before consuming stdin.
+        });
+      }
       if (stdinData) {
         child.stdin.write(stdinData);
       }
@@ -222,17 +227,18 @@ export function executeGopassBinary(args: string[], stdinData?: string | Buffer)
     }
 
     child.stdout.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     });
 
-    child.stderr.on('data', (data) => {
-      stderr += data.toString();
+    child.stderr.on('data', (data: Buffer | string) => {
+      stderrChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data));
     });
 
     child.on('close', (code) => {
       if (code === 0) {
         resolve(Buffer.concat(chunks));
       } else {
+        const stderr = Buffer.concat(stderrChunks).toString('utf8');
         reject(new Error(`gopass exited with code ${code}. Error: ${stderr.trim()}`));
       }
     });
@@ -277,8 +283,8 @@ export async function listMounts(): Promise<MountInfo[]> {
         if (!line.includes('├──') && !line.includes('└──') && !line.includes('│')) {
           continue;
         }
-        // Extract alias and path
-        const clean = line.replace(/[├└│─\s\-]/g, ' ').trim();
+        // Extract alias and path while preserving hyphens in mount names and paths
+        const clean = line.replace(/^[├└│─\s]+/, '').trim();
         const match = clean.match(/^([^(]+)\s+\(([^)]+)\)$/);
         if (match) {
           mounts.push({
