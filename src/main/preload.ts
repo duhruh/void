@@ -5,6 +5,16 @@ import type { VoidDropConsumeResult } from './voidDropStore';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
 import type { SecurityPostureReport } from './securityPosture';
+import type {
+  HardenGpgAgentTtlResult,
+  SetYubiKeyTouchPolicyRequest,
+  SetYubiKeyTouchPolicyResult,
+} from './securityActions';
+import type {
+  InstallableToolId,
+  ToolCatalogEntry,
+  ToolInstallResult,
+} from './toolInstaller';
 import type { UpdateStatus } from './updater';
 import type { FileTokenInfo } from './fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
@@ -391,6 +401,16 @@ contextBridge.exposeInMainWorld('pinentry', {
 
 contextBridge.exposeInMainWorld('security', {
   getPostureAudit: (): Promise<SecurityPostureReport> => ipcRenderer.invoke('security:posture-audit'),
+  hardenGpgAgentTtl: (): Promise<HardenGpgAgentTtlResult> =>
+    ipcRenderer.invoke('security:harden-gpg-agent-ttl'),
+  enableVoidPinentry: (): Promise<{ ok: boolean; status: PinentryStatus; error?: string }> =>
+    ipcRenderer.invoke('security:enable-pinentry-void'),
+  setYubiKeyTouchPolicy: (req: SetYubiKeyTouchPolicyRequest): Promise<SetYubiKeyTouchPolicyResult> =>
+    ipcRenderer.invoke('security:set-yubikey-touch', req),
+  installTool: (toolId: InstallableToolId): Promise<ToolInstallResult> =>
+    ipcRenderer.invoke('security:install-tool', toolId),
+  getToolCatalog: (): Promise<ToolCatalogEntry[]> =>
+    ipcRenderer.invoke('security:tool-catalog'),
 });
 
 contextBridge.exposeInMainWorld('voidDrop', {

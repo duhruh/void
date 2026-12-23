@@ -41,6 +41,17 @@ import {
 } from './pinentryInstaller';
 import { runSecurityPostureAudit } from './securityPosture';
 import {
+  hardenGpgAgentTtl,
+  setYubiKeyTouchPolicy,
+  type SetYubiKeyTouchPolicyRequest,
+} from './securityActions';
+import {
+  ensureManagedBinOnPath,
+  getToolCatalog,
+  installTool,
+  isInstallableToolId,
+} from './toolInstaller';
+import {
   listSecrets,
   showSecret,
   insertSecret,
@@ -107,16 +118,8 @@ import type {
   VcsKind,
 } from './core/types';
 
-// Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
-if (process.platform === 'darwin') {
-  const commonPaths = ['/opt/homebrew/bin', '/usr/local/bin'];
-  const currentPath = process.env.PATH || '';
-  const pathParts = currentPath.split(':');
-  const newPaths = commonPaths.filter(p => !pathParts.includes(p));
-  if (newPaths.length > 0) {
-    process.env.PATH = [...newPaths, ...pathParts].join(':');
-  }
-}
+// Ensure Void's managed binary directory (and common Homebrew paths on macOS) are discoverable when run from GUI launch contexts
+ensureManagedBinOnPath();
 
 let quickAccessWindow: BrowserWindow | null = null;
 let quickCreateWindow: BrowserWindow | null = null;
@@ -1717,6 +1720,72 @@ function setupIpcHandlers() {
 
   ipcMain.handle('security:posture-audit', async () => {
     return runSecurityPostureAudit(currentConfig);
+  });
+
+  ipcMain.handle('security:harden-gpg-agent-ttl', async () => {
+    return hardenGpgAgentTtl();
+  });
+
+  ipcMain.handle('security:enable-pinentry-void', async () => {
+    currentConfig = {
+      ...currentConfig,
+      pinentry: {
+        launch_when_closed: true,
+        installed_version: '',
+        binary_path: '',
+        ...(currentConfig.pinentry || {}),
+        enabled: true,
+      },
+    };
+    saveConfig(currentConfig);
+    let result = null;
+    if (!process.env.VITEST && process.env.E2E_TEST !== 'true') {
+      result = await reconcilePinentry(currentConfig, {
+        appVersion: app.getVersion(),
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+      });
+      if (result.configChanged) {
+        saveConfig(currentConfig);
+      }
+    }
+    broadcastConfigChanged();
+    const status = result?.status ?? (await getPinentryStatus(currentConfig));
+    return {
+      ok: !status.error && status.active,
+      status,
+      ...(status.error ? { error: status.error } : {}),
+    };
+  });
+
+  ipcMain.handle(
+    'security:set-yubikey-touch',
+    async (_, req: SetYubiKeyTouchPolicyRequest) => {
+      if (!req || typeof req !== 'object') {
+        return { ok: false, slot: 'dec' as const, policy: 'on' as const, error: 'Invalid request payload.' };
+      }
+      return setYubiKeyTouchPolicy({
+        policy: req.policy,
+        adminPin: req.adminPin,
+        slot: req.slot,
+      });
+    }
+  );
+
+  ipcMain.handle('security:install-tool', async (_, toolId: string) => {
+    if (!isInstallableToolId(toolId)) {
+      return {
+        ok: false,
+        toolId,
+        error: `Unknown or unsupported tool ID: ${String(toolId)}`,
+      };
+    }
+    return installTool(toolId);
+  });
+
+  ipcMain.handle('security:tool-catalog', async () => {
+    return getToolCatalog();
   });
 
   ipcMain.handle('win:hide-quick-access', async () => {

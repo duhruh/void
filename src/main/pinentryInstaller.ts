@@ -197,7 +197,7 @@ function sha256File(filePath: string): string {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
 
-function writeFileNoBom(filePath: string, content: string): void {
+export function writeFileNoBom(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -235,7 +235,7 @@ export function writePinentryMeta(config: AppConfig, isPackaged: boolean, appPat
   fs.renameSync(tmpFile, metaPath);
 }
 
-async function resolveGpgHomedir(
+export async function resolveGpgHomedir(
   execFn: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>,
   override?: string
 ): Promise<{ gpgAvailable: boolean; homedir: string }> {
@@ -473,7 +473,7 @@ export async function reconcilePinentry(
   return { configChanged, reloadedAgent, status };
 }
 
-async function reloadGpgAgent(
+export async function reloadGpgAgent(
   execFn: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
 ): Promise<void> {
   try {

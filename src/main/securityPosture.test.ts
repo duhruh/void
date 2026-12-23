@@ -336,4 +336,59 @@ describe('runSecurityPostureAudit', () => {
     expect(touchCheck?.severity).toBe('info');
     expect(touchCheck?.statusLabel).toBe('Not detected');
   });
+
+  it('attaches structured one-click actions for actionable checks', () => {
+    const report = evaluateSecurityPosture({
+      yubikey: { dec: 'unknown', sig: 'unknown', aut: 'unknown', detected: false, ykmanAvailable: false },
+      gpgAgent: {
+        defaultCacheTtl: 600,
+        maxCacheTtl: 7200,
+        defaultCacheTtlExplicit: false,
+        maxCacheTtlExplicit: false,
+      },
+      recipientCount: 1,
+      algorithms: { available: true, algorithms: ['Ed25519'], hasClassicalOnly: true, hasPostQuantum: false, keyCount: 1 },
+      pinentryStatus: { ...activePinentry, active: false },
+    });
+
+    expect(report.checks.find((c) => c.id === 'yubikey-touch')?.actions?.map((a) => a.id)).toEqual([
+      'install-ykman',
+      'download-ykman',
+    ]);
+    expect(report.checks.find((c) => c.id === 'gpg-agent-ttl')?.actions?.map((a) => a.id)).toEqual([
+      'fix-gpg-agent-ttl',
+    ]);
+    expect(report.checks.find((c) => c.id === 'vault-recipients')?.actions?.map((a) => a.id)).toEqual([
+      'open-identity-manager',
+    ]);
+    expect(report.checks.find((c) => c.id === 'crypto-algorithms')?.actions?.map((a) => a.id)).toEqual([
+      'upgrade-age-pq',
+    ]);
+    expect(report.checks.find((c) => c.id === 'pinentry-void')?.actions?.map((a) => a.id)).toEqual([
+      'enable-pinentry-void',
+    ]);
+
+    const decOffReport = evaluateSecurityPosture({
+      yubikey: { dec: 'off', sig: 'on', aut: 'on', detected: true, ykmanAvailable: true },
+      gpgAgent: {
+        defaultCacheTtl: 60,
+        maxCacheTtl: 300,
+        defaultCacheTtlExplicit: true,
+        maxCacheTtlExplicit: true,
+      },
+      recipientCount: 2,
+      algorithms: { available: false, algorithms: [], hasClassicalOnly: false, hasPostQuantum: false, keyCount: 0 },
+      pinentryStatus: { ...activePinentry, gpgAvailable: false, active: false },
+    });
+
+    expect(decOffReport.checks.find((c) => c.id === 'yubikey-touch')?.actions?.[0]).toMatchObject({
+      id: 'set-yubikey-touch',
+      kind: 'set-yubikey-touch',
+      requiresAdminPin: true,
+    });
+    expect(decOffReport.checks.find((c) => c.id === 'pinentry-void')?.actions?.map((a) => a.id)).toEqual([
+      'install-gnupg',
+      'download-gnupg',
+    ]);
+  });
 });

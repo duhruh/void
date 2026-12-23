@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
   IconButton,
+  Radio,
+  RadioGroup,
+  TextField,
   Tooltip,
   Typography,
 } from '@mui/material';
@@ -15,7 +24,14 @@ import CheckIcon from '@mui/icons-material/CheckOutlined';
 import WarningIcon from '@mui/icons-material/WarningAmberOutlined';
 import ErrorIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import InfoIcon from '@mui/icons-material/InfoOutlined';
+import AutoFixHighIcon from '@mui/icons-material/AutoFixHighOutlined';
+import DownloadIcon from '@mui/icons-material/DownloadOutlined';
+import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
+import TouchAppIcon from '@mui/icons-material/TouchAppOutlined';
+import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
+import UpgradeIcon from '@mui/icons-material/UpgradeOutlined';
 import type {
+  PostureAction,
   PostureSeverity,
   SecurityPostureReport,
 } from '../../main/securityPosture';
@@ -23,6 +39,7 @@ import type {
 interface SecurityPostureCardProps {
   open: boolean;
   onUpgradeToAgePq?: () => void;
+  onOpenIdentityManager?: () => void;
 }
 
 const OVERALL_META: Record<
@@ -57,11 +74,48 @@ function renderSeverityIcon(severity: PostureSeverity) {
   }
 }
 
-export default function SecurityPostureCard({ open, onUpgradeToAgePq }: SecurityPostureCardProps) {
+function renderActionIcon(action: PostureAction) {
+  switch (action.kind) {
+    case 'fix-gpg-agent-ttl':
+    case 'enable-pinentry-void':
+      return <AutoFixHighIcon fontSize="small" />;
+    case 'install-tool':
+      return <DownloadIcon fontSize="small" />;
+    case 'open-url':
+      return <OpenInNewIcon fontSize="small" />;
+    case 'set-yubikey-touch':
+      return <TouchAppIcon fontSize="small" />;
+    case 'open-identity-manager':
+      return <KeyIcon fontSize="small" />;
+    case 'upgrade-age-pq':
+      return <UpgradeIcon fontSize="small" />;
+    default:
+      return undefined;
+  }
+}
+
+export default function SecurityPostureCard({
+  open,
+  onUpgradeToAgePq,
+  onOpenIdentityManager,
+}: SecurityPostureCardProps) {
   const [report, setReport] = useState<SecurityPostureReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    severity: 'success' | 'error';
+    message: string;
+    fallbackUrl?: string;
+  } | null>(null);
+
+  // YubiKey OpenPGP Admin PIN confirmation dialog state
+  const [touchDialogOpen, setTouchDialogOpen] = useState(false);
+  const [touchPolicy, setTouchPolicy] = useState<'on' | 'fixed'>('on');
+  const [adminPin, setAdminPin] = useState('');
+  const [touchError, setTouchError] = useState('');
+  const [touchSubmitting, setTouchSubmitting] = useState(false);
 
   const runAudit = useCallback(async () => {
     if (!window.security?.getPostureAudit) {
@@ -84,6 +138,10 @@ export default function SecurityPostureCard({ open, onUpgradeToAgePq }: Security
       runAudit();
     } else {
       setCopiedId(null);
+      setActionFeedback(null);
+      setTouchDialogOpen(false);
+      setAdminPin('');
+      setTouchError('');
     }
   }, [open, runAudit]);
 
@@ -96,6 +154,148 @@ export default function SecurityPostureCard({ open, onUpgradeToAgePq }: Security
       }, 1500);
     } catch {
       // Ignore clipboard write errors silently in UI
+    }
+  };
+
+  const handleOpenExternal = async (url: string) => {
+    try {
+      await window.windowControl?.openExternal(url);
+    } catch {
+      // Ignore external link errors silently in UI
+    }
+  };
+
+  const handleRunAction = async (action: PostureAction) => {
+    setActionFeedback(null);
+
+    if (action.kind === 'open-url' && action.url) {
+      await handleOpenExternal(action.url);
+      return;
+    }
+    if (action.kind === 'upgrade-age-pq') {
+      onUpgradeToAgePq?.();
+      return;
+    }
+    if (action.kind === 'open-identity-manager') {
+      onOpenIdentityManager?.();
+      return;
+    }
+    if (action.kind === 'set-yubikey-touch') {
+      setTouchPolicy('on');
+      setAdminPin('');
+      setTouchError('');
+      setTouchDialogOpen(true);
+      return;
+    }
+
+    setBusyActionId(action.id);
+    try {
+      if (action.kind === 'fix-gpg-agent-ttl') {
+        if (!window.security?.hardenGpgAgentTtl) {
+          throw new Error('Automatic GPG agent TTL update is unavailable.');
+        }
+        const res = await window.security.hardenGpgAgentTtl();
+        if (!res.ok) {
+          setActionFeedback({
+            severity: 'error',
+            message: res.error || 'Failed to update GPG agent PIN cache TTL.',
+          });
+          return;
+        }
+        setActionFeedback({
+          severity: 'success',
+          message: res.changed
+            ? `Updated gpg-agent.conf (default-cache-ttl ${res.defaultCacheTtl}s, max-cache-ttl ${res.maxCacheTtl}s)${res.reloaded ? ' and reloaded gpg-agent' : ''}.`
+            : 'GPG agent PIN cache TTLs are already within hardened limits.',
+        });
+        await runAudit();
+        return;
+      }
+
+      if (action.kind === 'enable-pinentry-void') {
+        if (!window.security?.enableVoidPinentry) {
+          throw new Error('Automatic Void Pinentry activation is unavailable.');
+        }
+        const res = await window.security.enableVoidPinentry();
+        if (!res.ok) {
+          setActionFeedback({
+            severity: 'error',
+            message: res.error || 'Failed to enable pinentry-void.',
+          });
+          return;
+        }
+        setActionFeedback({
+          severity: 'success',
+          message: 'pinentry-void is now enabled as your default GPG passphrase prompt.',
+        });
+        await runAudit();
+        return;
+      }
+
+      if (action.kind === 'install-tool' && action.toolId) {
+        if (!window.security?.installTool) {
+          throw new Error('Automatic tool installation is unavailable.');
+        }
+        const res = await window.security.installTool(action.toolId);
+        if (!res.ok) {
+          setActionFeedback({
+            severity: 'error',
+            message: res.error || `Failed to install ${action.toolId}.`,
+            fallbackUrl: res.fallbackUrl,
+          });
+          return;
+        }
+        setActionFeedback({
+          severity: 'success',
+          message: res.message || `Installed ${action.toolId}.`,
+        });
+        await runAudit();
+      }
+    } catch (err: any) {
+      setActionFeedback({
+        severity: 'error',
+        message: err?.message || 'Action failed.',
+      });
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleCloseTouchDialog = () => {
+    if (touchSubmitting) return;
+    setTouchDialogOpen(false);
+    setAdminPin('');
+    setTouchError('');
+  };
+
+  const handleSubmitTouchPolicy = async () => {
+    if (!window.security?.setYubiKeyTouchPolicy) {
+      setTouchError('YubiKey touch policy update is unavailable.');
+      return;
+    }
+    setTouchSubmitting(true);
+    setTouchError('');
+    try {
+      const res = await window.security.setYubiKeyTouchPolicy({
+        policy: touchPolicy,
+        adminPin,
+        slot: 'dec',
+      });
+      if (!res.ok) {
+        setTouchError(res.error || 'Failed to update YubiKey touch policy.');
+        return;
+      }
+      setTouchDialogOpen(false);
+      setActionFeedback({
+        severity: 'success',
+        message: res.message || `YubiKey decrypt touch policy set to "${touchPolicy}".`,
+      });
+      await runAudit();
+    } catch (err: any) {
+      setTouchError(err?.message || 'Failed to update YubiKey touch policy.');
+    } finally {
+      setAdminPin('');
+      setTouchSubmitting(false);
     }
   };
 
@@ -148,6 +348,30 @@ export default function SecurityPostureCard({ open, onUpgradeToAgePq }: Security
         </Typography>
       )}
 
+      {actionFeedback && (
+        <Alert
+          severity={actionFeedback.severity}
+          onClose={() => setActionFeedback(null)}
+          data-testid="posture-action-feedback"
+          action={
+            actionFeedback.fallbackUrl ? (
+              <Button
+                color="inherit"
+                size="small"
+                endIcon={<OpenInNewIcon fontSize="small" />}
+                onClick={() => handleOpenExternal(actionFeedback.fallbackUrl!)}
+                sx={{ textTransform: 'none' }}
+              >
+                Open Download Page
+              </Button>
+            ) : undefined
+          }
+          sx={{ py: 0.5 }}
+        >
+          <Typography variant="caption">{actionFeedback.message}</Typography>
+        </Alert>
+      )}
+
       {!report && !error && (
         <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
           {loading ? 'Inspecting YubiKey, GPG agent, and vault recipients...' : 'Posture audit unavailable.'}
@@ -158,6 +382,12 @@ export default function SecurityPostureCard({ open, onUpgradeToAgePq }: Security
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
           {report.checks.map((item) => {
             const isCopied = copiedId === item.id;
+            const visibleActions = (item.actions || []).filter((action) => {
+              if (action.kind === 'upgrade-age-pq' && !onUpgradeToAgePq) return false;
+              if (action.kind === 'open-identity-manager' && !onOpenIdentityManager) return false;
+              return true;
+            });
+
             return (
               <Box
                 key={item.id}
@@ -250,7 +480,31 @@ export default function SecurityPostureCard({ open, onUpgradeToAgePq }: Security
                   </Typography>
                 )}
 
-                {item.id === 'crypto-algorithms' &&
+                {visibleActions.length > 0 && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.5 }}>
+                    {visibleActions.map((action) => {
+                      const isBusy = busyActionId === action.id;
+                      const isAnotherBusy = busyActionId !== null && !isBusy;
+                      return (
+                        <Button
+                          key={action.id}
+                          size="small"
+                          variant={action.variant || 'outlined'}
+                          color="primary"
+                          disabled={isBusy || isAnotherBusy}
+                          startIcon={isBusy ? <CircularProgress size={14} /> : renderActionIcon(action)}
+                          onClick={() => handleRunAction(action)}
+                          sx={{ textTransform: 'none', borderRadius: '8px' }}
+                        >
+                          {action.label}
+                        </Button>
+                      );
+                    })}
+                  </Box>
+                )}
+
+                {visibleActions.length === 0 &&
+                  item.id === 'crypto-algorithms' &&
                   item.statusLabel === 'Classical' &&
                   onUpgradeToAgePq && (
                     <Box sx={{ mt: 0.5 }}>
@@ -270,6 +524,88 @@ export default function SecurityPostureCard({ open, onUpgradeToAgePq }: Security
           })}
         </Box>
       )}
+
+      <Dialog
+        open={touchDialogOpen}
+        onClose={handleCloseTouchDialog}
+        maxWidth="xs"
+        fullWidth
+        data-testid="yubikey-touch-dialog"
+      >
+        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
+          Require YubiKey Touch on Decrypt
+        </DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
+          <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
+            Enter your YubiKey OpenPGP <strong>Admin PIN</strong> to enforce physical touch before decryption. Your PIN is sent only to <code>ykman</code> and is never stored or logged.
+          </Typography>
+
+          <RadioGroup
+            value={touchPolicy}
+            onChange={(e) => setTouchPolicy(e.target.value as 'on' | 'fixed')}
+          >
+            <FormControlLabel
+              value="on"
+              control={<Radio size="small" />}
+              label={
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 500 }}>On (recommended)</Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
+                    Requires touch for each decrypt; can be changed later with your Admin PIN.
+                  </Typography>
+                </Box>
+              }
+            />
+            <FormControlLabel
+              value="fixed"
+              control={<Radio size="small" />}
+              label={
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 500 }}>Fixed (permanent)</Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
+                    Cannot be lowered without deleting/resetting the OpenPGP key.
+                  </Typography>
+                </Box>
+              }
+            />
+          </RadioGroup>
+
+          <TextField
+            size="small"
+            type="password"
+            label="OpenPGP Admin PIN"
+            value={adminPin}
+            onChange={(e) => setAdminPin(e.target.value)}
+            autoFocus
+            autoComplete="off"
+            disabled={touchSubmitting}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && adminPin.length >= 6 && !touchSubmitting) {
+                handleSubmitTouchPolicy();
+              }
+            }}
+          />
+
+          {touchError && (
+            <Alert severity="error" sx={{ py: 0.25 }}>
+              <Typography variant="caption">{touchError}</Typography>
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={handleCloseTouchDialog} variant="outlined" disabled={touchSubmitting}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={touchSubmitting || adminPin.length < 6}
+            startIcon={touchSubmitting ? <CircularProgress size={14} /> : undefined}
+            onClick={handleSubmitTouchPolicy}
+          >
+            Apply Touch Policy
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

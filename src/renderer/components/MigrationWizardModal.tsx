@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Box,
   Button,
   Checkbox,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -22,6 +23,8 @@ import {
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUserOutlined';
 import WarningIcon from '@mui/icons-material/WarningAmberOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
+import DownloadIcon from '@mui/icons-material/DownloadOutlined';
+import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
@@ -30,6 +33,10 @@ import type {
   VcsCapabilities,
   VcsKind,
 } from '../../main/core/types';
+import type { InstallableToolId } from '../../main/toolInstaller';
+
+const AGE_RELEASES_URL = 'https://github.com/FiloSottile/age/releases/latest';
+const JJ_RELEASES_URL = 'https://github.com/jj-vcs/jj/releases/latest';
 
 export interface MigrationWizardModalProps {
   open: boolean;
@@ -89,6 +96,22 @@ export default function MigrationWizardModal({
   const [error, setError] = useState('');
   const [isMigrating, setIsMigrating] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [installingTool, setInstallingTool] = useState<InstallableToolId | null>(null);
+
+  const loadCapabilities = useCallback(() => {
+    if (!window.vault?.getVcsCapabilities) {
+      return;
+    }
+    window.vault
+      .getVcsCapabilities()
+      .then((caps) => {
+        setCapabilities(caps);
+        setVcs(caps.jjInstalled ? 'jj' : 'git');
+      })
+      .catch(() => {
+        setVcs('git');
+      });
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -111,19 +134,29 @@ export default function MigrationWizardModal({
     const sourceDesc = gopassVaults.find((v) => v.id === defaultSource);
     setTargetAlias(sourceDesc ? `${sourceDesc.alias}-pq` : 'personal-pq');
     setTargetKind('void-native');
+    loadCapabilities();
+  }, [open, initialSourceVaultId, loadCapabilities]);
 
-    if (window.vault?.getVcsCapabilities) {
-      window.vault
-        .getVcsCapabilities()
-        .then((caps) => {
-          setCapabilities(caps);
-          setVcs(caps.jjInstalled ? 'jj' : 'git');
-        })
-        .catch(() => {
-          setVcs('git');
-        });
+  const handleInstallTool = async (toolId: InstallableToolId, fallbackUrl: string) => {
+    if (!window.security?.installTool) {
+      await window.windowControl?.openExternal(fallbackUrl);
+      return;
     }
-  }, [open, initialSourceVaultId]);
+    setInstallingTool(toolId);
+    setError('');
+    try {
+      const res = await window.security.installTool(toolId);
+      if (!res.ok) {
+        setError(res.error || `Failed to install ${toolId}.`);
+        return;
+      }
+      loadCapabilities();
+    } catch (err: any) {
+      setError(err?.message || `Failed to install ${toolId}.`);
+    } finally {
+      setInstallingTool(null);
+    }
+  };
 
   useEffect(() => {
     if (!open || !window.vault?.onMigrationProgress) {
@@ -314,6 +347,48 @@ export default function MigrationWizardModal({
               )}
             </TextField>
 
+            {capabilities && (!capabilities.ageAvailable || !capabilities.ageSupportsPQ) && (
+              <Alert
+                severity="warning"
+                action={
+                  <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
+                    <Button
+                      size="small"
+                      color="inherit"
+                      variant="outlined"
+                      disabled={installingTool !== null}
+                      startIcon={
+                        installingTool === 'age' ? (
+                          <CircularProgress size={14} />
+                        ) : (
+                          <DownloadIcon fontSize="small" />
+                        )
+                      }
+                      onClick={() => handleInstallTool('age', AGE_RELEASES_URL)}
+                      sx={{ textTransform: 'none', borderRadius: '8px' }}
+                    >
+                      {capabilities.ageAvailable ? 'Upgrade age' : 'Install age'}
+                    </Button>
+                    <Button
+                      size="small"
+                      color="inherit"
+                      endIcon={<OpenInNewIcon fontSize="small" />}
+                      onClick={() => window.windowControl?.openExternal(AGE_RELEASES_URL)}
+                      sx={{ textTransform: 'none' }}
+                    >
+                      Download Page
+                    </Button>
+                  </Box>
+                }
+              >
+                <Typography variant="caption">
+                  {capabilities.ageAvailable
+                    ? `age${capabilities.ageVersion ? ` v${capabilities.ageVersion}` : ''} does not support post-quantum (age1pq1...) keys. Upgrade to age v1.3+.`
+                    : 'age is required to migrate to an Age PQ vault.'}
+                </Typography>
+              </Alert>
+            )}
+
             <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
               <TextField
                 select
@@ -327,24 +402,54 @@ export default function MigrationWizardModal({
                 <MenuItem value="age-git">Age Git (Age PQ)</MenuItem>
               </TextField>
 
-              <TextField
-                select
-                size="small"
-                label="Version Control"
-                value={vcs}
-                onChange={(e) => setVcs(e.target.value as VcsKind)}
-                helperText={
-                  capabilities && !capabilities.jjInstalled
-                    ? 'jj not detected — falling back to git'
-                    : 'Default: jj (Jujutsu)'
-                }
-                sx={{ flex: 1, minWidth: 160 }}
-              >
-                <MenuItem value="jj" disabled={capabilities ? !capabilities.jjInstalled : false}>
-                  jj (Jujutsu)
-                </MenuItem>
-                <MenuItem value="git">git</MenuItem>
-              </TextField>
+              <Box sx={{ flex: 1, minWidth: 160, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                <TextField
+                  select
+                  size="small"
+                  label="Version Control"
+                  value={vcs}
+                  onChange={(e) => setVcs(e.target.value as VcsKind)}
+                  helperText={
+                    capabilities && !capabilities.jjInstalled
+                      ? 'jj not detected — falling back to git'
+                      : 'Default: jj (Jujutsu)'
+                  }
+                >
+                  <MenuItem value="jj" disabled={capabilities ? !capabilities.jjInstalled : false}>
+                    jj (Jujutsu)
+                  </MenuItem>
+                  <MenuItem value="git">git</MenuItem>
+                </TextField>
+                {capabilities && !capabilities.jjInstalled && (
+                  <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                    <Button
+                      size="small"
+                      variant="text"
+                      disabled={installingTool !== null}
+                      startIcon={
+                        installingTool === 'jj' ? (
+                          <CircularProgress size={12} />
+                        ) : (
+                          <DownloadIcon fontSize="small" />
+                        )
+                      }
+                      onClick={() => handleInstallTool('jj', JJ_RELEASES_URL)}
+                      sx={{ textTransform: 'none', py: 0, px: 0.5, fontSize: '0.72rem' }}
+                    >
+                      Install jj
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="text"
+                      endIcon={<OpenInNewIcon sx={{ fontSize: 13 }} />}
+                      onClick={() => window.windowControl?.openExternal(JJ_RELEASES_URL)}
+                      sx={{ textTransform: 'none', py: 0, px: 0.5, fontSize: '0.72rem' }}
+                    >
+                      Download jj
+                    </Button>
+                  </Box>
+                )}
+              </Box>
             </Box>
 
             <TextField
