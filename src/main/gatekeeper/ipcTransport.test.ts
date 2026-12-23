@@ -24,7 +24,9 @@ function makeTestEndpoint(): string {
 function sendRaw(endpoint: string, data: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const sock = net.createConnection(endpoint, () => {
-      sock.write(data);
+      if (!sock.destroyed) {
+        sock.write(data);
+      }
     });
     let out = '';
     sock.on('data', (chunk) => {
@@ -32,7 +34,14 @@ function sendRaw(endpoint: string, data: string): Promise<string> {
     });
     sock.on('end', () => resolve(out));
     sock.on('close', () => resolve(out));
-    sock.on('error', reject);
+    sock.on('error', (err: NodeJS.ErrnoException) => {
+      // Server may immediately destroy the socket when peer verification throws/fails.
+      if (err.code === 'EPIPE' || err.code === 'ECONNRESET') {
+        resolve(out);
+        return;
+      }
+      reject(err);
+    });
   });
 }
 
