@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { SeasonalThemeSpec } from './seasonalThemes';
-import type { SeasonalSurface } from './SeasonalEdges';
+import { type SeasonalSurface, surfaceSupportsFrost } from './SeasonalEdges';
 import type { SeasonalActivityState } from './useSeasonalActivity';
 import { FrostDensity, SnowHeightfield, renderFrostFrame } from './frostRenderer';
 
@@ -11,6 +11,7 @@ interface SeasonalCanvasProps {
   activityRef: React.MutableRefObject<SeasonalActivityState>;
   advanceIdle: (dtSeconds: number) => void;
   isForcedIdle: boolean;
+  allowFrost?: boolean;
 }
 
 const SURFACE_SCALE: Record<SeasonalSurface, number> = {
@@ -265,10 +266,12 @@ export default function SeasonalCanvas({
   activityRef,
   advanceIdle,
   isForcedIdle,
+  allowFrost,
 }: SeasonalCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const forcedIdleRef = useRef<boolean>(isForcedIdle);
   forcedIdleRef.current = isForcedIdle;
+  const frostEnabled = allowFrost ?? surfaceSupportsFrost(surface);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -305,7 +308,7 @@ export default function SeasonalCanvas({
     let height = 200;
     let dpr = 1;
     let frostCanvas: HTMLCanvasElement | null = null;
-    const snowField = isSnowTheme ? new SnowHeightfield(width, isCompact) : null;
+    const snowField = isSnowTheme && frostEnabled ? new SnowHeightfield(width, isCompact) : null;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -315,7 +318,7 @@ export default function SeasonalCanvas({
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (isSnowTheme) {
+      if (isSnowTheme && frostEnabled) {
         frostCanvas = renderFrostFrame(width, height, dpr, isDarkMode, isCompact, frostDensity);
         snowField?.resize(width);
       }
@@ -628,7 +631,7 @@ export default function SeasonalCanvas({
         }
       }
 
-      if (prevIdle - idle > 0.06 && burstParticles.length < MAX_BURST_PARTICLES - 3) {
+      if (frostEnabled && prevIdle - idle > 0.06 && burstParticles.length < MAX_BURST_PARTICLES - 3) {
         if (theme.particleKind === 'snow' || theme.particleKind === 'aurora-snow') {
           pushBurstParticle({
             x: rand(width * 0.08, width * 0.92),
@@ -666,7 +669,7 @@ export default function SeasonalCanvas({
       ctx!.clearRect(0, 0, width, height);
 
       // ── 1. Procedural organic dendritic frost frame (snow/winter themes) ──
-      if (isSnowTheme && frostCanvas) {
+      if (isSnowTheme && frostEnabled && frostCanvas) {
         ctx!.save();
         ctx!.setTransform(1, 0, 0, 1, 0, 0);
         ctx!.globalAlpha = Math.max(0.14, Math.min(1, 0.14 + idle * 0.86));
@@ -698,6 +701,7 @@ export default function SeasonalCanvas({
         snowField.update(dt, idle, forcedIdleRef.current);
         snowField.draw(ctx!, width, height, isDarkMode, timeSec);
       } else if (
+        frostEnabled &&
         idle > 0.05 &&
         (theme.particleKind === 'autumn-leaves' ||
           theme.particleKind === 'hearth-leaves' ||
@@ -1143,7 +1147,7 @@ export default function SeasonalCanvas({
       document.removeEventListener('visibilitychange', handleVisibility);
       observer?.disconnect();
     };
-  }, [theme, isDarkMode, surface, activityRef, advanceIdle]);
+  }, [theme, isDarkMode, surface, activityRef, advanceIdle, frostEnabled]);
 
   return (
     <canvas
