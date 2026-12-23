@@ -38,12 +38,18 @@ import BuildIcon from '@mui/icons-material/BuildOutlined';
 import SendIcon from '@mui/icons-material/SwapHorizOutlined';
 import { AppConfig, VoidDropRecord } from '../../main/config';
 import type { FileTokenInfo } from '../../main/fileTokenStore';
+import type {
+  VoidDropRecipientEncryptionMode,
+  VoidDropSenderSignatureLayer,
+} from '../../main/voidDropEnvelope';
 import {
   base64ToBytes,
   bytesToBase64,
   generateAesKeyHex,
   generateSecureId,
-  prepareGpgArtifacts,
+  inspectAgeRecipientInput,
+  prepareRecipientEncryption,
+  utf8ToBase64,
 } from '../utils/voidDropCrypto';
 import {
   DEFAULT_SIGNALING_URL,
@@ -83,6 +89,11 @@ function stripDropSecretsForConfig(d: VoidDropRecord): VoidDropRecord {
   if (d.gpgSign !== undefined) meta.gpgSign = d.gpgSign;
   if (d.gpgEncrypt !== undefined) meta.gpgEncrypt = d.gpgEncrypt;
   if (d.recipientKeyId !== undefined) meta.recipientKeyId = d.recipientKeyId;
+  if (d.envelopeVersion !== undefined) meta.envelopeVersion = d.envelopeVersion;
+  if (d.recipientEncryptionMode !== undefined) {
+    meta.recipientEncryptionMode = d.recipientEncryptionMode;
+  }
+  if (d.signatureAlgorithm !== undefined) meta.signatureAlgorithm = d.signatureAlgorithm;
   if (d.maxAccess !== undefined) meta.maxAccess = d.maxAccess;
   if (d.accessCount !== undefined) meta.accessCount = d.accessCount;
   if (d.consumedAt !== undefined) meta.consumedAt = d.consumedAt;
@@ -98,7 +109,9 @@ function clearDropSecretsInMemory(d: ActiveDrop): ActiveDrop {
     aesKeyHex: undefined,
     url: undefined,
     preparedGpgPayload: undefined,
+    preparedEncryptedPayload: undefined,
     signature: undefined,
+    senderSignature: undefined,
     filePath: undefined,
     fileToken: undefined,
   };
@@ -129,7 +142,8 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const [file, setFile] = useState<File | null>(null);
   const [selectedFileToken, setSelectedFileToken] = useState<FileTokenInfo | null>(null);
   const [gpgSign, setGpgSign] = useState(false);
-  const [gpgEncrypt, setGpgEncrypt] = useState(false);
+  const [recipientEncryptionMode, setRecipientEncryptionMode] = useState<'none' | 'age' | 'openpgp'>('none');
+  const [ageRecipient, setAgeRecipient] = useState('');
   const [gpgKeys, setGpgKeys] = useState<Array<{ keyId: string; uid: string }>>([]);
   const [recipientKeyId, setRecipientKeyId] = useState('');
   const [activeDrops, setActiveDrops] = useState<ActiveDrop[]>([]);
@@ -391,8 +405,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     };
   }, [signalingDbUrl, signalingApiKey, iceServersKey, getOrCreateManager]);
 
-  // Fetch GPG keys on mount
+  // Fetch legacy OpenPGP recipient keys only when OpenPGP mode is explicitly chosen
   useEffect(() => {
+    if (recipientEncryptionMode !== 'openpgp') return;
     if (window.gpg?.listKeys) {
       window.gpg
         .listKeys()
@@ -404,7 +419,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         })
         .catch((err) => console.error('Failed to list GPG keys:', err));
     }
-  }, []);
+  }, [recipientEncryptionMode]);
 
   const cleanupRemoteDrops = useCallback(
     (drops: ActiveDrop[]) => {
@@ -905,16 +920,50 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         }
       }
 
-      // Pre-compute GPG artifacts ONCE before registering signaling session
-      const { preparedGpgPayload, signature } = await prepareGpgArtifacts({
+      // Pre-compute recipient encryption via main-process IPC (zero direct window.gpg calls)
+      const recipientResult = await prepareRecipientEncryption({
         isFile,
         text: isFile ? undefined : text,
         fileBytes,
-        gpgSign,
-        gpgEncrypt,
-        recipientKeyId: gpgEncrypt ? recipientKeyId : undefined,
-        gpgApi: window.gpg,
+        mode: recipientEncryptionMode,
+        recipient: recipientEncryptionMode === 'age'
+          ? ageRecipient
+          : recipientEncryptionMode === 'openpgp'
+            ? recipientKeyId
+            : undefined,
+        encryptForRecipientApi: window.voidDrop?.encryptForRecipient,
       });
+
+      const resolvedRecipientMode: VoidDropRecipientEncryptionMode =
+        recipientResult.recipientEncryptionMode;
+      const isOpenPgpEncrypted = resolvedRecipientMode === 'openpgp';
+
+      // Optional legacy OpenPGP detached signature strictly via main-process OpenPgpSigningProvider IPC
+      let signature: string | undefined;
+      let senderSignature: VoidDropSenderSignatureLayer = { algorithm: 'none' };
+      if (gpgSign) {
+        if (!window.voidDrop?.signOpenPgp) {
+          throw new Error('OpenPGP signing bridge is not available.');
+        }
+        const signPayloadBase64 = recipientResult.preparedEncryptedPayload
+          ? isOpenPgpEncrypted && recipientResult.preparedGpgPayload
+            ? utf8ToBase64(recipientResult.preparedGpgPayload)
+            : recipientResult.preparedEncryptedPayload
+          : isFile
+            ? bytesToBase64(fileBytes || new Uint8Array(0))
+            : utf8ToBase64(text);
+
+        const detached = await window.voidDrop.signOpenPgp({
+          payloadBase64: signPayloadBase64,
+        });
+        signature = detached.signature;
+        senderSignature = {
+          algorithm: 'openpgp',
+          signature: detached.signature,
+          ...(detached.keyId ? { keyFingerprint: detached.keyId } : {}),
+          signedAt: detached.createdAt,
+        };
+      }
 
       const created = Date.now();
       const expiresAt = created + lifetime;
@@ -930,12 +979,18 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
         status: 'pending',
         fileToken: activeFileToken?.token,
         text: isFile ? undefined : text,
+        envelopeVersion: 3,
+        recipientEncryptionMode: resolvedRecipientMode,
+        recipientAddress: recipientResult.recipientAddress,
+        preparedEncryptedPayload: recipientResult.preparedEncryptedPayload,
+        signatureAlgorithm: gpgSign ? 'openpgp' : 'none',
+        senderSignature: gpgSign ? senderSignature : undefined,
         gpgSign,
-        gpgEncrypt,
-        recipientKeyId: gpgEncrypt ? recipientKeyId : undefined,
+        gpgEncrypt: isOpenPgpEncrypted,
+        recipientKeyId: isOpenPgpEncrypted ? recipientKeyId : undefined,
         aesKeyHex,
         signature,
-        preparedGpgPayload,
+        preparedGpgPayload: recipientResult.preparedGpgPayload,
         maxAccess,
         accessCount: 0,
       };
@@ -1096,6 +1151,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     );
   };
 
+  const ageRecipientInfo = inspectAgeRecipientInput(ageRecipient);
   const hasActiveOrFailedDrops = activeDrops.some((d) => d.status !== 'consumed');
   const nowTs = Date.now();
   const hasFinishedOrExpiredDrops = activeDrops.some(
@@ -1190,12 +1246,16 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                             <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-all', color: 'var(--color-on-surface)' }}>
                               {drop.name}
                             </Typography>
-                            {drop.gpgSign && (
+                            {(drop.gpgSign || (drop.signatureAlgorithm && drop.signatureAlgorithm !== 'none')) && (
                               <Chip label="Signed" size="small" sx={{ height: 18, fontSize: '10px' }} />
                             )}
-                            {drop.gpgEncrypt && (
+                            {drop.recipientEncryptionMode === 'age-pq' ? (
+                              <Chip label="age PQ" size="small" color="primary" sx={{ height: 18, fontSize: '10px' }} />
+                            ) : drop.recipientEncryptionMode === 'age' ? (
+                              <Chip label="age" size="small" color="primary" sx={{ height: 18, fontSize: '10px' }} />
+                            ) : (drop.gpgEncrypt || drop.recipientEncryptionMode === 'openpgp') ? (
                               <Chip label="GPG" size="small" color="secondary" sx={{ height: 18, fontSize: '10px' }} />
-                            )}
+                            ) : null}
                           </Box>
                           <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block' }}>
                             {getDropSubtitle(drop)}
@@ -1605,49 +1665,67 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               </Select>
             </FormControl>
 
-            <FormControlLabel
-              control={
-                <Switch
-                  size="small"
-                  checked={gpgSign}
-                  onChange={(e) => setGpgSign(e.target.checked)}
-                />
-              }
-              label={
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 500 }}>Sign payload with GPG key</Typography>
-                  <Typography variant="caption" sx={{ color: 'var(--color-outline)', display: 'block' }}>
-                    Attaches verifiable detached armored GnuPG signature
-                  </Typography>
-                </Box>
-              }
-            />
+            <FormControl fullWidth size="small" sx={{ mb: 0.5 }}>
+              <InputLabel id="recipient-encryption-mode-label">Recipient Encryption</InputLabel>
+              <Select
+                labelId="recipient-encryption-mode-label"
+                value={recipientEncryptionMode}
+                label="Recipient Encryption"
+                onChange={(e) => setRecipientEncryptionMode(e.target.value as 'none' | 'age' | 'openpgp')}
+                sx={{ borderRadius: '12px' }}
+              >
+                <MenuItem value="none">Link Key Only (AES-256-GCM)</MenuItem>
+                <MenuItem value="age">age / age1pq1... (Recommended)</MenuItem>
+                <MenuItem value="openpgp">OpenPGP (Legacy)</MenuItem>
+              </Select>
+            </FormControl>
 
-            <FormControlLabel
-              control={
-                <Switch
+            {recipientEncryptionMode === 'age' && (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mb: 0.5 }}>
+                <TextField
                   size="small"
-                  checked={gpgEncrypt}
-                  onChange={(e) => setGpgEncrypt(e.target.checked)}
+                  fullWidth
+                  label="Recipient age Public Key"
+                  placeholder="age1... or age1pq1..."
+                  value={ageRecipient}
+                  onChange={(e) => setAgeRecipient(e.target.value)}
+                  error={ageRecipient.trim().length > 0 && !ageRecipientInfo.valid}
+                  helperText={
+                    ageRecipient.trim().length > 0 && !ageRecipientInfo.valid
+                      ? 'Enter a valid bech32 age1... or post-quantum age1pq1... recipient key.'
+                      : 'Encrypts payload with age before P2P AES-256-GCM transport. No GPG required.'
+                  }
+                  InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '12px', borderRadius: '12px' } }}
                 />
-              }
-              label={
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 500 }}>Encrypt with recipient's public key</Typography>
-                  <Typography variant="caption" sx={{ color: 'var(--color-outline)', display: 'block' }}>
-                    Requires GPG key decryption at recipient side
-                  </Typography>
-                </Box>
-              }
-            />
+                {ageRecipientInfo.valid && (
+                  <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
+                    {ageRecipientInfo.isPostQuantum ? (
+                      <Chip
+                        size="small"
+                        color="primary"
+                        label="Post-Quantum (age1pq1...)"
+                        sx={{ height: 22, fontSize: '11px', fontWeight: 600 }}
+                      />
+                    ) : (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label="age (X25519)"
+                        sx={{ height: 22, fontSize: '11px' }}
+                      />
+                    )}
+                  </Box>
+                )}
+              </Box>
+            )}
 
-            {gpgEncrypt && (
-              <FormControl fullWidth size="small" sx={{ mt: 1 }}>
-                <InputLabel id="gpg-recipient-label">Recipient Public Key</InputLabel>
+            {recipientEncryptionMode === 'openpgp' && (
+              <FormControl fullWidth size="small" sx={{ mb: 0.5 }}>
+                <InputLabel id="gpg-recipient-label">Recipient Public Key (Legacy OpenPGP)</InputLabel>
                 <Select
                   labelId="gpg-recipient-label"
                   value={recipientKeyId}
-                  label="Recipient Public Key"
+                  label="Recipient Public Key (Legacy OpenPGP)"
                   onChange={(e) => setRecipientKeyId(e.target.value)}
                   sx={{ borderRadius: '12px' }}
                 >
@@ -1663,6 +1741,24 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                 </Select>
               </FormControl>
             )}
+
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={gpgSign}
+                  onChange={(e) => setGpgSign(e.target.checked)}
+                />
+              }
+              label={
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 500 }}>Sign payload with OpenPGP key (Legacy)</Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-outline)', display: 'block' }}>
+                    Attaches verifiable detached armored OpenPGP signature
+                  </Typography>
+                </Box>
+              }
+            />
           </Box>
 
           <Divider sx={{ borderColor: 'var(--glass-border)' }} />
@@ -1671,7 +1767,12 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
           <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
             <Button
               variant="contained"
-              disabled={isGenerating || (mode === 'text' ? !text.trim() : (!file && !selectedFileToken))}
+              disabled={
+                isGenerating ||
+                (mode === 'text' ? !text.trim() : (!file && !selectedFileToken)) ||
+                (recipientEncryptionMode === 'age' && !ageRecipientInfo.valid) ||
+                (recipientEncryptionMode === 'openpgp' && !recipientKeyId.trim())
+              }
               onClick={generateDrop}
               startIcon={isGenerating ? <CircularProgress size={16} color="inherit" /> : <SendIcon />}
               sx={{ px: 4, height: '40px' }}

@@ -454,6 +454,14 @@ describe('Preload Bridge', () => {
     await voidDropExposed.getFileBytesBase64('s1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('void-drop:get-file-bytes', 's1');
 
+    const encryptReq = { payloadBase64: 'YWJj', mode: 'age-pq', recipient: 'age1pq1qqqqqqqqqqqqqqqq' };
+    await voidDropExposed.encryptForRecipient(encryptReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:encrypt-recipient', encryptReq);
+
+    const signReq = { payloadBase64: 'YWJj', keyId: 'ABCD1234' };
+    await voidDropExposed.signOpenPgp(signReq);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('voidDrop:sign-openpgp', signReq);
+
     const unsub = voidDropExposed.onChanged(vi.fn());
     expect(ipcRenderer.on).toHaveBeenCalledWith('void-drop:changed', expect.any(Function));
     unsub();
