@@ -334,4 +334,104 @@ describe('VaultRegistry', () => {
 
     consoleErrorSpy.mockRestore();
   });
+
+  it('emits non-secret audit events on read, write, binary ops, and policy denials and isolates hook errors', async () => {
+    const events: any[] = [];
+    const registry = new VaultRegistry({
+      onAuditEvent: (event) => {
+        events.push(event);
+      },
+    });
+    const rw = makeMockBackend('work');
+    const ro = makeMockBackend('archive');
+    registry.register(rw);
+    registry.register(ro, { readOnly: true });
+
+    const ctx: AccessContext = { caller: 'dashboard', callerPid: 9001, userInitiated: true };
+    const entry = await registry.getEntry('work', 'work-entry', ctx);
+    await registry.putEntry('work', entry, ctx);
+    await registry.deleteEntry('work', 'work-entry', ctx);
+    await registry.readBinaryStream('work', 'bin/file', ctx);
+    await registry.writeBinaryStream('work', 'bin/file', Readable.from([Buffer.from('secret-bin')]), ctx);
+
+    await expect(registry.putEntry('archive', entry, ctx)).rejects.toThrow(PolicyViolationError);
+
+    expect(events).toEqual([
+      {
+        eventType: 'vault_read',
+        decision: 'approved',
+        vaultId: 'work',
+        targetHandle: 'void://work/work/work',
+        caller: 'dashboard',
+        callerPid: 9001,
+        operation: 'get',
+      },
+      {
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId: 'work',
+        targetHandle: 'void://work/work/work',
+        caller: 'dashboard',
+        callerPid: 9001,
+        operation: 'put',
+      },
+      {
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId: 'work',
+        targetHandle: 'void://work/work-entry',
+        caller: 'dashboard',
+        callerPid: 9001,
+        operation: 'delete',
+      },
+      {
+        eventType: 'vault_read',
+        decision: 'approved',
+        vaultId: 'work',
+        targetHandle: 'void://work/bin/file',
+        caller: 'dashboard',
+        callerPid: 9001,
+        operation: 'read_binary',
+      },
+      {
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId: 'work',
+        targetHandle: 'void://work/bin/file',
+        caller: 'dashboard',
+        callerPid: 9001,
+        operation: 'write_binary',
+      },
+      {
+        eventType: 'policy_deny',
+        decision: 'denied',
+        vaultId: 'archive',
+        targetHandle: 'void://archive/work/work',
+        caller: 'dashboard',
+        callerPid: 9001,
+        operation: 'put',
+        errorCode: 'POLICY_VIOLATION',
+      },
+    ]);
+
+    // Never leak secret or body into audit events
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('s3cr3t');
+    expect(serialized).not.toContain('secret-bin');
+
+    // Isolate synchronous and async hook failures so vault operations never break
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    registry.setAuditHook(() => {
+      throw new Error('sync hook failure');
+    });
+    await expect(registry.getEntry('work', 'work-entry', ctx)).resolves.toMatchObject({ id: 'work-entry' });
+
+    registry.setAuditHook(async () => {
+      throw new Error('async hook failure');
+    });
+    await expect(registry.getEntry('work', 'work-entry', ctx)).resolves.toMatchObject({ id: 'work-entry' });
+    await Promise.resolve();
+    expect(consoleErrorSpy).toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
+  });
 });

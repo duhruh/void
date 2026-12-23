@@ -19,6 +19,13 @@ import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 import type { SecretField } from '../main/clipboardSecurity';
 import type {
+  AuditChainVerificationResult,
+  AuditLogEntry,
+  AuditQueryFilter,
+  AuditRotationResult,
+  AuditStats,
+} from '../main/gatekeeper/auditLog';
+import type {
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
@@ -175,6 +182,21 @@ declare global {
       clear(): Promise<number>;
       getFileBytesBase64?(sessionId: string): Promise<string | null>;
       onChanged(callback: (drops: VoidDropRecord[]) => void): () => void;
+    };
+    audit?: {
+      query(filter?: AuditQueryFilter): Promise<AuditLogEntry[]>;
+      verify(): Promise<AuditChainVerificationResult>;
+      export(): Promise<{
+        ok: boolean;
+        canceled?: boolean;
+        filePath?: string;
+        entryCount?: number;
+        verification?: AuditChainVerificationResult;
+        exportedAt?: string;
+        error?: string;
+      }>;
+      rotate(): Promise<AuditRotationResult>;
+      getStats(): Promise<AuditStats>;
     };
   }
 }

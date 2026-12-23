@@ -1035,4 +1035,36 @@ describe('Main Process Entry', () => {
       })
     ).rejects.toThrow(/At least one valid age recipient/i);
   });
+
+  it('registers audit:* IPC handlers and exports via save dialog without accepting renderer paths', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+
+    expect(handlers.has('audit:query')).toBe(true);
+    expect(handlers.has('audit:verify')).toBe(true);
+    expect(handlers.has('audit:export')).toBe(true);
+    expect(handlers.has('audit:rotate')).toBe(true);
+    expect(handlers.has('audit:stats')).toBe(true);
+
+    const verifyResult = await handlers.get('audit:verify')!({});
+    expect(verifyResult).toHaveProperty('valid');
+    expect(verifyResult).toHaveProperty('totalEntries');
+
+    const stats = await handlers.get('audit:stats')!({});
+    expect(stats).toHaveProperty('fileSizeBytes');
+    expect(stats).toHaveProperty('chainValid');
+
+    const exportFilePath = path.join(os.tmpdir(), `void-audit-export-test-${Date.now()}.jsonl`);
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePath: exportFilePath,
+    } as any);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce({ id: 1 } as any);
+
+    const exportResult = await handlers.get('audit:export')!({ sender: {} });
+    expect(dialog.showSaveDialog).toHaveBeenCalled();
+    expect(exportResult.ok).toBe(true);
+    expect(exportResult.filePath).toBe(exportFilePath);
+
+    await fs.promises.rm(exportFilePath, { force: true });
+  });
 });

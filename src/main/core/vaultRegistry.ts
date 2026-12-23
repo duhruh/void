@@ -12,6 +12,23 @@ import type {
 
 export const VAULT_HANDLE_SCHEME = 'void://';
 
+export interface VaultAuditEvent {
+  eventType: 'vault_read' | 'vault_write' | 'policy_deny';
+  decision: 'approved' | 'denied' | 'error';
+  vaultId: string;
+  targetHandle: string;
+  caller?: string;
+  callerPid?: number;
+  operation: 'get' | 'put' | 'delete' | 'read_binary' | 'write_binary';
+  errorCode?: string;
+}
+
+export type VaultAuditHook = (event: VaultAuditEvent) => void | Promise<void>;
+
+export interface VaultRegistryOptions {
+  onAuditEvent?: VaultAuditHook;
+}
+
 export interface VaultRegisterOptions {
   alias?: string;
   isDefault?: boolean;
@@ -127,6 +144,15 @@ function validateEntryPath(entryPath: string): void {
 export class VaultRegistry {
   private readonly vaults = new Map<string, RegisteredVault>();
   private defaultVaultId: string | null = null;
+  private onAuditEvent?: VaultAuditHook;
+
+  constructor(options: VaultRegistryOptions = {}) {
+    this.onAuditEvent = options.onAuditEvent;
+  }
+
+  setAuditHook(hook: VaultAuditHook | undefined): void {
+    this.onAuditEvent = hook;
+  }
 
   register(backend: VaultBackend, options: VaultRegisterOptions = {}): void {
     validateVaultId(backend.id);
@@ -267,23 +293,67 @@ export class VaultRegistry {
   }
 
   async getEntry(vaultId: string, id: string, ctx: AccessContext = {}): Promise<VaultEntry> {
-    const backend = this.get(vaultId);
-    const entry = await backend.get(id, ctx);
-    return {
-      ...entry,
-      vaultId,
-      handle: this.tryFormatHandle(vaultId, entry.path || entry.id),
-    };
+    try {
+      const backend = this.get(vaultId);
+      const entry = await backend.get(id, ctx);
+      const handle = this.tryFormatHandle(vaultId, entry.path || entry.id);
+      this.emitAudit({
+        eventType: 'vault_read',
+        decision: 'approved',
+        vaultId,
+        targetHandle: handle ?? this.buildFallbackHandle(vaultId, id),
+        caller: ctx.caller,
+        callerPid: ctx.callerPid,
+        operation: 'get',
+      });
+      return {
+        ...entry,
+        vaultId,
+        handle,
+      };
+    } catch (err) {
+      this.emitAuditError('vault_read', vaultId, id, ctx, 'get', err);
+      throw err;
+    }
   }
 
   async putEntry(vaultId: string, entry: VaultEntry, ctx: AccessContext = {}): Promise<void> {
-    const record = this.getWritableRecord(vaultId);
-    await record.backend.put(entry, ctx);
+    const logicalId = entry.path || entry.id;
+    try {
+      const record = this.getWritableRecord(vaultId);
+      await record.backend.put(entry, ctx);
+      this.emitAudit({
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId,
+        targetHandle: this.tryFormatHandle(vaultId, logicalId) ?? this.buildFallbackHandle(vaultId, logicalId),
+        caller: ctx.caller,
+        callerPid: ctx.callerPid,
+        operation: 'put',
+      });
+    } catch (err) {
+      this.emitAuditError('vault_write', vaultId, logicalId, ctx, 'put', err);
+      throw err;
+    }
   }
 
   async deleteEntry(vaultId: string, id: string, ctx: AccessContext = {}): Promise<void> {
-    const record = this.getWritableRecord(vaultId);
-    await record.backend.delete(id, ctx);
+    try {
+      const record = this.getWritableRecord(vaultId);
+      await record.backend.delete(id, ctx);
+      this.emitAudit({
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId,
+        targetHandle: this.tryFormatHandle(vaultId, id) ?? this.buildFallbackHandle(vaultId, id),
+        caller: ctx.caller,
+        callerPid: ctx.callerPid,
+        operation: 'delete',
+      });
+    } catch (err) {
+      this.emitAuditError('vault_write', vaultId, id, ctx, 'delete', err);
+      throw err;
+    }
   }
 
   async readBinaryStream(
@@ -291,8 +361,23 @@ export class VaultRegistry {
     id: string,
     ctx: AccessContext = {}
   ): Promise<NodeJS.ReadableStream> {
-    const backend = this.get(vaultId);
-    return backend.readBinaryStream(id, ctx);
+    try {
+      const backend = this.get(vaultId);
+      const stream = await backend.readBinaryStream(id, ctx);
+      this.emitAudit({
+        eventType: 'vault_read',
+        decision: 'approved',
+        vaultId,
+        targetHandle: this.tryFormatHandle(vaultId, id) ?? this.buildFallbackHandle(vaultId, id),
+        caller: ctx.caller,
+        callerPid: ctx.callerPid,
+        operation: 'read_binary',
+      });
+      return stream;
+    } catch (err) {
+      this.emitAuditError('vault_read', vaultId, id, ctx, 'read_binary', err);
+      throw err;
+    }
   }
 
   async writeBinaryStream(
@@ -301,8 +386,22 @@ export class VaultRegistry {
     stream: NodeJS.ReadableStream,
     ctx: AccessContext = {}
   ): Promise<void> {
-    const record = this.getWritableRecord(vaultId);
-    await record.backend.writeBinaryStream(id, stream, ctx);
+    try {
+      const record = this.getWritableRecord(vaultId);
+      await record.backend.writeBinaryStream(id, stream, ctx);
+      this.emitAudit({
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId,
+        targetHandle: this.tryFormatHandle(vaultId, id) ?? this.buildFallbackHandle(vaultId, id),
+        caller: ctx.caller,
+        callerPid: ctx.callerPid,
+        operation: 'write_binary',
+      });
+    } catch (err) {
+      this.emitAuditError('vault_write', vaultId, id, ctx, 'write_binary', err);
+      throw err;
+    }
   }
 
   async sync(vaultId?: string): Promise<void> {
@@ -360,5 +459,51 @@ export class VaultRegistry {
     } catch {
       return undefined;
     }
+  }
+
+  private buildFallbackHandle(vaultId: string, id: string): string {
+    return `${VAULT_HANDLE_SCHEME}${vaultId}/${id}`;
+  }
+
+  private emitAudit(event: VaultAuditEvent): void {
+    const hook = this.onAuditEvent;
+    if (!hook) return;
+    try {
+      const maybePromise = hook(event);
+      if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+        (maybePromise as Promise<void>).catch((err) => {
+          console.error('Vault audit hook rejected:', err);
+        });
+      }
+    } catch (err) {
+      console.error('Vault audit hook threw:', err);
+    }
+  }
+
+  private emitAuditError(
+    fallbackEventType: 'vault_read' | 'vault_write',
+    vaultId: string,
+    id: string,
+    ctx: AccessContext,
+    operation: VaultAuditEvent['operation'],
+    err: unknown
+  ): void {
+    const isPolicy = err instanceof PolicyViolationError;
+    const errorCode =
+      err instanceof VaultError
+        ? err.code
+        : err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : undefined;
+    this.emitAudit({
+      eventType: isPolicy ? 'policy_deny' : fallbackEventType,
+      decision: isPolicy ? 'denied' : 'error',
+      vaultId,
+      targetHandle: this.tryFormatHandle(vaultId, id) ?? this.buildFallbackHandle(vaultId, id),
+      caller: ctx.caller,
+      callerPid: ctx.callerPid,
+      operation,
+      ...(errorCode ? { errorCode } : {}),
+    });
   }
 }

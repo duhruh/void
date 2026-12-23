@@ -912,4 +912,47 @@ describe('Dashboard Component', () => {
     expect(screen.getByDisplayValue('unsaved-user')).toBeInTheDocument();
     expect((screen.getByDisplayValue('mypassword123') as HTMLInputElement).type).toBe('password');
   });
+
+  it('switches to Activity Log view and suppresses Ctrl+N shortcut while on audit tab', async () => {
+    const openQuickCreate = vi.fn();
+    window.windowControl = {
+      ...(window.windowControl || {}),
+      openQuickCreate,
+      onDashboardAction: vi.fn(() => vi.fn()),
+    } as any;
+    window.audit = {
+      query: vi.fn().mockResolvedValue([]),
+      verify: vi.fn().mockResolvedValue({ valid: true, totalEntries: 0, lastHash: '0'.repeat(64) }),
+      export: vi.fn().mockResolvedValue({ ok: true }),
+      rotate: vi.fn().mockResolvedValue({
+        archivePath: '/tmp/a.jsonl',
+        archiveFileName: 'a.jsonl',
+        archivedEntries: 0,
+        checkpointHash: '0'.repeat(64),
+        rotatedAt: new Date().toISOString(),
+      }),
+      getStats: vi.fn().mockResolvedValue({
+        totalEntries: 0,
+        fileSizeBytes: 0,
+        lastEventTimestamp: null,
+        chainValid: true,
+        lastHash: '0'.repeat(64),
+        filePath: '/tmp/audit-log.jsonl',
+      }),
+    };
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Activity Log' }));
+    });
+
+    expect(screen.getByTestId('audit-log-view')).toBeInTheDocument();
+    expect(screen.getByText('Audit Log')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    expect(openQuickCreate).not.toHaveBeenCalled();
+  });
 });

@@ -2,6 +2,7 @@ import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, n
 import { execFile } from 'child_process';
 import { randomBytes } from 'crypto';
 import * as fsPromises from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import { Readable } from 'stream';
 import {
@@ -65,6 +66,14 @@ import {
 } from './gopass';
 import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
 import { VaultRegistry } from './core/vaultRegistry';
+import {
+  AuditLog,
+  DEFAULT_AUDIT_LOG_FILENAME,
+  type AuditDecision,
+  type AuditEventType,
+  type AuditLogInput,
+  type AuditQueryFilter,
+} from './gatekeeper/auditLog';
 import { PolicyViolationError } from './core/errors';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -154,6 +163,49 @@ const fileTokenStore = new FileTokenStore();
 const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const voidDropRamStore = new VoidDropRamStore();
 const vaultRegistry = new VaultRegistry();
+let auditLog: AuditLog | null = null;
+
+function getAuditLog(): AuditLog {
+  if (!auditLog) {
+    const filePath =
+      process.env.VITEST === 'true'
+        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}.jsonl`)
+        : path.join(app.getPath('userData'), DEFAULT_AUDIT_LOG_FILENAME);
+    auditLog = new AuditLog({ filePath });
+  }
+  return auditLog;
+}
+
+function recordAuditEvent(input: AuditLogInput): void {
+  try {
+    void getAuditLog()
+      .append(input)
+      .catch((err) => {
+        console.error('Failed to append audit log entry:', err);
+      });
+  } catch (err) {
+    console.error('Failed to record audit log event:', err);
+  }
+}
+
+vaultRegistry.setAuditHook((event) => {
+  recordAuditEvent({
+    eventType: event.eventType,
+    decision: event.decision,
+    caller: {
+      id: event.caller || 'void-ui',
+      ...(event.callerPid !== undefined ? { pid: event.callerPid } : {}),
+      verified: event.caller !== undefined && event.caller !== 'unknown',
+    },
+    targetHandle: event.targetHandle,
+    touchVerified: false,
+    metadata: {
+      operation: event.operation,
+      vaultId: event.vaultId,
+      ...(event.errorCode ? { errorCode: event.errorCode } : {}),
+    },
+  });
+});
 const openPgpCryptoProvider = new OpenPgpCryptoProvider();
 const openPgpSigningProvider = new OpenPgpSigningProvider();
 const AGE_SECRET_KEY_LINE_RE = /^AGE-SECRET-KEY-/i;
@@ -1206,8 +1258,20 @@ function createPinentryWindow(useDevServer: boolean) {
   pinentryWindow.on('close', (e) => {
     if (pendingPinentryResolve) {
       const resolve = pendingPinentryResolve;
+      const reqSnapshot = activePinentryRequest;
       pendingPinentryResolve = null;
       activePinentryRequest = null;
+      recordAuditEvent({
+        eventType: 'gatekeeper_prompt',
+        caller: { id: 'pinentry-void', verified: true },
+        targetHandle: `pinentry://${reqSnapshot?.action || 'prompt'}`,
+        decision: 'denied',
+        touchVerified: false,
+        metadata: {
+          action: reqSnapshot?.action || 'prompt',
+          reason: 'window_closed',
+        },
+      });
       resolve({ ok: false, errorCode: 83886179, errorMessage: 'Operation cancelled' });
     }
     if (!(app as any).isQuitting && !isPinentryOnly && process.env.E2E_TEST !== 'true') {
@@ -1543,13 +1607,56 @@ function setupIpcHandlers() {
     return listSecrets();
   });
 
-  ipcMain.handle('gopass:show', async (_, secretPath: string) => {
-    return showSecret(secretPath);
+  ipcMain.handle('gopass:show', async (event, secretPath: string) => {
+    const ctx = buildRendererAccessContext(event);
+    try {
+      const data = await showSecret(secretPath);
+      recordAuditEvent({
+        eventType: 'vault_read',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://gopass/${secretPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { operation: 'legacy_show', vaultId: 'gopass' },
+      });
+      return data;
+    } catch (err) {
+      recordAuditEvent({
+        eventType: err instanceof PolicyViolationError ? 'policy_deny' : 'vault_read',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://gopass/${secretPath}`,
+        decision: err instanceof PolicyViolationError ? 'denied' : 'error',
+        touchVerified: false,
+        metadata: { operation: 'legacy_show', vaultId: 'gopass' },
+      });
+      throw err;
+    }
   });
 
-  ipcMain.handle('gopass:insert', async (_, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string) => {
-    assertGopassStoreWritable(secretPath);
-    await insertSecret(secretPath, password, metadata, rawBody);
+  ipcMain.handle('gopass:insert', async (event, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string) => {
+    const ctx = buildRendererAccessContext(event);
+    try {
+      assertGopassStoreWritable(secretPath);
+      await insertSecret(secretPath, password, metadata, rawBody);
+      recordAuditEvent({
+        eventType: 'vault_write',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://gopass/${secretPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { operation: 'legacy_insert', vaultId: 'gopass' },
+      });
+    } catch (err) {
+      recordAuditEvent({
+        eventType: err instanceof PolicyViolationError ? 'policy_deny' : 'vault_write',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://gopass/${secretPath}`,
+        decision: err instanceof PolicyViolationError ? 'denied' : 'error',
+        touchVerified: false,
+        metadata: { operation: 'legacy_insert', vaultId: 'gopass' },
+      });
+      throw err;
+    }
     // If auto_sync is enabled, trigger background sync
     if (currentConfig.gopass_core.auto_sync_on_write) {
       syncSecrets().catch(err => console.error('Sync failed:', err));
@@ -1711,11 +1818,28 @@ function setupIpcHandlers() {
 
   ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
     const resolve = pendingPinentryResolve;
+    const reqSnapshot = activePinentryRequest;
     pendingPinentryResolve = null;
     activePinentryRequest = null;
     if (pinentryWindow && !pinentryWindow.isDestroyed()) {
       pinentryWindow.hide();
     }
+    const decision: AuditDecision = response?.ok
+      ? 'approved'
+      : response?.errorCode === 83886179 || /cancel/i.test(response?.errorMessage || '')
+        ? 'denied'
+        : 'error';
+    recordAuditEvent({
+      eventType: 'gatekeeper_prompt',
+      caller: { id: 'pinentry-void', verified: true },
+      targetHandle: `pinentry://${reqSnapshot?.action || 'prompt'}`,
+      decision,
+      touchVerified: false,
+      metadata: {
+        action: reqSnapshot?.action || 'prompt',
+        ...(response?.errorCode !== undefined ? { errorCode: response.errorCode } : {}),
+      },
+    });
     if (resolve) {
       resolve(response);
     }
@@ -1929,11 +2053,22 @@ function setupIpcHandlers() {
     return true;
   });
 
-  ipcMain.handle('clipboard:write', async (_, text: string, isPassword?: boolean) => {
+  ipcMain.handle('clipboard:write', async (event, text: string, isPassword?: boolean) => {
+    const ctx = buildRendererAccessContext(event);
     await clipboardSecurity.write(text, {
       isSecret: !!isPassword,
       purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
     });
+    if (isPassword) {
+      recordAuditEvent({
+        eventType: 'clipboard_copy',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: 'clipboard:secret',
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { isPassword: true },
+      });
+    }
   });
 
   ipcMain.handle('vault:copy-field', async (event, secretPath: string, field: SecretField, vaultId?: string) => {
@@ -1943,36 +2078,67 @@ function setupIpcHandlers() {
     assertNonEmptyString(secretPath, 'secretPath');
     assertOptionalString(vaultId, 'vaultId');
 
-    let data: { password: string; metadata: Record<string, string>; rawBody: string };
-    const registeredVaults = vaultRegistry.listVaults();
-    if (registeredVaults.length > 0) {
-      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
-      if (!targetVaultId) {
-        throw new Error('No default vault is registered.');
+    const ctx = buildRendererAccessContext(event);
+    let auditVaultId = vaultId || 'gopass';
+    try {
+      let data: { password: string; metadata: Record<string, string>; rawBody: string };
+      const registeredVaults = vaultRegistry.listVaults();
+      if (registeredVaults.length > 0) {
+        const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+        if (!targetVaultId) {
+          throw new Error('No default vault is registered.');
+        }
+        auditVaultId = targetVaultId;
+        const entry = await vaultRegistry.getEntry(
+          targetVaultId,
+          secretPath,
+          ctx
+        );
+        data = {
+          password: entry.secret,
+          metadata: entry.metadata,
+          rawBody: entry.body,
+        };
+      } else {
+        data = await showSecret(secretPath);
       }
-      const entry = await vaultRegistry.getEntry(
-        targetVaultId,
-        secretPath,
-        buildRendererAccessContext(event)
-      );
-      data = {
-        password: entry.secret,
-        metadata: entry.metadata,
-        rawBody: entry.body,
-      };
-    } else {
-      data = await showSecret(secretPath);
-    }
 
-    const value = extractSecretField(data, field);
-    if (!value) {
-      return { ok: true, copied: false };
+      const value = extractSecretField(data, field);
+      if (!value) {
+        recordAuditEvent({
+          eventType: 'clipboard_copy',
+          caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+          targetHandle: `void://${auditVaultId}/${secretPath}`,
+          decision: 'approved',
+          touchVerified: false,
+          metadata: { field, copied: false },
+        });
+        return { ok: true, copied: false };
+      }
+      await clipboardSecurity.write(value, {
+        isSecret: field !== 'username',
+        purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
+      });
+      recordAuditEvent({
+        eventType: 'clipboard_copy',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://${auditVaultId}/${secretPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { field, copied: true },
+      });
+      return { ok: true, copied: true };
+    } catch (err) {
+      recordAuditEvent({
+        eventType: err instanceof PolicyViolationError ? 'policy_deny' : 'clipboard_copy',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://${auditVaultId}/${secretPath}`,
+        decision: err instanceof PolicyViolationError ? 'denied' : 'error',
+        touchVerified: false,
+        metadata: { field, copied: false },
+      });
+      throw err;
     }
-    await clipboardSecurity.write(value, {
-      isSecret: field !== 'username',
-      purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
-    });
-    return { ok: true, copied: true };
   });
 
   ipcMain.handle('vault:binary:read', async (event, vaultId: string, id: string) => {
@@ -3111,6 +3277,64 @@ function setupIpcHandlers() {
 
   ipcMain.handle('file-token:release', async (_, token: string) => {
     fileTokenStore.release(token);
+  });
+
+  // Tamper-evident local audit log IPC handlers
+  ipcMain.handle('audit:query', async (_, rawFilter?: AuditQueryFilter) => {
+    const filter: AuditQueryFilter = {};
+    if (rawFilter && typeof rawFilter === 'object' && !Array.isArray(rawFilter)) {
+      if (typeof rawFilter.caller === 'string') filter.caller = rawFilter.caller;
+      if (typeof rawFilter.targetHandle === 'string') filter.targetHandle = rawFilter.targetHandle;
+      if (typeof rawFilter.eventType === 'string') filter.eventType = rawFilter.eventType as AuditEventType;
+      if (typeof rawFilter.decision === 'string') filter.decision = rawFilter.decision as AuditDecision;
+      if (typeof rawFilter.fromTimestamp === 'string') filter.fromTimestamp = rawFilter.fromTimestamp;
+      if (typeof rawFilter.toTimestamp === 'string') filter.toTimestamp = rawFilter.toTimestamp;
+      if (typeof rawFilter.touchVerified === 'boolean') filter.touchVerified = rawFilter.touchVerified;
+      if (typeof rawFilter.limit === 'number') filter.limit = rawFilter.limit;
+      if (typeof rawFilter.offset === 'number') filter.offset = rawFilter.offset;
+      if (typeof rawFilter.newestFirst === 'boolean') filter.newestFirst = rawFilter.newestFirst;
+    }
+    return getAuditLog().query(filter);
+  });
+
+  ipcMain.handle('audit:verify', async () => {
+    return getAuditLog().verify();
+  });
+
+  ipcMain.handle('audit:export', async (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) {
+      return { ok: false, error: 'Unable to open save dialog without an active window.' };
+    }
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const saveResult = await dialog.showSaveDialog(window, {
+      title: 'Export Audit Log',
+      defaultPath: `void-audit-log-${dateStamp}.jsonl`,
+      filters: [{ name: 'JSON Lines', extensions: ['jsonl', 'log'] }],
+    });
+    if (saveResult.canceled || !saveResult.filePath) {
+      return { ok: false, canceled: true };
+    }
+    const exported = await getAuditLog().exportJsonl();
+    await fsPromises.writeFile(saveResult.filePath, exported.jsonl, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    return {
+      ok: true,
+      filePath: saveResult.filePath,
+      entryCount: exported.entryCount,
+      verification: exported.verification,
+      exportedAt: exported.exportedAt,
+    };
+  });
+
+  ipcMain.handle('audit:rotate', async () => {
+    return getAuditLog().rotate();
+  });
+
+  ipcMain.handle('audit:stats', async () => {
+    return getAuditLog().getStats();
   });
 }
 
