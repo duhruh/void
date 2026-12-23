@@ -3587,28 +3587,52 @@ function setupIpcHandlers() {
   });
 
   // Scoped HTTP credential proxy IPC handler.
-  // Note: standalone fallback adapter delegating to vaultRegistry, Gatekeeper agent-consent,
-  // and recordAuditEvent. Swap loadPolicy / findLease / grantLease / createScrubber to PR #26's
-  // policyStore, leaseManager, handles, and scrubber during integration.
-  const normalizeLegacyInjectMode = (mode: BrokerPolicy['inject_mode']): BrokerInjectMode => {
-    if (mode === 'raw') return 'raw_break_glass';
-    if (mode === 'env') return 'env';
-    return 'http_header';
+  // Note: loadPolicy uses vaultRegistry.getEntry only as a standalone fallback and MUST be swapped
+  // to PR #76's brokerPolicyStore (along with leaseManager, handles, and scrubber) during
+  // integration so policy lookups never decrypt entry contents.
+  const normalizeLegacyInjectMode = (
+    mode: BrokerPolicy['inject_mode'] | BrokerInjectMode | undefined
+  ): BrokerInjectMode => {
+    switch (mode) {
+      case 'http_header':
+      case 'http_query':
+      case 'env':
+      case 'raw_break_glass':
+        return mode;
+      case 'raw':
+        return 'raw_break_glass';
+      default:
+        return 'http_header';
+    }
   };
 
-  const toCanonicalPolicy = (policy: BrokerPolicy | undefined): CanonicalBrokerPolicy | null => {
+  type MaybeCanonicalBrokerPolicy = Omit<BrokerPolicy, 'inject_mode'> & {
+    inject_mode?: BrokerPolicy['inject_mode'] | BrokerInjectMode;
+    query_param?: string;
+  };
+
+  const toCanonicalPolicy = (
+    policy: MaybeCanonicalBrokerPolicy | undefined
+  ): CanonicalBrokerPolicy | null => {
     if (!policy || policy.brokerable !== true) {
       return null;
     }
-    return {
+    const canonical: CanonicalBrokerPolicy = {
       ...policy,
       brokerable: true,
       allow_raw_read: Boolean(policy.allow_raw_read),
       allowed_hosts: Array.isArray(policy.allowed_hosts) ? [...policy.allowed_hosts] : [],
       inject_mode: normalizeLegacyInjectMode(policy.inject_mode),
-      require_touch: Boolean(policy.require_touch),
+      require_touch: policy.require_touch !== false,
       max_lease_seconds: typeof policy.max_lease_seconds === 'number' ? policy.max_lease_seconds : 0,
     };
+    if (typeof policy.header_template === 'string') {
+      canonical.header_template = policy.header_template;
+    }
+    if (typeof policy.query_param === 'string') {
+      canonical.query_param = policy.query_param;
+    }
+    return canonical;
   };
 
   const defaultBrokerHttpProxyDeps: BrokerHttpProxyDeps = {
