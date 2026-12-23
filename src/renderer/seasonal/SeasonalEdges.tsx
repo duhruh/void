@@ -3,11 +3,16 @@ import type { SeasonalThemeSpec } from './seasonalThemes';
 
 export type SeasonalSurface = 'dashboard' | 'quick-access' | 'pwgen' | 'pinentry' | 'splash';
 
+export function surfaceSupportsFrost(surface: SeasonalSurface): boolean {
+  return surface === 'dashboard';
+}
+
 interface SeasonalEdgesProps {
   theme: SeasonalThemeSpec;
   isDarkMode: boolean;
   surface: SeasonalSurface;
   date: Date;
+  allowFrost?: boolean;
 }
 
 const CORNER_SIZE: Record<SeasonalSurface, number> = {
@@ -42,7 +47,10 @@ function FrostBokehOverlay({ isDarkMode, isCompact }: { isDarkMode: boolean; isC
   ];
 
   return (
-    <>
+    <div
+      data-testid="seasonal-frost-overlay"
+      style={{ position: 'absolute', inset: 0, borderRadius: 'inherit', pointerEvents: 'none' }}
+    >
       {/* True frosted-glass perimeter blur (masked away from reading center) */}
       <div
         style={{
@@ -101,7 +109,7 @@ function FrostBokehOverlay({ isDarkMode, isCompact }: { isDarkMode: boolean; isC
           ))}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -292,11 +300,13 @@ export default function SeasonalEdges({
   isDarkMode,
   surface,
   date,
+  allowFrost,
 }: SeasonalEdgesProps) {
   const palette = isDarkMode ? theme.edgeDark : theme.edgeLight;
   const cornerSize = CORNER_SIZE[surface];
   const variant = theme.edgeVariant;
   const isCompact = surface === 'pwgen' || surface === 'pinentry';
+  const frostEnabled = allowFrost ?? surfaceSupportsFrost(surface);
 
   const isFrost =
     variant === 'frost-christmas' || variant === 'frost-aurora' || variant === 'frost-light';
@@ -334,13 +344,13 @@ export default function SeasonalEdges({
           ].join(', '),
           boxShadow: `inset 0 0 ${isCompact ? '16px' : '26px'} ${palette.borderGlow}`,
           borderRadius: 'inherit',
-          opacity: 'calc(0.32 + var(--seasonal-idle, 0) * 0.42)',
+          opacity: frostEnabled ? 'calc(0.32 + var(--seasonal-idle, 0) * 0.42)' : 0.32,
           transition: 'opacity 200ms ease-out',
         }}
       />
 
       {/* Organic frosted-glass edges (Christmas, Winter Solstice, Groundhog) */}
-      {isFrost && <FrostBokehOverlay isDarkMode={isDarkMode} isCompact={isCompact} />}
+      {isFrost && frostEnabled && <FrostBokehOverlay isDarkMode={isDarkMode} isCompact={isCompact} />}
 
       {/* Christmas warm bokeh fairy lights on a delicate catenary wire */}
       {variant === 'frost-christmas' && (

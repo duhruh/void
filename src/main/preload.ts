@@ -34,6 +34,14 @@ import type {
   AuditStats,
 } from './gatekeeper/auditLog';
 import type {
+  BrokerableEntryInfo,
+  BrokerHttpRequestInput,
+  BrokerHttpResponseResult,
+  BrokerLease,
+  CanonicalBrokerPolicy,
+} from './broker/types';
+import type {
+  BrokerPolicy,
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
@@ -504,4 +512,26 @@ contextBridge.exposeInMainWorld('audit', {
     ipcRenderer.invoke('audit:rotate'),
   getStats: (): Promise<AuditStats> =>
     ipcRenderer.invoke('audit:stats'),
+});
+
+contextBridge.exposeInMainWorld('broker', {
+  getPolicy: (handle: string): Promise<CanonicalBrokerPolicy> =>
+    ipcRenderer.invoke('broker:get-policy', handle),
+  setPolicy: (
+    handle: string,
+    policy: Partial<BrokerPolicy | CanonicalBrokerPolicy>
+  ): Promise<CanonicalBrokerPolicy> =>
+    ipcRenderer.invoke('broker:set-policy', handle, policy),
+  deletePolicy: (handle: string): Promise<boolean> =>
+    ipcRenderer.invoke('broker:delete-policy', handle),
+  listBrokerable: (): Promise<BrokerableEntryInfo[]> =>
+    ipcRenderer.invoke('broker:list-brokerable'),
+  listLeases: (): Promise<BrokerLease[]> =>
+    ipcRenderer.invoke('broker:list-leases'),
+  revokeLease: (leaseId: string): Promise<boolean> =>
+    ipcRenderer.invoke('broker:revoke-lease', leaseId),
+  revokeAllLeases: (): Promise<number> =>
+    ipcRenderer.invoke('broker:revoke-all-leases'),
+  httpRequest: (request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult> =>
+    ipcRenderer.invoke('broker:http-request', request),
 });

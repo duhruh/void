@@ -1,9 +1,11 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import SeasonalOverlay from './SeasonalOverlay';
 import HolidayTesterDialog from './HolidayTesterDialog';
+import * as frostRenderer from './frostRenderer';
+import type { SeasonalSurface } from './SeasonalEdges';
 import type { AppConfig } from '../../main/config';
 
 function makeConfig(overrides: {
@@ -60,6 +62,11 @@ describe('SeasonalOverlay', () => {
     }));
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
   it('renders organic frost edges and canvas in full mode when Christmas is previewed', () => {
     render(
       <SeasonalOverlay
@@ -72,9 +79,187 @@ describe('SeasonalOverlay', () => {
     const overlay = screen.getByTestId('seasonal-overlay');
     expect(overlay).toHaveAttribute('data-holiday', 'christmas');
     expect(overlay).toHaveAttribute('data-seasonal-mode', 'full');
+    expect(overlay).toHaveAttribute('data-frost-enabled', 'true');
+    expect(screen.getByTestId('seasonal-frost-overlay')).toBeInTheDocument();
     expect(screen.getByTestId('seasonal-edges')).toBeInTheDocument();
     expect(screen.getByTestId('seasonal-canvas')).toBeInTheDocument();
     expect(overlay.querySelectorAll('.seasonal-twinkle').length).toBeGreaterThan(0);
+  });
+
+  it.each(['christmas', 'winter-solstice', 'groundhog-day'] as const)(
+    'enables frost overlay on dashboard for %s',
+    (holiday) => {
+      render(
+        <SeasonalOverlay
+          surface="dashboard"
+          isDarkMode={true}
+          config={makeConfig({ devEnabled: true, preview_holiday: holiday })}
+        />
+      );
+
+      const overlay = screen.getByTestId('seasonal-overlay');
+      expect(overlay).toHaveAttribute('data-frost-enabled', 'true');
+      expect(screen.getByTestId('seasonal-frost-overlay')).toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-edges')).toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-canvas')).toBeInTheDocument();
+    }
+  );
+
+  it.each(['splash', 'quick-access', 'pwgen', 'pinentry'] as SeasonalSurface[])(
+    'disables frost overlay on %s while preserving holiday whimsy',
+    (surface) => {
+      const { rerender } = render(
+        <SeasonalOverlay
+          surface={surface}
+          isDarkMode={true}
+          config={makeConfig({ devEnabled: true, preview_holiday: 'christmas' })}
+        />
+      );
+
+      let overlay = screen.getByTestId('seasonal-overlay');
+      expect(overlay).toHaveAttribute('data-frost-enabled', 'false');
+      expect(screen.queryByTestId('seasonal-frost-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-edges')).toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-canvas')).toBeInTheDocument();
+      expect(overlay.querySelectorAll('.seasonal-twinkle').length).toBeGreaterThan(0);
+
+      rerender(
+        <SeasonalOverlay
+          surface={surface}
+          isDarkMode={true}
+          config={makeConfig({ devEnabled: true, preview_holiday: 'winter-solstice' })}
+        />
+      );
+
+      overlay = screen.getByTestId('seasonal-overlay');
+      expect(overlay).toHaveAttribute('data-frost-enabled', 'false');
+      expect(screen.queryByTestId('seasonal-frost-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-edges')).toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-canvas')).toBeInTheDocument();
+      expect(overlay.querySelectorAll('.seasonal-aurora').length).toBeGreaterThan(0);
+
+      rerender(
+        <SeasonalOverlay
+          surface={surface}
+          isDarkMode={true}
+          config={makeConfig({ devEnabled: true, preview_holiday: 'groundhog-day' })}
+        />
+      );
+
+      overlay = screen.getByTestId('seasonal-overlay');
+      expect(overlay).toHaveAttribute('data-frost-enabled', 'false');
+      expect(screen.queryByTestId('seasonal-frost-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-edges')).toBeInTheDocument();
+      expect(screen.getByTestId('seasonal-canvas')).toBeInTheDocument();
+    }
+  );
+
+  it('calls renderFrostFrame only on dashboard for Christmas, not on small surfaces', () => {
+    const fakeCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    } as unknown as CanvasRenderingContext2D;
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(fakeCtx);
+    const frostSpy = vi.spyOn(frostRenderer, 'renderFrostFrame').mockReturnValue(null);
+
+    const { rerender } = render(
+      <SeasonalOverlay
+        surface="dashboard"
+        isDarkMode={true}
+        config={makeConfig({ devEnabled: true, preview_holiday: 'christmas' })}
+      />
+    );
+    expect(frostSpy).toHaveBeenCalledTimes(1);
+
+    frostSpy.mockClear();
+    for (const surface of ['splash', 'quick-access', 'pwgen', 'pinentry'] as SeasonalSurface[]) {
+      rerender(
+        <SeasonalOverlay
+          surface={surface}
+          isDarkMode={true}
+          config={makeConfig({ devEnabled: true, preview_holiday: 'christmas' })}
+        />
+      );
+      expect(frostSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('resets --seasonal-idle on visibilitychange to visible unless forcedIdleLevel is set', () => {
+    vi.useFakeTimers();
+    let fakeNow = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      const { rerender } = render(
+        <SeasonalOverlay
+          surface="dashboard"
+          isDarkMode={true}
+          config={makeConfig({ seasonal_effects: 'subtle', devEnabled: true, preview_holiday: 'christmas' })}
+        />
+      );
+
+      const overlay = screen.getByTestId('seasonal-overlay');
+      act(() => {
+        for (let i = 0; i < 40; i++) {
+          fakeNow += 150;
+          vi.advanceTimersByTime(150);
+        }
+      });
+      expect(Number(overlay.style.getPropertyValue('--seasonal-idle'))).toBeGreaterThan(0);
+
+      act(() => {
+        hidden = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+        hidden = false;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(overlay.style.getPropertyValue('--seasonal-idle')).toBe('0.000');
+
+      rerender(
+        <SeasonalOverlay
+          surface="dashboard"
+          isDarkMode={true}
+          forcedIdleLevel={0.75}
+          config={makeConfig({ seasonal_effects: 'subtle', devEnabled: true, preview_holiday: 'christmas' })}
+        />
+      );
+      expect(overlay.style.getPropertyValue('--seasonal-idle')).toBe('0.750');
+
+      act(() => {
+        hidden = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+        hidden = false;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(overlay.style.getPropertyValue('--seasonal-idle')).toBe('0.750');
+    } finally {
+      delete (document as unknown as Record<string, unknown>).hidden;
+    }
   });
 
   it('renders festive year badge for New Years', () => {
@@ -173,7 +358,7 @@ describe('SeasonalOverlay', () => {
     expect(screen.queryByTestId('seasonal-overlay')).not.toBeInTheDocument();
   });
 
-  it('renders live SeasonalOverlay inside HolidayTesterDialog and updates config on toggle', () => {
+  it('renders live SeasonalOverlay inside HolidayTesterDialog with frost enabled for Christmas and updates config on toggle', () => {
     const onUpdateConfig = vi.fn();
     render(
       <HolidayTesterDialog
@@ -186,6 +371,7 @@ describe('SeasonalOverlay', () => {
 
     const overlay = screen.getByTestId('seasonal-overlay');
     expect(overlay).toHaveAttribute('data-holiday', 'new-years');
+    expect(overlay).toHaveAttribute('data-frost-enabled', 'true');
 
     // Toggle Christmas ON
     const christmasToggle = screen.getByLabelText('Toggle Christmas');
@@ -199,6 +385,25 @@ describe('SeasonalOverlay', () => {
     );
 
     // Clicking Idle (100%) updates --seasonal-idle inside the tester dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Idle (100%)' }));
+    expect(overlay.style.getPropertyValue('--seasonal-idle')).toBe('1.000');
+  });
+
+  it('renders frost overlay inside HolidayTesterDialog when Christmas is active', () => {
+    render(
+      <HolidayTesterDialog
+        open={true}
+        onClose={vi.fn()}
+        config={makeConfig({ devEnabled: true, preview_holiday: 'christmas' })}
+        onUpdateConfig={vi.fn()}
+      />
+    );
+
+    const overlay = screen.getByTestId('seasonal-overlay');
+    expect(overlay).toHaveAttribute('data-holiday', 'christmas');
+    expect(overlay).toHaveAttribute('data-frost-enabled', 'true');
+    expect(screen.getByTestId('seasonal-frost-overlay')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: 'Idle (100%)' }));
     expect(overlay.style.getPropertyValue('--seasonal-idle')).toBe('1.000');
   });
