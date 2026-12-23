@@ -65,7 +65,7 @@ async function capture() {
       }
     });
 
-    await page.addInitScript(({ version, pinentryPrompt, updateStatus }) => {
+    await page.addInitScript(({ version, pinentryPrompt, gatekeeperPrompt, updateStatus }) => {
       try {
         Object.defineProperty(document.fonts, 'status', {
           get: () => 'loaded',
@@ -282,6 +282,102 @@ async function capture() {
         encrypt: () => Promise.resolve('-----BEGIN PGP MESSAGE-----\nMOCK\n-----END PGP MESSAGE-----'),
       };
 
+      window.audit = {
+        query: () => Promise.resolve([
+          {
+            timestamp: new Date(mockNow - 45_000).toISOString(),
+            eventId: 'evt-broker-1',
+            prevHash: 'a3f19b2c0d8e71a45b6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f30',
+            entryHash: '91e4c2a8f7b6d5034e2a1f9c8b7d6e5a4f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f',
+            eventType: 'broker_request',
+            caller: { id: 'codex-agent', pid: 14210, executablePath: '/usr/local/bin/codex', verified: true },
+            targetHandle: 'void://work/openai-api-key',
+            decision: 'denied',
+            touchVerified: false,
+            metadata: { mode: 'agent-consent' },
+          },
+          {
+            timestamp: new Date(mockNow - 180_000).toISOString(),
+            eventId: 'evt-gk-1',
+            prevHash: '4d2a1b0c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a21',
+            entryHash: 'a3f19b2c0d8e71a45b6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f30',
+            eventType: 'gatekeeper_prompt',
+            caller: { id: 'gpg-agent', pid: 4821, executablePath: '/usr/bin/gpg-agent', verified: true },
+            targetHandle: 'pinentry://getpin',
+            decision: 'approved',
+            touchVerified: true,
+            metadata: { mode: 'legacy-pin' },
+          },
+          {
+            timestamp: new Date(mockNow - 320_000).toISOString(),
+            eventId: 'evt-copy-1',
+            prevHash: '7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b89',
+            entryHash: '4d2a1b0c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a21',
+            eventType: 'clipboard_copy',
+            caller: { id: 'void-ui', verified: true },
+            targetHandle: 'void://personal/banking/chase',
+            decision: 'approved',
+            touchVerified: false,
+            metadata: { field: 'password' },
+          },
+          {
+            timestamp: new Date(mockNow - 325_000).toISOString(),
+            eventId: 'evt-read-1',
+            prevHash: '0'.repeat(64),
+            entryHash: '7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b89',
+            eventType: 'vault_read',
+            caller: { id: 'void-ui', verified: true },
+            targetHandle: 'void://personal/banking/chase',
+            decision: 'approved',
+            touchVerified: true,
+          },
+        ]),
+        verify: () => Promise.resolve({
+          valid: true,
+          totalEntries: 4,
+          lastHash: '91e4c2a8f7b6d5034e2a1f9c8b7d6e5a4f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f',
+        }),
+        export: () => Promise.resolve({ ok: true, canceled: false, entryCount: 4 }),
+        rotate: () => Promise.resolve({
+          archivePath: '~/.config/Void/audit-log.2026-12-23.jsonl',
+          archiveFileName: 'audit-log.2026-12-23.jsonl',
+          archivedEntries: 4,
+          checkpointHash: '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
+          rotatedAt: new Date(mockNow).toISOString(),
+        }),
+        getStats: () => Promise.resolve({
+          totalEntries: 4,
+          fileSizeBytes: 1842,
+          lastEventTimestamp: new Date(mockNow - 45_000).toISOString(),
+          chainValid: true,
+          lastHash: '91e4c2a8f7b6d5034e2a1f9c8b7d6e5a4f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f',
+          filePath: '~/.config/Void/audit-log.jsonl',
+        }),
+      };
+
+      window.gatekeeper = {
+        getActivePrompt: () => Promise.resolve(gatekeeperPrompt || null),
+        onPrompt: () => () => {},
+        onDismiss: () => () => {},
+        resize: () => Promise.resolve(),
+        respond: () => Promise.resolve(),
+        getStatus: () => Promise.resolve({
+          enabled: true,
+          launchWhenClosed: true,
+          gpgAvailable: true,
+          active: true,
+          binaryExists: true,
+          binaryPath: '~/.local/bin/pinentry-void',
+          installedVersion: version,
+          configuredPinentry: '~/.local/bin/pinentry-void',
+          previousPinentry: '/usr/bin/pinentry-curses',
+          homedir: '~/.gnupg',
+        }),
+        testPrompt: () => Promise.resolve({ ok: true }),
+        requestBiometric: () => Promise.resolve({ ok: true, decision: 'approved' }),
+        requestAgentConsent: () => Promise.resolve({ ok: false, decision: 'denied' }),
+      };
+
       window.pinentry = {
         getActivePrompt: () => Promise.resolve(pinentryPrompt || null),
         onPrompt: () => () => {},
@@ -374,12 +470,13 @@ async function capture() {
     }, {
       version: pkgVersion,
       pinentryPrompt: overrides.pinentryPrompt || null,
+      gatekeeperPrompt: overrides.gatekeeperPrompt || null,
       updateStatus: overrides.updateStatus || null,
     });
   };
 
-  // 1-3. Dashboard, Void Drop & Pinentry Settings
-  if (shouldCapture('dashboard') || shouldCapture('void-drop') || shouldCapture('pinentry-settings')) {
+  // 1-3b. Dashboard, Void Drop, Activity Log & Pinentry Settings
+  if (shouldCapture('dashboard') || shouldCapture('void-drop') || shouldCapture('audit-log') || shouldCapture('pinentry-settings')) {
     const dashCtx = await createContext({ width: 1180, height: 740 });
     const page = await dashCtx.newPage();
     page.on('console', msg => console.log('DASHBOARD PAGE LOG:', msg.text()));
@@ -419,6 +516,19 @@ async function capture() {
         console.log('Captured void-drop.png');
       } catch (err) {
         console.error('Error switching to Void Drop tab:', err);
+      }
+    }
+
+    if (shouldCapture('audit-log')) {
+      try {
+        await page.click('button[aria-label="Activity Log"]');
+        await page.mouse.move(650, 380);
+        await page.waitForTimeout(700);
+        await assertNoSeasonalEffects(page, 'audit-log.png');
+        await page.screenshot({ path: path.join(docsAssetsDir, 'audit-log.png') });
+        console.log('Captured audit-log.png');
+      } catch (err) {
+        console.error('Error capturing audit-log.png:', err);
       }
     }
 
@@ -626,6 +736,50 @@ async function capture() {
     await pagePinConfirm.screenshot({ path: path.join(docsAssetsDir, 'pinentry-confirm.png'), omitBackground: true });
     console.log('Captured pinentry-confirm.png');
     await pinConfirmCtx.close();
+  }
+
+  // 8b. Void Gatekeeper Agent Consent View
+  if (shouldCapture('gatekeeper-consent')) {
+    const gkCtx = await createContext({ width: 480, height: 560 });
+    const pageGk = await gkCtx.newPage();
+    pageGk.on('console', msg => console.log('GATEKEEPER PAGE LOG:', msg.text()));
+    pageGk.on('pageerror', err => console.log('GATEKEEPER PAGE ERROR:', err.message));
+
+    await mockApis(pageGk, {
+      gatekeeperPrompt: {
+        id: 'gk-consent-demo',
+        mode: 'agent-consent',
+        caller: {
+          pid: 14210,
+          processName: 'codex-agent',
+          executablePath: '/usr/local/bin/codex',
+          verified: true,
+          transport: 'unix-socket',
+          parentChain: [{ pid: 9012, processName: 'zsh' }],
+        },
+        payload: {
+          targetHandle: 'void://work/openai-api-key',
+          allowedHosts: ['api.openai.com'],
+          injectMode: 'http_header',
+          requestedTtlSeconds: 600,
+          requireTouch: true,
+          reason: 'Execute scoped HTTPS request with injected bearer auth',
+        },
+      },
+    });
+    await pageGk.goto(`${fileUrl}#/gatekeeper`);
+    await pageGk.waitForTimeout(900);
+    const measuredHeight = await pageGk.evaluate(() => {
+      const card = document.querySelector('[data-testid="gatekeeper-card"]') || document.querySelector('.glass-panel') || document.body.firstElementChild;
+      if (!card) return 560;
+      return Math.max(480, Math.ceil(card.getBoundingClientRect().height) + 24);
+    });
+    await pageGk.setViewportSize({ width: 480, height: measuredHeight });
+    await pageGk.waitForTimeout(250);
+    await assertNoSeasonalEffects(pageGk, 'gatekeeper-consent.png');
+    await pageGk.screenshot({ path: path.join(docsAssetsDir, 'gatekeeper-consent.png'), omitBackground: true });
+    console.log(`Captured gatekeeper-consent.png (480x${measuredHeight} @2x)`);
+    await gkCtx.close();
   }
 
   // 9. Update Splash View

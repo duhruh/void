@@ -857,11 +857,11 @@
           <!-- Void Pinentry Card -->
           <div class="showcase-item">
             <div class="screenshot-preview overlay-preview compact-preview">
-              <img src="assets/pinentry.png" alt="Void Pinentry GPG Passphrase Prompt" class="showcase-img">
+              <img src="assets/pinentry.png" alt="Void Gatekeeper GPG Passphrase Prompt" class="showcase-img">
             </div>
             <div class="showcase-details">
-              <h3>Void Pinentry (GPG Prompt)</h3>
-              <p>Replaces system pinentry prompts for <code>gopass</code>, <code>git</code>, and <code>gpg</code> with a secure, screen-capture-protected popup—complete with ephemeral auto-launch, quality meter, and automatic fallback. <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Read the Pinentry docs →</a></p>
+              <h3>Void Gatekeeper (PIN &amp; Hardware Touch)</h3>
+              <p>Replaces system prompts for <code>gopass</code>, <code>git</code>, <code>gpg</code>, and <code>age</code> hardware plugins over OS-native authenticated IPC (Named Pipe SID DACL / <code>0700</code> Unix sockets + peer PID verification) with zero loopback TCP ports or token files. <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Read the Pinentry docs →</a></p>
             </div>
           </div>
 
@@ -873,6 +873,30 @@
             <div class="showcase-details">
               <h3>Animated Update Splash</h3>
               <p>Velopack checks, downloads compact binary delta patches, and swaps releases atomically on launch behind a fluid animated splash screen with live progress and rotating tips.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="showcase-grid-two">
+          <!-- Void Gatekeeper Agent Consent Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview overlay-preview compact-preview">
+              <img src="assets/gatekeeper-consent.png" alt="Void Gatekeeper Agent Consent Card" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Caller-Aware Agent Consent</h3>
+              <p>Displays OS-verified caller process and PID, opaque <code>void://</code> handle, allowed hosts, injection mode, and TTL—defaulting focus to <strong>Deny</strong> with an accidental-Enter arming guard and unconditional screen-capture protection.</p>
+            </div>
+          </div>
+
+          <!-- Tamper-Evident Audit Log Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview">
+              <img src="assets/audit-log.png" alt="Void Tamper-Evident Activity Log" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Tamper-Evident Activity Log</h3>
+              <p>Every vault read/write, concealed clipboard copy, and Gatekeeper decision is appended to a SHA-256 hash-chained local JSONL log with zero plaintext secrets, live integrity verification, filters, export, and rotation.</p>
             </div>
           </div>
         </div>
@@ -978,8 +1002,8 @@
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Configuring Git Auto-Sync</h4>
         <p>If your gopass store is paired with a remote Git repository (e.g. GitHub or self-hosted GitLab), toggle <strong>Auto Git Sync on changes</strong> inside <strong>File > Settings</strong>. Void will trigger git commits, pushes, and pulls automatically after insertions or deletions.</p>
 
-        <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Pinentry (GPG Prompt)</h4>
-        <p>Void automatically provisions <code>pinentry-void</code> into a stable per-user directory and configures <code>gpg-agent.conf</code> with rollback validation. Toggle auto-launch, check status, or test the prompt anytime under <strong>File > Settings > GPG Pinentry</strong>. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for architecture and fallback details.</p>
+        <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Gatekeeper &amp; Pinentry</h4>
+        <p>Void automatically provisions <code>pinentry-void</code> and <code>void-gatekeeper-ipc</code> over OS-native authenticated IPC (Windows Named Pipes with current-user SID DACLs and Unix Domain Sockets with peer UID verification) and configures <code>gpg-agent.conf</code> with rollback validation. Review all access events anytime in the Dashboard <strong>Activity Log</strong> view. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for bridge architecture and fallback details.</p>
 
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Adding Custom Metadata</h4>
         <p>Void supports key-value metadata rows. In the secret details editor, click <strong>Add Row</strong>, type your key (e.g. <code>username</code>, <code>url</code>, <code>pin</code>), and fill in the value. These values are saved inline inside the encrypted secret file.</p>

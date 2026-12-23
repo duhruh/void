@@ -26,7 +26,8 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
 
 ## ✨ Features
 
-- **🔐 Void Pinentry (`pinentry-void`)**: Bundled, zero-dependency Go Assuan pinentry shim that replaces outdated OS GPG prompts for `gopass`, `git`, and `gpg` with a matching glassmorphic popup—featuring auto-provisioning with `gpg-agent --gpgconf-test` rollback, ephemeral `--pinentry-only` auto-launch, smart OS/headless fallback, hardened localhost token IPC, Caps Lock warnings, and a live passphrase quality meter. See the dedicated **[Void Pinentry README](pinentry/README.md)** for full details and architecture diagrams.
+- **🛡️ Void Gatekeeper & OS-Native Authenticated IPC**: Unified screen-capture-protected authorization UI handling legacy GPG/Assuan prompts (`pinentry-void`), `age-plugin` hardware touch prompts, platform biometrics, and caller-aware AI agent consent cards—over Windows Named Pipes (user-SID DACL + bidirectional PID/SID verification) and `0700` Unix Domain Sockets (`SO_PEERCRED` / `LOCAL_PEERPID`) with zero loopback TCP ports or token files. See the dedicated **[Void Pinentry README](pinentry/README.md)** for Assuan bridge details.
+- **📜 Tamper-Evident Access Audit Log**: Append-only, SHA-256 hash-chained local JSONL log recording every vault read/write, secret clipboard copy, Gatekeeper prompt, and broker event with zero plaintext secrets—paired with a filterable **Activity Log** view, chain-integrity badge, export, and rotation controls inside the Dashboard.
 - **🔍 Quick Access Search Overlay**: Toggle a Raycast/Alfred-like floating bar using `Ctrl+Shift+P` (`Cmd+Shift+P`) to fuzzy-search and copy passwords, usernames, and TOTP codes instantly.
 - **⚡ Fast & Instant Secret Creation**:
   - **Quick Create Popup** (`Ctrl+N` / `Ctrl+Shift+N` in-app): A persistent, draggable floating popup that stays open when clicking back to your browser, with side-by-side domain & username fields matching `gopass new` defaults (`websites/` & `pins/` prefixes handled automatically), 24-char passwords with one-click Special characters / Passphrase / PIN toggles, duplicate warnings, Full Editor handoff, and automatic sync.
@@ -85,7 +86,17 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
   <img src="docs/assets/pwgen.png" alt="Void Password Generator" width="400">
 </p>
 
-### 8. Animated Update Splash
+### 8. Void Gatekeeper — Agent Consent Card
+<p align="center">
+  <img src="docs/assets/gatekeeper-consent.png" alt="Void Gatekeeper Agent Consent Card" width="480">
+</p>
+
+### 9. Tamper-Evident Activity & Audit Log
+<p align="center">
+  <img src="docs/assets/audit-log.png" alt="Void Activity and Audit Log" width="760">
+</p>
+
+### 10. Animated Update Splash
 <p align="center">
   <img src="docs/assets/update-splash.png" alt="Void Animated Update Splash" width="340">
 </p>

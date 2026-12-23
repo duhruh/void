@@ -509,6 +509,7 @@ export default function AuditLogView() {
           value={eventTypeFilter}
           onChange={(e) => setEventTypeFilter(e.target.value as '' | AuditEventType)}
           SelectProps={{ native: true }}
+          InputLabelProps={{ shrink: true }}
           sx={{ minWidth: 160 }}
         >
           {EVENT_TYPE_OPTIONS.map((opt) => (
@@ -525,6 +526,7 @@ export default function AuditLogView() {
           value={decisionFilter}
           onChange={(e) => setDecisionFilter(e.target.value as '' | AuditDecision)}
           SelectProps={{ native: true }}
+          InputLabelProps={{ shrink: true }}
           sx={{ minWidth: 150 }}
         >
           {DECISION_OPTIONS.map((opt) => (
