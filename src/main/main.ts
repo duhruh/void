@@ -196,7 +196,7 @@ function getBrokerPolicyStore(): BrokerPolicyStore {
   if (!brokerPolicyStore) {
     const filePath =
       process.env.VITEST === 'true'
-        ? path.join(os.tmpdir(), `void-test-broker-policies-${process.pid}.json`)
+        ? path.join(os.tmpdir(), `void-test-broker-policies-${process.pid}-${randomUUID()}.json`)
         : path.join(app.getPath('userData'), BROKER_POLICIES_FILENAME);
     brokerPolicyStore = new BrokerPolicyStore({ filePath });
   }
@@ -207,7 +207,7 @@ function getAuditLog(): AuditLog {
   if (!auditLog) {
     const filePath =
       process.env.VITEST === 'true'
-        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}.jsonl`)
+        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}-${randomUUID()}.jsonl`)
         : path.join(app.getPath('userData'), DEFAULT_AUDIT_LOG_FILENAME);
     auditLog = new AuditLog({ filePath });
   }
