@@ -26,6 +26,7 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
 
 ## ✨ Features
 
+- **🤖 Agent Credential Broker (`void-run` & `void-mcp`)**: Give AI coding agents scoped access to credentials without exposing plaintext secrets or `.env` files. Features opaque `void://` handles, default-deny per-secret broker policies with exact/wildcard host allowlists, strictly in-memory leases purged on lock/suspend/quit, a scoped HTTPS credential proxy with manual redirect validation and multi-encoding secret scrubbing, an ephemeral subprocess runner (`void-run`), and a zero-dependency JSON-RPC 2.0 MCP stdio server (`void-mcp`) over Void's authenticated Gatekeeper IPC. See **[Agent Credential Broker Docs](docs/agent-broker.md)**.
 - **🛡️ Void Gatekeeper & OS-Native Authenticated IPC**: Unified screen-capture-protected authorization UI handling legacy GPG/Assuan prompts (`pinentry-void`), `age-plugin` hardware touch prompts, platform biometrics, and caller-aware AI agent consent cards—over Windows Named Pipes (user-SID DACL + bidirectional PID/SID verification) and `0700` Unix Domain Sockets (`SO_PEERCRED` / `LOCAL_PEERPID`) with zero loopback TCP ports or token files. See the dedicated **[Void Pinentry README](pinentry/README.md)** for Assuan bridge details.
 - **📜 Tamper-Evident Access Audit Log**: Append-only, SHA-256 hash-chained local JSONL log recording every vault read/write, secret clipboard copy, Gatekeeper prompt, and broker event with zero plaintext secrets—paired with a filterable **Activity Log** view, chain-integrity badge, export, and rotation controls inside the Dashboard.
 - **🔍 Quick Access Search Overlay**: Toggle a Raycast/Alfred-like floating bar using `Ctrl+Shift+P` (`Cmd+Shift+P`) to fuzzy-search and copy passwords, usernames, and TOTP codes instantly.
@@ -96,7 +97,12 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
   <img src="docs/assets/audit-log.png" alt="Void Activity and Audit Log" width="760">
 </p>
 
-### 10. Animated Update Splash
+### 10. Agent Broker Policy Editor
+<p align="center">
+  <img src="docs/assets/broker-policy.png" alt="Void Agent Broker Policy Editor" width="760">
+</p>
+
+### 11. Animated Update Splash
 <p align="center">
   <img src="docs/assets/update-splash.png" alt="Void Animated Update Splash" width="340">
 </p>
@@ -219,6 +225,7 @@ node scripts/capture-screenshots.js
 
 ## 📚 Documentation
 
+- **[Agent Credential Broker (`void-run` & `void-mcp`)](docs/agent-broker.md)** — Setup and security guide for opaque `void://` handles, scoped HTTP proxy, subprocess runner, and MCP integration.
 - **[Void Pinentry (`pinentry-void`)](pinentry/README.md)** — Architecture, Assuan protocol coverage, fallback chains, paths, and CLI reference.
 - **[Release Process](RELEASE.md)** — Step-by-step release runbook (Velopack packaging, rulesets, tagging, and curated notes).
 - **[Pull Request Process](PULL_REQUESTS.md)** — Two-stage PR workflow and templates for both `git` and `jj`.

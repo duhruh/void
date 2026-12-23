@@ -208,6 +208,7 @@ export default function BrokerPolicyEditor({ handle, onNotify }: BrokerPolicyEdi
       data-testid="broker-policy-editor"
       sx={{
         mt: 2,
+        flexShrink: 0,
         borderRadius: '12px',
         borderColor: 'var(--color-surface-variant)',
         backgroundColor: 'rgba(103, 80, 164, 0.02)',
