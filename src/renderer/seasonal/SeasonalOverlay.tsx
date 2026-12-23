@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { AppConfig } from '../../main/config';
 import { resolveSeasonalState } from './seasonalSchedule';
 import { SEASONAL_THEMES } from './seasonalThemes';
-import SeasonalEdges, { SeasonalSurface } from './SeasonalEdges';
+import SeasonalEdges, { SeasonalSurface, surfaceSupportsFrost } from './SeasonalEdges';
 import SeasonalCanvas from './SeasonalCanvas';
 import { useSeasonalActivity } from './useSeasonalActivity';
 
@@ -12,6 +12,8 @@ interface SeasonalOverlayProps {
   isDarkMode: boolean;
   /** Optional override (0..1) for live testing idle accumulation / thaw inside the tester dialog. */
   forcedIdleLevel?: number | null;
+  /** Optional override controlling frost and idle bottom-edge accumulation; defaults to `surfaceSupportsFrost(surface)` (`true` only on `dashboard`). */
+  allowFrost?: boolean;
 }
 
 export default function SeasonalOverlay({
@@ -19,6 +21,7 @@ export default function SeasonalOverlay({
   config,
   isDarkMode,
   forcedIdleLevel,
+  allowFrost,
 }: SeasonalOverlayProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
@@ -74,12 +77,15 @@ export default function SeasonalOverlay({
     return null;
   }
 
+  const frostEnabled = allowFrost ?? surfaceSupportsFrost(surface);
+
   return (
     <div
       ref={containerRef}
       data-testid="seasonal-overlay"
       data-holiday={state.holiday}
       data-seasonal-mode={state.effectiveMode}
+      data-frost-enabled={String(frostEnabled)}
       aria-hidden="true"
       style={{
         position: 'absolute',
@@ -95,6 +101,7 @@ export default function SeasonalOverlay({
         isDarkMode={isDarkMode}
         surface={surface}
         date={now}
+        allowFrost={frostEnabled}
       />
       {state.effectiveMode === 'full' && (
         <SeasonalCanvas
@@ -104,6 +111,7 @@ export default function SeasonalOverlay({
           activityRef={activityRef}
           advanceIdle={advanceIdle}
           isForcedIdle={typeof forcedIdleLevel === 'number'}
+          allowFrost={frostEnabled}
         />
       )}
     </div>
