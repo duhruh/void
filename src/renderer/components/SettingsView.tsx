@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTheme } from '@mui/material/styles';
 import {
+  Alert,
   Box,
   Button,
   Divider,
   FormControlLabel,
+  IconButton,
   List,
   ListItem,
   ListItemIcon,
@@ -15,6 +17,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
+import DeleteIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import PaletteIcon from '@mui/icons-material/PaletteOutlined';
 import TuneIcon from '@mui/icons-material/TuneOutlined';
 import KeyboardIcon from '@mui/icons-material/KeyboardOutlined';
@@ -23,7 +26,20 @@ import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUserOutlined';
 import SystemUpdateAltIcon from '@mui/icons-material/SystemUpdateAltOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
-import type { AppConfig, SeasonalEffectsMode } from '../../main/config';
+import type {
+  AppConfig,
+  SeasonalEffectsMode,
+  VoidDropIceServer,
+  VoidDropSignalingConfig,
+} from '../../main/config';
+import {
+  DEFAULT_SIGNALING_URL,
+  SignalingClient,
+  SignalingHealthResult,
+  normalizeSignalingUrl,
+  resolveActiveSignalingConfig,
+  validateIceServers,
+} from '../utils/voidDropSignaling';
 import SecurityPostureCard from './SecurityPostureCard';
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
@@ -136,6 +152,24 @@ export default function SettingsView({
   const [testingPinentry, setTestingPinentry] = useState(false);
   const [pinentryTestMsg, setPinentryTestMsg] = useState('');
 
+  // Void Drop signaling profile state
+  const signalingProfile = config.void_drop_signaling;
+  const signalingMode: 'default' | 'self-hosted' =
+    signalingProfile?.mode === 'self-hosted' ? 'self-hosted' : 'default';
+  const [customSignalUrlDraft, setCustomSignalUrlDraft] = useState(
+    signalingProfile?.custom_url || ''
+  );
+  const [customSignalApiKeyDraft, setCustomSignalApiKeyDraft] = useState(
+    signalingProfile?.custom_api_key || ''
+  );
+  const [signalUrlError, setSignalUrlError] = useState<string | null>(null);
+  const [newIceUrl, setNewIceUrl] = useState('');
+  const [newIceUsername, setNewIceUsername] = useState('');
+  const [newIceCredential, setNewIceCredential] = useState('');
+  const [iceError, setIceError] = useState<string | null>(null);
+  const [testingSignaling, setTestingSignaling] = useState(false);
+  const [signalingTestResult, setSignalingTestResult] = useState<SignalingHealthResult | null>(null);
+
   // Local draft state for debounced text/number fields
   const [clipboardDelayDraft, setClipboardDelayDraft] = useState(
     String(config.application.clipboard_purge_delay_seconds)
@@ -180,6 +214,24 @@ export default function SettingsView({
       setPwgenArgsDraft(config.application.pwgen_arguments);
     }
   }, [config.application.pwgen_arguments]);
+
+  useEffect(() => {
+    if (
+      focusedFieldRef.current !== 'custom_signal_url' &&
+      !pendingCommitsRef.current['custom_signal_url']
+    ) {
+      setCustomSignalUrlDraft(config.void_drop_signaling?.custom_url || '');
+    }
+  }, [config.void_drop_signaling?.custom_url]);
+
+  useEffect(() => {
+    if (
+      focusedFieldRef.current !== 'custom_signal_api_key' &&
+      !pendingCommitsRef.current['custom_signal_api_key']
+    ) {
+      setCustomSignalApiKeyDraft(config.void_drop_signaling?.custom_api_key || '');
+    }
+  }, [config.void_drop_signaling?.custom_api_key]);
 
   const flushField = (fieldKey: string) => {
     if (timersRef.current[fieldKey]) {
@@ -355,6 +407,108 @@ export default function SettingsView({
         },
       }));
     });
+  };
+
+  const updateSignalingProfile = (patch: Partial<VoidDropSignalingConfig>) => {
+    onUpdateConfigRef.current((prev) => ({
+      ...prev,
+      void_drop_signaling: {
+        mode: prev.void_drop_signaling?.mode === 'self-hosted' ? 'self-hosted' : 'default',
+        ...prev.void_drop_signaling,
+        ...patch,
+      },
+    }));
+  };
+
+  const handleCustomSignalUrlChange = (val: string) => {
+    setCustomSignalUrlDraft(val);
+    setSignalingTestResult(null);
+    const trimmed = val.trim();
+    if (trimmed) {
+      try {
+        normalizeSignalingUrl(trimmed);
+        setSignalUrlError(null);
+      } catch (err: any) {
+        setSignalUrlError(err?.message || 'Invalid signaling URL.');
+        return;
+      }
+    } else {
+      setSignalUrlError(null);
+    }
+    scheduleFieldSave('custom_signal_url', () => {
+      updateSignalingProfile({ custom_url: trimmed });
+    });
+  };
+
+  const handleCustomSignalApiKeyChange = (val: string) => {
+    setCustomSignalApiKeyDraft(val);
+    setSignalingTestResult(null);
+    scheduleFieldSave('custom_signal_api_key', () => {
+      updateSignalingProfile({ custom_api_key: val.trim() });
+    });
+  };
+
+  const configuredIceServers: VoidDropIceServer[] = config.void_drop_signaling?.ice_servers || [];
+
+  const handleAddIceServer = () => {
+    const trimmedUrl = newIceUrl.trim();
+    const candidate: VoidDropIceServer = {
+      urls: trimmedUrl,
+      ...(newIceUsername.trim() ? { username: newIceUsername.trim() } : {}),
+      ...(newIceCredential ? { credential: newIceCredential } : {}),
+    };
+    const validation = validateIceServers([candidate]);
+    if (!validation.valid || validation.servers.length === 0) {
+      setIceError(validation.errors[0] || 'Enter a valid stun:, stuns:, turn:, or turns: URL.');
+      return;
+    }
+    setIceError(null);
+    const nextServers: VoidDropIceServer[] = [...configuredIceServers, candidate];
+    updateSignalingProfile({ ice_servers: nextServers });
+    setNewIceUrl('');
+    setNewIceUsername('');
+    setNewIceCredential('');
+  };
+
+  const handleRemoveIceServer = (index: number) => {
+    const nextServers = configuredIceServers.filter((_, i) => i !== index);
+    updateSignalingProfile({ ice_servers: nextServers });
+  };
+
+  const handleTestSignalingConnection = async () => {
+    flushField('custom_signal_url');
+    flushField('custom_signal_api_key');
+    setTestingSignaling(true);
+    setSignalingTestResult(null);
+    try {
+      const effectiveConfig: AppConfig = {
+        ...config,
+        void_drop_signaling: {
+          mode: signalingMode,
+          custom_url: customSignalUrlDraft.trim(),
+          custom_api_key: customSignalApiKeyDraft.trim(),
+          ice_servers: configuredIceServers,
+        },
+      };
+      const resolved = resolveActiveSignalingConfig(effectiveConfig);
+      const client = new SignalingClient({
+        databaseUrl: resolved.databaseUrl,
+        apiKey: resolved.apiKey,
+        mode: resolved.mode,
+      });
+      const result = await client.checkHealth();
+      setSignalingTestResult(result);
+    } catch (err: any) {
+      setSignalingTestResult({
+        ok: false,
+        latencyMs: 0,
+        authMode: customSignalApiKeyDraft.trim() ? 'bearer' : 'open',
+        host: customSignalUrlDraft.trim() || DEFAULT_SIGNALING_URL,
+        error: err,
+      });
+    } finally {
+      setTestingSignaling(false);
+    }
   };
 
   const handleResetShortcuts = () => {
@@ -950,6 +1104,190 @@ export default function SettingsView({
                     </Typography>
                   </Box>
                 </Box>
+              </Box>
+
+              <Box sx={CARD_SX} data-testid="void-drop-signaling-settings">
+                <Box>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                    Void Drop Signaling
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                    Choose the default signaling service or connect to your own self-hosted relay and STUN/TURN servers.
+                  </Typography>
+                </Box>
+
+                <RadioGroup
+                  row
+                  value={signalingMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as 'default' | 'self-hosted';
+                    setSignalingTestResult(null);
+                    setSignalUrlError(null);
+                    updateSignalingProfile({ mode: nextMode });
+                  }}
+                >
+                  <FormControlLabel value="default" control={<Radio size="small" />} label="Default" />
+                  <FormControlLabel value="self-hosted" control={<Radio size="small" />} label="Self-Hosted" />
+                </RadioGroup>
+
+                {signalingMode === 'default' ? (
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                    Active endpoint:{' '}
+                    <code>{config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL}</code>
+                  </Typography>
+                ) : (
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Custom Signaling URL"
+                      placeholder="https://drop-signal.example.com or http://127.0.0.1:8787"
+                      value={customSignalUrlDraft}
+                      error={Boolean(signalUrlError)}
+                      helperText={
+                        signalUrlError ||
+                        'Requires https:// for remote relays. Loopback http://localhost and http://127.0.0.1 are allowed for local VMs/sandboxes.'
+                      }
+                      onFocus={() => {
+                        focusedFieldRef.current = 'custom_signal_url';
+                      }}
+                      onChange={(e) => handleCustomSignalUrlChange(e.target.value)}
+                      onBlur={() => {
+                        focusedFieldRef.current = null;
+                        if (!signalUrlError) {
+                          flushField('custom_signal_url');
+                        }
+                      }}
+                      InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '12px' } }}
+                    />
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="password"
+                      label="API Key (Optional)"
+                      placeholder="VOID_SIGNALING_API_KEY"
+                      value={customSignalApiKeyDraft}
+                      helperText="Sent via Authorization: Bearer header for REST calls and ?auth= query param for SSE."
+                      onFocus={() => {
+                        focusedFieldRef.current = 'custom_signal_api_key';
+                      }}
+                      onChange={(e) => handleCustomSignalApiKeyChange(e.target.value)}
+                      onBlur={() => {
+                        focusedFieldRef.current = null;
+                        flushField('custom_signal_api_key');
+                      }}
+                      InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '12px' } }}
+                    />
+                  </Box>
+                )}
+
+                <Divider sx={{ my: 0.5 }} />
+
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 600, color: 'var(--color-on-surface-variant)' }}>
+                    Custom STUN / TURN Servers (Optional)
+                  </Typography>
+                  {configuredIceServers.length > 0 && (
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                      {configuredIceServers.map((srv, idx) => (
+                        <Box
+                          key={`${Array.isArray(srv.urls) ? srv.urls.join(',') : srv.urls}-${idx}`}
+                          sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 1,
+                            px: 1.25,
+                            py: 0.75,
+                            borderRadius: '8px',
+                            border: '1px solid var(--color-surface-variant)',
+                          }}
+                        >
+                          <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                            {Array.isArray(srv.urls) ? srv.urls.join(', ') : srv.urls}
+                            {srv.username ? ` (user: ${srv.username})` : ''}
+                          </Typography>
+                          <IconButton
+                            size="small"
+                            aria-label={`Remove ICE server ${idx + 1}`}
+                            onClick={() => handleRemoveIceServer(idx)}
+                          >
+                            <DeleteIcon fontSize="small" />
+                          </IconButton>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                    <TextField
+                      size="small"
+                      label="STUN / TURN URL"
+                      placeholder="turns:turn.example.com:5349"
+                      value={newIceUrl}
+                      onChange={(e) => {
+                        setNewIceUrl(e.target.value);
+                        if (iceError) setIceError(null);
+                      }}
+                      sx={{ flex: '2 1 220px' }}
+                      InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '12px' } }}
+                    />
+                    <TextField
+                      size="small"
+                      label="Username"
+                      value={newIceUsername}
+                      onChange={(e) => setNewIceUsername(e.target.value)}
+                      sx={{ flex: '1 1 120px' }}
+                    />
+                    <TextField
+                      size="small"
+                      type="password"
+                      label="Credential"
+                      value={newIceCredential}
+                      onChange={(e) => setNewIceCredential(e.target.value)}
+                      sx={{ flex: '1 1 120px' }}
+                    />
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={handleAddIceServer}
+                      sx={{ height: '40px', textTransform: 'none', borderRadius: '8px' }}
+                    >
+                      Add Server
+                    </Button>
+                  </Box>
+                  {iceError && (
+                    <Typography variant="caption" color="error">
+                      {iceError}
+                    </Typography>
+                  )}
+                </Box>
+
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, pt: 0.5 }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    disabled={testingSignaling || (signalingMode === 'self-hosted' && Boolean(signalUrlError))}
+                    onClick={handleTestSignalingConnection}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {testingSignaling ? 'Testing Connection...' : 'Test Connection'}
+                  </Button>
+                </Box>
+
+                {signalingTestResult && (
+                  <Alert severity={signalingTestResult.ok ? 'success' : 'error'} sx={{ py: 0.5 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 600, display: 'block' }}>
+                      {signalingTestResult.ok
+                        ? `Connected to ${signalingTestResult.host} (${signalingTestResult.latencyMs}ms)`
+                        : `Connection failed: ${signalingTestResult.error?.message || 'Unable to reach signaling relay.'}`}
+                    </Typography>
+                    {!signalingTestResult.ok && signalingTestResult.error?.actionableHint && (
+                      <Typography variant="caption" sx={{ display: 'block' }}>
+                        {signalingTestResult.error.actionableHint}
+                      </Typography>
+                    )}
+                  </Alert>
+                )}
               </Box>
             </>
           )}

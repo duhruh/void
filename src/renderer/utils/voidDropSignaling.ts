@@ -1,4 +1,5 @@
 import { generateSecureId } from './voidDropCrypto';
+import type { AppConfig, VoidDropIceServer } from '../../main/config';
 
 export const DEFAULT_SIGNALING_URL = 'https://void-52b64-default-rtdb.firebaseio.com/';
 export const DEFAULT_DROP_PAGE_URL = 'https://duhruh.me/void/drop.html';
@@ -147,6 +148,16 @@ export class SignalingError extends Error {
   }
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
+}
+
+export function isFirebaseDatabaseHost(host: string): boolean {
+  const hostname = host.split(':')[0].toLowerCase();
+  return hostname.endsWith('.firebaseio.com') || hostname.endsWith('.firebasedatabase.app');
+}
+
 export function normalizeSignalingUrl(rawUrl?: string): { baseUrl: string; host: string } {
   const candidate = (rawUrl || DEFAULT_SIGNALING_URL).trim() || DEFAULT_SIGNALING_URL;
   let parsed: URL;
@@ -157,19 +168,141 @@ export function normalizeSignalingUrl(rawUrl?: string): { baseUrl: string; host:
       'invalid_config',
       `Invalid signaling database URL: "${candidate}"`,
       undefined,
-      'Enter a valid HTTPS Firebase Realtime Database URL.'
+      'Enter a valid HTTPS signaling URL (or http://localhost for local relays).'
     );
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  if (parsed.protocol === 'http:') {
+    if (!isLoopbackHostname(parsed.hostname)) {
+      throw new SignalingError(
+        'invalid_config',
+        `Insecure signaling URL rejected: "${candidate}"`,
+        undefined,
+        'Use https:// for remote signaling servers. Plain http:// is only allowed for localhost/127.0.0.1/::1.'
+      );
+    }
+  } else if (parsed.protocol !== 'https:') {
     throw new SignalingError(
       'invalid_config',
       `Unsupported signaling URL protocol: "${parsed.protocol}"`,
       undefined,
-      'Use an https:// Firebase Realtime Database URL.'
+      'Use an https:// signaling URL (or http://localhost for local relays).'
     );
   }
   const baseUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, '');
   return { baseUrl, host: parsed.host };
+}
+
+export interface IceServerValidationResult {
+  valid: boolean;
+  servers: RTCIceServer[];
+  errors: string[];
+}
+
+const VALID_ICE_SCHEME_RE = /^(stuns?|turns?):/i;
+
+export function validateIceServers(iceServers?: VoidDropIceServer[]): IceServerValidationResult {
+  if (!iceServers || iceServers.length === 0) {
+    return { valid: true, servers: [], errors: [] };
+  }
+
+  const servers: RTCIceServer[] = [];
+  const errors: string[] = [];
+
+  for (let i = 0; i < iceServers.length; i++) {
+    const entry = iceServers[i];
+    if (!entry || typeof entry !== 'object') {
+      errors.push(`ICE server #${i + 1} must be an object.`);
+      continue;
+    }
+
+    const rawUrls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    const cleanUrls: string[] = [];
+    for (const raw of rawUrls) {
+      if (typeof raw !== 'string') {
+        errors.push(`ICE server #${i + 1} contains a non-string URL.`);
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        errors.push(`ICE server #${i + 1} contains an empty URL.`);
+        continue;
+      }
+      if (!VALID_ICE_SCHEME_RE.test(trimmed)) {
+        errors.push(`ICE server #${i + 1} URL "${trimmed}" must start with stun:, stuns:, turn:, or turns:.`);
+        continue;
+      }
+      const afterScheme = trimmed.replace(VALID_ICE_SCHEME_RE, '');
+      if (!afterScheme || /^[\s/?#]/.test(afterScheme)) {
+        errors.push(`ICE server #${i + 1} URL "${trimmed}" is missing a host.`);
+        continue;
+      }
+      cleanUrls.push(trimmed);
+    }
+
+    if (cleanUrls.length === 0) {
+      continue;
+    }
+
+    const server: RTCIceServer = {
+      urls: cleanUrls.length === 1 ? cleanUrls[0] : cleanUrls,
+    };
+    if (typeof entry.username === 'string' && entry.username.trim().length > 0) {
+      server.username = entry.username.trim();
+    }
+    if (typeof entry.credential === 'string' && entry.credential.length > 0) {
+      server.credential = entry.credential;
+    }
+    servers.push(server);
+  }
+
+  return {
+    valid: errors.length === 0,
+    servers,
+    errors,
+  };
+}
+
+export interface ActiveSignalingConfig {
+  mode: 'default' | 'self-hosted';
+  databaseUrl: string;
+  apiKey: string;
+  iceServers: RTCIceServer[];
+}
+
+export function resolveActiveSignalingConfig(
+  config?: Pick<AppConfig, 'void_drop_signaling' | 'developer'>
+): ActiveSignalingConfig {
+  const profile = config?.void_drop_signaling;
+  const legacyUrl = config?.developer?.signaling_database_url?.trim() || '';
+  const legacyKey = config?.developer?.signaling_api_key?.trim() || '';
+  const legacyIce = config?.developer?.ice_servers || [];
+
+  if (profile?.mode === 'self-hosted') {
+    const customUrl = profile.custom_url?.trim() || '';
+    const customKey = profile.custom_api_key?.trim() || '';
+    const iceSource =
+      Array.isArray(profile.ice_servers) && profile.ice_servers.length > 0
+        ? profile.ice_servers
+        : legacyIce;
+    return {
+      mode: 'self-hosted',
+      databaseUrl: customUrl || legacyUrl || DEFAULT_SIGNALING_URL,
+      apiKey: customKey,
+      iceServers: validateIceServers(iceSource).servers,
+    };
+  }
+
+  const iceSource =
+    Array.isArray(profile?.ice_servers) && profile.ice_servers.length > 0
+      ? profile.ice_servers
+      : legacyIce;
+
+  return {
+    mode: 'default',
+    databaseUrl: legacyUrl || DEFAULT_SIGNALING_URL,
+    apiKey: legacyKey,
+    iceServers: validateIceServers(iceSource).servers,
+  };
 }
 
 export function buildVoidDropUrl(
@@ -368,9 +501,12 @@ export class FirebaseAnonAuth {
   }
 }
 
+export type SignalingAuthMode = 'anonymous' | 'open' | 'bearer';
+
 export interface SignalingClientOptions {
   databaseUrl?: string;
   apiKey?: string;
+  mode?: 'default' | 'self-hosted';
   fetchImpl?: typeof fetch;
   EventSourceImpl?: typeof EventSource;
   timeoutMs?: number;
@@ -379,7 +515,7 @@ export interface SignalingClientOptions {
 export interface SignalingHealthResult {
   ok: boolean;
   latencyMs: number;
-  authMode: 'anonymous' | 'open';
+  authMode: SignalingAuthMode;
   host: string;
   error?: SignalingError;
 }
@@ -401,8 +537,10 @@ function sleep(ms: number): Promise<void> {
 export class SignalingClient {
   readonly baseUrl: string;
   readonly host: string;
-  readonly authMode: 'anonymous' | 'open';
+  readonly authMode: SignalingAuthMode;
+  readonly mode: 'default' | 'self-hosted';
   private auth: FirebaseAnonAuth;
+  private bearerToken: string;
   private fetchImpl: typeof fetch;
   private EventSourceImpl: typeof EventSource | undefined;
   private timeoutMs: number;
@@ -414,8 +552,19 @@ export class SignalingClient {
     this.fetchImpl = options.fetchImpl || ((...args) => fetch(...args));
     this.EventSourceImpl =
       options.EventSourceImpl || (typeof EventSource !== 'undefined' ? EventSource : undefined);
-    this.auth = new FirebaseAnonAuth(options.apiKey, this.fetchImpl);
-    this.authMode = this.auth.hasApiKey() ? 'anonymous' : 'open';
+    const trimmedKey = (options.apiKey || '').trim();
+    const inferredSelfHosted = options.mode === 'self-hosted' || (!isFirebaseDatabaseHost(host) && options.mode !== 'default');
+    this.mode = inferredSelfHosted ? 'self-hosted' : 'default';
+
+    if (this.mode === 'self-hosted') {
+      this.bearerToken = trimmedKey;
+      this.auth = new FirebaseAnonAuth('', this.fetchImpl);
+      this.authMode = trimmedKey ? 'bearer' : 'open';
+    } else {
+      this.bearerToken = '';
+      this.auth = new FirebaseAnonAuth(trimmedKey, this.fetchImpl);
+      this.authMode = this.auth.hasApiKey() ? 'anonymous' : 'open';
+    }
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
@@ -429,12 +578,22 @@ export class SignalingClient {
   }
 
   private makeAuthError(status: number): SignalingError {
+    if (this.authMode === 'bearer') {
+      return new SignalingError(
+        'auth_error',
+        `Signaling relay rejected API key (HTTP ${status}).`,
+        status,
+        'Verify your self-hosted VOID_SIGNALING_API_KEY in Settings → Security → Void Drop Signaling.'
+      );
+    }
     if (this.authMode === 'open') {
       return new SignalingError(
         'auth_error',
         `Signaling database rejected request (HTTP ${status}).`,
         status,
-        'Firebase rules likely expired or require authentication. Open Diagnostics & Recovery to update RTDB rules or add a Firebase Web API key.'
+        this.mode === 'self-hosted'
+          ? 'This signaling relay requires an API key. Add it in Settings → Security → Void Drop Signaling.'
+          : 'Firebase rules likely expired or require authentication. Open Diagnostics & Recovery to update RTDB rules or add a Firebase Web API key.'
       );
     }
     return new SignalingError(
@@ -463,13 +622,23 @@ export class SignalingClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
+    const headers: Record<string, string> = {};
+    if (this.bearerToken) {
+      headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    }
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+
     try {
       const init: RequestInit = {
         method,
         signal: controller.signal,
       };
+      if (Object.keys(headers).length > 0) {
+        init.headers = headers;
+      }
       if (body !== undefined) {
-        init.headers = { 'Content-Type': 'application/json' };
         init.body = JSON.stringify(body);
       }
 
@@ -808,7 +977,9 @@ export class SignalingClient {
       }
 
       let token: string | null = null;
-      if (this.auth.hasApiKey()) {
+      if (this.bearerToken) {
+        token = this.bearerToken;
+      } else if (this.auth.hasApiKey()) {
         try {
           token = await this.auth.getToken(false);
         } catch (err: any) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Box,
   Typography,
@@ -36,6 +36,8 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import BuildIcon from '@mui/icons-material/BuildOutlined';
 import SendIcon from '@mui/icons-material/SwapHorizOutlined';
+import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
+import RocketLaunchIcon from '@mui/icons-material/RocketLaunchOutlined';
 import { AppConfig, VoidDropRecord } from '../../main/config';
 import type { FileTokenInfo } from '../../main/fileTokenStore';
 import type {
@@ -58,15 +60,28 @@ import {
   SignalingClient,
   SignalingHealthResult,
   buildVoidDropUrl,
+  resolveActiveSignalingConfig,
 } from '../utils/voidDropSignaling';
 import {
   SignalingStatusInfo,
   VoidDropManager,
 } from '../utils/voidDropManager';
+import { encodeQrMatrix, getQrSvgPathData } from '../utils/qrCode';
+
+export const SANDBOX_TTL_MS = 300_000; // 5 minutes
+
+export interface VoidDropPrefillRequest {
+  id: number;
+  text: string;
+  name?: string;
+  sandboxPreset?: boolean;
+}
 
 interface VoidDropProps {
   config: AppConfig;
   setConfig?: React.Dispatch<React.SetStateAction<AppConfig | null>>;
+  prefillRequest?: VoidDropPrefillRequest | null;
+  onPrefillConsumed?: () => void;
 }
 
 interface ActiveDrop extends VoidDropRecord {
@@ -136,7 +151,22 @@ const getSignalingErrorHint = (
   return error.actionableHint;
 };
 
-export default function VoidDrop({ config, setConfig }: VoidDropProps) {
+function buildSandboxCliSnippet(drop: ActiveDrop): string {
+  const expiresIso = new Date(drop.expiresAt).toISOString();
+  const safeUrl = drop.url || '';
+  return [
+    `# Void Drop ephemeral handoff (session: ${drop.sessionId}, expires: ${expiresIso}, max-access: ${drop.maxAccess || 1})`,
+    `# The #key fragment stays strictly client-side and is never sent to the signaling server.`,
+    `echo "${safeUrl}"`,
+  ].join('\n');
+}
+
+export default function VoidDrop({
+  config,
+  setConfig,
+  prefillRequest,
+  onPrefillConsumed,
+}: VoidDropProps) {
   const [mode, setMode] = useState<'text' | 'file'>('text');
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -152,7 +182,12 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const [dragActive, setDragActive] = useState(false);
   const [lifetime, setLifetime] = useState(3600000);
   const [maxAccess, setMaxAccess] = useState(1);
+  const [sandboxPresetActive, setSandboxPresetActive] = useState(false);
+  const [handoffDropId, setHandoffDropId] = useState<string | null>(null);
+  const [snippetCopiedId, setSnippetCopiedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const pendingNameRef = useRef<string | null>(null);
+  const lastPrefillIdRef = useRef<number | null>(null);
 
   const [signalingStatus, setSignalingStatus] = useState<SignalingStatusInfo>({
     state: 'checking',
@@ -186,10 +221,35 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const cleanupInFlightRef = useRef<Set<string>>(new Set());
   const managerRef = useRef<VoidDropManager | null>(null);
 
+  const activeSignaling = useMemo(() => resolveActiveSignalingConfig(config), [config]);
   const devModeEnabled = Boolean(config.developer?.enabled);
-  const signalingDbUrl = config.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
-  const signalingApiKey = config.developer?.signaling_api_key || '';
-  const iceServersKey = JSON.stringify(config.developer?.ice_servers || []);
+  const signalingMode = activeSignaling.mode;
+  const signalingDbUrl = activeSignaling.databaseUrl;
+  const signalingApiKey = activeSignaling.apiKey;
+  const iceServersKey = JSON.stringify(activeSignaling.iceServers);
+
+  // Apply Drop-to-Sandbox prefill request (e.g. from Dashboard "Beam to Sandbox")
+  useEffect(() => {
+    if (!prefillRequest || prefillRequest.id === lastPrefillIdRef.current) return;
+    lastPrefillIdRef.current = prefillRequest.id;
+    setMode('text');
+    setText(prefillRequest.text);
+    pendingNameRef.current = prefillRequest.name || null;
+    if (prefillRequest.sandboxPreset !== false) {
+      setLifetime(SANDBOX_TTL_MS);
+      setMaxAccess(1);
+      setSandboxPresetActive(true);
+    }
+    setFormError(null);
+    onPrefillConsumed?.();
+  }, [prefillRequest, onPrefillConsumed]);
+
+  const applySandboxPreset = () => {
+    setLifetime(SANDBOX_TTL_MS);
+    setMaxAccess(1);
+    setSandboxPresetActive(true);
+    setFormError(null);
+  };
 
   // Close diagnostics dialog immediately if Developer Mode is disabled
   useEffect(() => {
@@ -201,9 +261,10 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   // Keep diagnostics fields synced with config when dialog opens
   useEffect(() => {
     if (diagnosticsOpen) {
-      setDiagDbUrl(configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL);
-      setDiagApiKey(configRef.current.developer?.signaling_api_key || '');
-      setRulesTab(configRef.current.developer?.signaling_api_key ? 'auth' : 'open');
+      const resolved = resolveActiveSignalingConfig(configRef.current);
+      setDiagDbUrl(resolved.databaseUrl);
+      setDiagApiKey(resolved.apiKey);
+      setRulesTab(resolved.apiKey ? 'auth' : 'open');
     }
   }, [diagnosticsOpen]);
 
@@ -303,13 +364,15 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
 
   const getOrCreateManager = useCallback(() => {
     if (!managerRef.current) {
+      const resolved = resolveActiveSignalingConfig(configRef.current);
       const client = new SignalingClient({
         databaseUrl: signalingDbUrl,
         apiKey: signalingApiKey,
+        mode: signalingMode,
       });
       managerRef.current = new VoidDropManager({
         signaling: client,
-        iceServers: configRef.current.developer?.ice_servers,
+        iceServers: resolved.iceServers,
         callbacks: {
           onDropUpdate: (sessionId, patch) => {
             // Avoid writing to disk on every progress tick
@@ -326,7 +389,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       });
     }
     return managerRef.current;
-  }, [signalingDbUrl, signalingApiKey, updateDropState, handleDropDelivered]);
+  }, [signalingDbUrl, signalingApiKey, signalingMode, updateDropState, handleDropDelivered]);
 
   const runHealthCheck = useCallback(
     async (clientOverride?: SignalingClient) => {
@@ -367,6 +430,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       client = new SignalingClient({
         databaseUrl: signalingDbUrl,
         apiKey: signalingApiKey,
+        mode: signalingMode,
       });
     } catch (err: any) {
       setSignalingStatus({
@@ -375,7 +439,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       });
       return;
     }
-    manager.updateConfig(client, configRef.current.developer?.ice_servers);
+    manager.updateConfig(client, activeSignaling.iceServers);
 
     let cancelled = false;
     if (typeof fetch === 'function') {
@@ -403,7 +467,7 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     return () => {
       cancelled = true;
     };
-  }, [signalingDbUrl, signalingApiKey, iceServersKey, getOrCreateManager]);
+  }, [signalingDbUrl, signalingApiKey, signalingMode, iceServersKey, activeSignaling.iceServers, getOrCreateManager]);
 
   // Fetch legacy OpenPGP recipient keys only when OpenPGP mode is explicitly chosen
   useEffect(() => {
@@ -840,8 +904,9 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
   const handleRegenerateDrop = async (oldDrop: ActiveDrop) => {
     setFormError(null);
     const manager = getOrCreateManager();
-    const dbUrl = configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
-    const apiKey = configRef.current.developer?.signaling_api_key || '';
+    const resolved = resolveActiveSignalingConfig(configRef.current);
+    const dbUrl = resolved.databaseUrl;
+    const apiKey = resolved.apiKey;
     const newSessionId = generateSecureId(16);
     const newAesKeyHex = generateAesKeyHex();
     const now = Date.now();
@@ -898,12 +963,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     setFormError(null);
     setIsGenerating(true);
 
-    const dbUrl = configRef.current.developer?.signaling_database_url || DEFAULT_SIGNALING_URL;
-    const apiKey = configRef.current.developer?.signaling_api_key || '';
+    const resolved = resolveActiveSignalingConfig(configRef.current);
+    const dbUrl = resolved.databaseUrl;
+    const apiKey = resolved.apiKey;
     const sessionId = generateSecureId(16);
     const isFile = mode === 'file';
     const activeFileToken = isFile ? selectedFileToken : null;
-    const payloadName = isFile ? (activeFileToken?.name ?? file!.name) : 'Note';
+    const payloadName = isFile ? (activeFileToken?.name ?? file!.name) : (pendingNameRef.current || 'Note');
     const payloadSize = isFile
       ? (activeFileToken?.size ?? file!.size)
       : new TextEncoder().encode(text).byteLength;
@@ -1015,6 +1081,8 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
       if (newDrop.url && window.clipboard?.writeText) {
         await window.clipboard.writeText(newDrop.url);
       }
+      setHandoffDropId(newDrop.sessionId);
+      pendingNameRef.current = null;
       setCopiedId(newDrop.sessionId);
       setTimeout(() => setCopiedId((prev) => (prev === newDrop.sessionId ? null : prev)), 2000);
       setText('');
@@ -1063,25 +1131,39 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     setDiagSaving(true);
     setFormError(null);
     try {
-      const updatedConfig: AppConfig = {
-        ...configRef.current,
-        developer: {
-          ...configRef.current.developer,
-          signaling_database_url: diagDbUrl.trim() || DEFAULT_SIGNALING_URL,
-          signaling_api_key: diagApiKey.trim(),
-        },
-      };
+      const currentMode = configRef.current.void_drop_signaling?.mode === 'self-hosted' ? 'self-hosted' : 'default';
+      const updatedConfig: AppConfig =
+        currentMode === 'self-hosted'
+          ? {
+              ...configRef.current,
+              void_drop_signaling: {
+                ...configRef.current.void_drop_signaling,
+                mode: 'self-hosted',
+                custom_url: diagDbUrl.trim(),
+                custom_api_key: diagApiKey.trim(),
+              },
+            }
+          : {
+              ...configRef.current,
+              developer: {
+                ...configRef.current.developer,
+                signaling_database_url: diagDbUrl.trim() || DEFAULT_SIGNALING_URL,
+                signaling_api_key: diagApiKey.trim(),
+              },
+            };
       configRef.current = updatedConfig;
       await window.config?.saveConfig(updatedConfig);
       if (setConfig) {
         setConfig(updatedConfig);
       }
 
+      const resolved = resolveActiveSignalingConfig(updatedConfig);
       const client = new SignalingClient({
-        databaseUrl: updatedConfig.developer?.signaling_database_url,
-        apiKey: updatedConfig.developer?.signaling_api_key,
+        databaseUrl: resolved.databaseUrl,
+        apiKey: resolved.apiKey,
+        mode: resolved.mode,
       });
-      getOrCreateManager().updateConfig(client, updatedConfig.developer?.ice_servers);
+      getOrCreateManager().updateConfig(client, resolved.iceServers);
       await handleRunSelfTest();
     } catch (err: any) {
       setSelfTest((prev) => ({
@@ -1158,6 +1240,30 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
     (d) => d.status === 'consumed' || d.status === 'failed' || nowTs >= d.expiresAt
   );
   const signalingHint = getSignalingErrorHint(signalingStatus.error, devModeEnabled);
+  const handoffDrop = handoffDropId
+    ? activeDrops.find(
+        (d) =>
+          d.sessionId === handoffDropId &&
+          d.status !== 'consumed' &&
+          d.status !== 'failed' &&
+          Date.now() < d.expiresAt &&
+          Boolean(d.url)
+      ) || null
+    : null;
+  const handoffQr = useMemo(() => {
+    if (!handoffDrop?.url) return null;
+    try {
+      const matrix = encodeQrMatrix(handoffDrop.url, 'L');
+      const margin = 4;
+      return {
+        viewBoxSize: matrix.size + margin * 2,
+        pathData: getQrSvgPathData(matrix.modules, margin),
+        version: matrix.version,
+      };
+    } catch {
+      return null;
+    }
+  }, [handoffDrop?.url]);
 
   return (
     <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', height: '100%' }}>
@@ -1347,6 +1453,27 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                           {copiedId === drop.sessionId ? 'Copied!' : 'Copy Link'}
                         </Button>
 
+                        {drop.status !== 'consumed' && !isExpired && drop.url && (
+                          <Button
+                            variant="text"
+                            size="small"
+                            startIcon={<QrCodeIcon sx={{ fontSize: '12px !important' }} />}
+                            onClick={() =>
+                              setHandoffDropId((prev) => (prev === drop.sessionId ? null : drop.sessionId))
+                            }
+                            sx={{
+                              fontSize: '11px',
+                              height: '24px',
+                              p: 0,
+                              minWidth: 'auto',
+                              textTransform: 'none',
+                              color: handoffDropId === drop.sessionId ? 'var(--color-primary)' : 'var(--color-on-surface-variant)',
+                            }}
+                          >
+                            QR
+                          </Button>
+                        )}
+
                         {drop.status !== 'consumed' && !isExpired && (
                           <Button
                             variant="text"
@@ -1516,23 +1643,47 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
             boxSizing: 'border-box',
           }}
         >
-          {/* Mode Selector */}
-          <Box sx={{ display: 'flex', gap: 1.5 }}>
+          {/* Mode Selector + Sandbox Preset */}
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', gap: 1.5 }}>
+              <Button
+                variant={mode === 'text' ? 'contained' : 'outlined'}
+                onClick={() => setMode('text')}
+                sx={{ px: 3, height: '36px' }}
+              >
+                Text Note
+              </Button>
+              <Button
+                variant={mode === 'file' ? 'contained' : 'outlined'}
+                onClick={() => setMode('file')}
+                sx={{ px: 3, height: '36px' }}
+              >
+                File Stream
+              </Button>
+            </Box>
             <Button
-              variant={mode === 'text' ? 'contained' : 'outlined'}
-              onClick={() => setMode('text')}
-              sx={{ px: 3, height: '36px' }}
+              size="small"
+              variant={sandboxPresetActive ? 'contained' : 'outlined'}
+              color="secondary"
+              startIcon={<RocketLaunchIcon sx={{ fontSize: '15px !important' }} />}
+              onClick={applySandboxPreset}
+              data-testid="drop-to-sandbox-btn"
+              sx={{ px: 2, height: '36px', textTransform: 'none', borderRadius: '100px' }}
             >
-              Text Note
-            </Button>
-            <Button
-              variant={mode === 'file' ? 'contained' : 'outlined'}
-              onClick={() => setMode('file')}
-              sx={{ px: 3, height: '36px' }}
-            >
-              File Stream
+              Drop to Sandbox
             </Button>
           </Box>
+          {sandboxPresetActive && (
+            <Chip
+              size="small"
+              color="secondary"
+              variant="outlined"
+              data-testid="sandbox-preset-chip"
+              label="Sandbox Mode active: 1-time access • 5 min TTL • RAM-only"
+              onDelete={() => setSandboxPresetActive(false)}
+              sx={{ alignSelf: 'flex-start' }}
+            />
+          )}
 
           {/* Payload Ingest Input */}
           {mode === 'text' ? (
@@ -1636,9 +1787,16 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                 labelId="drop-lifetime-label"
                 value={lifetime}
                 label="Link Lifetime"
-                onChange={(e) => setLifetime(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextVal = Number(e.target.value);
+                  setLifetime(nextVal);
+                  if (nextVal !== SANDBOX_TTL_MS) {
+                    setSandboxPresetActive(false);
+                  }
+                }}
                 sx={{ borderRadius: '12px' }}
               >
+                <MenuItem value={300000}>5 Minutes (Sandbox)</MenuItem>
                 <MenuItem value={1800000}>30 Minutes</MenuItem>
                 <MenuItem value={3600000}>1 Hour (Default)</MenuItem>
                 <MenuItem value={7200000}>2 Hours</MenuItem>
@@ -1654,7 +1812,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
                 labelId="drop-access-label"
                 value={maxAccess}
                 label="Access Limit"
-                onChange={(e) => setMaxAccess(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextVal = Number(e.target.value);
+                  setMaxAccess(nextVal);
+                  if (nextVal !== 1) {
+                    setSandboxPresetActive(false);
+                  }
+                }}
                 sx={{ borderRadius: '12px' }}
               >
                 <MenuItem value={1}>1 download/view (Default)</MenuItem>
@@ -1781,6 +1945,133 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
             </Button>
           </Box>
         </Paper>
+
+        {handoffDrop && handoffDrop.url && (
+          <Paper
+            elevation={0}
+            data-testid="sandbox-handoff-panel"
+            sx={{
+              mt: 2.5,
+              p: 2.5,
+              maxWidth: '700px',
+              borderRadius: '20px',
+              border: '1px solid var(--color-surface-variant)',
+              backgroundColor: 'rgba(103, 80, 164, 0.03)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+            }}
+          >
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                  Sandbox Handoff & Phone QR — {handoffDrop.name}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                  Scan to receive directly in your mobile browser or copy the one-time link. Plaintext is never written to disk.
+                </Typography>
+              </Box>
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => setHandoffDropId(null)}
+                sx={{ textTransform: 'none' }}
+              >
+                Hide
+              </Button>
+            </Box>
+
+            <Box sx={{ display: 'flex', gap: 2.5, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+              {handoffQr && (
+                <Box
+                  sx={{
+                    p: 1.25,
+                    borderRadius: '12px',
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid var(--color-surface-variant)',
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg
+                    data-testid="handoff-qr-svg"
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox={`0 0 ${handoffQr.viewBoxSize} ${handoffQr.viewBoxSize}`}
+                    width={168}
+                    height={168}
+                    shapeRendering="crispEdges"
+                    role="img"
+                    aria-label={`QR code for ${handoffDrop.name}`}
+                  >
+                    <rect width={handoffQr.viewBoxSize} height={handoffQr.viewBoxSize} fill="#FFFFFF" />
+                    <path d={handoffQr.pathData} fill="#000000" />
+                  </svg>
+                </Box>
+              )}
+
+              <Box sx={{ flex: 1, minWidth: '240px', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  label="One-Time Drop URL"
+                  value={handoffDrop.url}
+                  InputProps={{
+                    readOnly: true,
+                    sx: { fontFamily: 'var(--font-mono)', fontSize: '11px' },
+                  }}
+                />
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
+                    onClick={async () => {
+                      if (!handoffDrop.url) return;
+                      await window.clipboard?.writeText(handoffDrop.url);
+                      setCopiedId(handoffDrop.sessionId);
+                      setTimeout(() => setCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)), 1500);
+                    }}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {copiedId === handoffDrop.sessionId ? 'Copied URL!' : 'Copy URL'}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
+                    onClick={async () => {
+                      await window.clipboard?.writeText(buildSandboxCliSnippet(handoffDrop));
+                      setSnippetCopiedId(handoffDrop.sessionId);
+                      setTimeout(
+                        () => setSnippetCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)),
+                        1500
+                      );
+                    }}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {snippetCopiedId === handoffDrop.sessionId ? 'Copied Snippet!' : 'Copy CLI Snippet'}
+                  </Button>
+                </Box>
+                <Box
+                  component="pre"
+                  data-testid="handoff-cli-snippet"
+                  sx={{
+                    m: 0,
+                    p: 1.25,
+                    borderRadius: '10px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '11px',
+                    backgroundColor: 'rgba(0, 0, 0, 0.2)',
+                    overflowX: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {buildSandboxCliSnippet(handoffDrop)}
+                </Box>
+              </Box>
+            </Box>
+          </Paper>
+        )}
       </Box>
 
       {/* Diagnostics & Recovery Dialog (Developer Mode only) */}
@@ -1816,7 +2107,13 @@ export default function VoidDrop({ config, setConfig }: VoidDropProps) {
               {selfTest.signaling && (
                 <Alert severity={selfTest.signaling.ok ? 'success' : 'error'}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    Signaling ({selfTest.signaling.authMode === 'anonymous' ? 'Anonymous Auth' : 'Open Capability Rules'})
+                    Signaling (
+                    {selfTest.signaling.authMode === 'anonymous'
+                      ? 'Anonymous Auth'
+                      : selfTest.signaling.authMode === 'bearer'
+                        ? 'API Key Auth'
+                        : 'Open Capability Rules'}
+                    )
                     {selfTest.signaling.ok ? ` — OK (${selfTest.signaling.latencyMs}ms)` : ' — FAILED'}
                   </Typography>
                   {selfTest.signaling.error && (

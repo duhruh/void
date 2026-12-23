@@ -681,4 +681,54 @@ describe('VoidDrop Component', () => {
       expect(screen.getByText('Active Pending Note')).toBeInTheDocument();
     });
   });
+
+  it('applies Drop to Sandbox preset and displays SVG QR code and CLI snippet on drop creation', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const onPrefillConsumed = vi.fn();
+
+    render(
+      <VoidDrop
+        config={baseConfig}
+        prefillRequest={{
+          id: 1,
+          text: 'sandbox-ephemeral-token',
+          name: 'api-token',
+          sandboxPreset: true,
+        }}
+        onPrefillConsumed={onPrefillConsumed}
+      />
+    );
+
+    expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('sandbox-preset-chip')).toHaveTextContent('1-time access');
+    expect(screen.getByTestId('sandbox-preset-chip')).toHaveTextContent('5 min TTL');
+    expect(screen.getByDisplayValue('sandbox-ephemeral-token')).toBeInTheDocument();
+
+    const generateBtn = screen.getByRole('button', { name: /Generate & Copy Link/i });
+    fireEvent.click(generateBtn);
+
+    expect(await screen.findByTestId('sandbox-handoff-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('handoff-qr-svg')).toBeInTheDocument();
+    expect(screen.getByTestId('handoff-cli-snippet')).toHaveTextContent('max-access: 1');
+    expect(screen.getByTestId('handoff-cli-snippet')).not.toHaveTextContent('sandbox-ephemeral-token');
+
+    // Verify upsert called with 5-minute TTL, maxAccess: 1, and prefill name
+    const upsertCall = vi.mocked((window as any).voidDrop.upsert).mock.calls[0][0];
+    expect(upsertCall.name).toBe('api-token');
+    expect(upsertCall.maxAccess).toBe(1);
+    expect(upsertCall.expiresAt - upsertCall.created).toBe(300_000);
+  });
+
+  it('activates Sandbox preset when clicking Drop to Sandbox button', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<VoidDrop config={baseConfig} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(screen.queryByTestId('sandbox-preset-chip')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('drop-to-sandbox-btn'));
+    expect(screen.getByTestId('sandbox-preset-chip')).toHaveTextContent('Sandbox Mode active');
+  });
 });
