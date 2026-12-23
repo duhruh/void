@@ -7,8 +7,10 @@ const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 const INJECT_MODE_RANK: Record<NonNullable<BrokerPolicy['inject_mode']>, number> = {
   http_header: 1,
-  env: 2,
-  raw: 3,
+  http_query: 2,
+  env: 3,
+  raw_break_glass: 4,
+  raw: 4,
 };
 
 export interface VoidNativeIndexEntry {
@@ -48,7 +50,8 @@ export type PolicyEscalationReason =
   | 'require_touch_disabled'
   | 'max_lease_seconds_increased'
   | 'inject_mode_widened'
-  | 'header_template_modified';
+  | 'header_template_modified'
+  | 'query_param_modified';
 
 export interface PolicyEscalation {
   uuid: string;
@@ -149,12 +152,17 @@ export function isValidBrokerPolicy(value: unknown): value is BrokerPolicy {
   if (
     obj.inject_mode !== undefined &&
     obj.inject_mode !== 'http_header' &&
+    obj.inject_mode !== 'http_query' &&
     obj.inject_mode !== 'env' &&
+    obj.inject_mode !== 'raw_break_glass' &&
     obj.inject_mode !== 'raw'
   ) {
     return false;
   }
   if (obj.header_template !== undefined && typeof obj.header_template !== 'string') {
+    return false;
+  }
+  if (obj.query_param !== undefined && typeof obj.query_param !== 'string') {
     return false;
   }
   return true;
@@ -248,6 +256,7 @@ function policiesEqual(a: BrokerPolicy | undefined, b: BrokerPolicy | undefined)
     a.allow_raw_read === b.allow_raw_read &&
     a.inject_mode === b.inject_mode &&
     a.header_template === b.header_template &&
+    a.query_param === b.query_param &&
     a.require_touch === b.require_touch &&
     a.max_lease_seconds === b.max_lease_seconds
   );
@@ -339,6 +348,7 @@ export function isPolicyEscalation(
       : 0;
   const prevInjectMode = previous?.inject_mode;
   const prevHeaderTemplate = previous?.header_template;
+  const prevQueryParam = previous?.query_param;
 
   if (!prevBrokerable && next.brokerable) {
     reasons.push('brokerable_enabled');
@@ -390,6 +400,10 @@ export function isPolicyEscalation(
 
   if (prevHeaderTemplate !== next.header_template) {
     reasons.push('header_template_modified');
+  }
+
+  if (prevQueryParam !== next.query_param) {
+    reasons.push('query_param_modified');
   }
 
   return reasons;

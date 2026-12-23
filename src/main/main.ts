@@ -89,6 +89,14 @@ import {
   type AuditLogInput,
   type AuditQueryFilter,
 } from './gatekeeper/auditLog';
+import { formatOpaqueHandle, parseOpaqueHandle } from './broker/handles';
+import { LeaseManager } from './broker/leaseManager';
+import {
+  BROKER_POLICIES_FILENAME,
+  BrokerPolicyStore,
+  type BrokerableCandidateEntry,
+} from './broker/policyStore';
+import type { CanonicalBrokerPolicy } from './broker/types';
 import { PolicyViolationError } from './core/errors';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -181,12 +189,25 @@ const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const voidDropRamStore = new VoidDropRamStore();
 const vaultRegistry = new VaultRegistry();
 let auditLog: AuditLog | null = null;
+let brokerPolicyStore: BrokerPolicyStore | null = null;
+const leaseManager = new LeaseManager();
+
+function getBrokerPolicyStore(): BrokerPolicyStore {
+  if (!brokerPolicyStore) {
+    const filePath =
+      process.env.VITEST === 'true'
+        ? path.join(os.tmpdir(), `void-test-broker-policies-${process.pid}-${randomUUID()}.json`)
+        : path.join(app.getPath('userData'), BROKER_POLICIES_FILENAME);
+    brokerPolicyStore = new BrokerPolicyStore({ filePath });
+  }
+  return brokerPolicyStore;
+}
 
 function getAuditLog(): AuditLog {
   if (!auditLog) {
     const filePath =
       process.env.VITEST === 'true'
-        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}.jsonl`)
+        ? path.join(os.tmpdir(), `void-test-audit-${process.pid}-${randomUUID()}.jsonl`)
         : path.join(app.getPath('userData'), DEFAULT_AUDIT_LOG_FILENAME);
     auditLog = new AuditLog({ filePath });
   }
@@ -1723,6 +1744,7 @@ function getClipboardPurgeDelaySeconds(): number {
 
 function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
+  leaseManager.purgeAll();
   vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
@@ -3576,6 +3598,142 @@ function setupIpcHandlers() {
   ipcMain.handle('audit:stats', async () => {
     return getAuditLog().getStats();
   });
+
+  // Secret broker policy & in-memory lease management IPC handlers
+  ipcMain.handle('broker:get-policy', async (_, handle: string) => {
+    const parsed = parseOpaqueHandle(handle);
+    const store = getBrokerPolicyStore();
+    if (vaultRegistry.has(parsed.vaultId)) {
+      const backend = vaultRegistry.get(parsed.vaultId);
+      if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
+        const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
+        const trustedPolicy = trustedPolicies[parsed.entryId];
+        let entryPolicy: BrokerPolicy | undefined;
+        try {
+          const entry = await backend.get(parsed.entryId, { caller: 'void-ui', userInitiated: true });
+          entryPolicy = entry.policy;
+        } catch {
+          // Entry may be locked or missing; fall back to trust anchor / sidecar / default-deny
+        }
+        const resolved = await store.resolvePolicy({
+          handle: parsed.canonical,
+          supportsEncryptedIndex: true,
+          entryPolicy,
+          trustedPolicy,
+        });
+        return resolved.policy;
+      }
+    }
+    return store.getPolicy(parsed.canonical);
+  });
+
+  ipcMain.handle(
+    'broker:set-policy',
+    async (_, handle: string, policy: Partial<BrokerPolicy | CanonicalBrokerPolicy>) => {
+      const parsed = parseOpaqueHandle(handle);
+      const saved = await getBrokerPolicyStore().setPolicy(parsed.canonical, policy);
+      if (vaultRegistry.has(parsed.vaultId)) {
+        const backend = vaultRegistry.get(parsed.vaultId);
+        if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
+          const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
+          trustedPolicies[parsed.entryId] = {
+            brokerable: saved.brokerable,
+            allow_raw_read: saved.allow_raw_read,
+            allowed_hosts: [...saved.allowed_hosts],
+            inject_mode: saved.inject_mode,
+            ...(saved.header_template !== undefined ? { header_template: saved.header_template } : {}),
+            ...(saved.query_param !== undefined ? { query_param: saved.query_param } : {}),
+            require_touch: saved.require_touch,
+            max_lease_seconds: saved.max_lease_seconds,
+          };
+          await saveTrustedPoliciesForVault(parsed.vaultId, trustedPolicies);
+        }
+      }
+      // Fail-closed: revoke active leases for this handle whenever its policy changes
+      leaseManager.revokeForHandle(parsed.canonical);
+      return saved;
+    }
+  );
+
+  ipcMain.handle('broker:delete-policy', async (_, handle: string) => {
+    const parsed = parseOpaqueHandle(handle);
+    const removed = await getBrokerPolicyStore().deletePolicy(parsed.canonical);
+    leaseManager.revokeForHandle(parsed.canonical);
+    return removed;
+  });
+
+  ipcMain.handle('broker:list-brokerable', async () => {
+    const store = getBrokerPolicyStore();
+    const vaults = vaultRegistry.listVaults();
+    if (vaults.length === 0) {
+      return store.listBrokerableEntries();
+    }
+
+    const candidates: BrokerableCandidateEntry[] = [];
+    for (const vault of vaults) {
+      try {
+        const backend = vaultRegistry.get(vault.id);
+        const entries = await backend.list();
+        const trustedPolicies = backend.supportsEncryptedIndex
+          ? await loadTrustedPoliciesForVault(vault.id)
+          : {};
+        for (const summary of entries) {
+          let entryPolicy: BrokerPolicy | undefined;
+          if (backend.supportsEncryptedIndex) {
+            if (backend instanceof VoidNativeBackend) {
+              const pending = backend
+                .getPendingPolicyEscalations()
+                .find((esc) => esc.uuid === summary.id);
+              entryPolicy = pending?.proposedPolicy ?? trustedPolicies[summary.id];
+            } else {
+              entryPolicy = trustedPolicies[summary.id];
+            }
+          }
+          candidates.push({
+            vaultId: vault.id,
+            entryId: summary.id,
+            path: summary.path,
+            supportsEncryptedIndex: backend.supportsEncryptedIndex,
+            entryPolicy,
+            trustedPolicy: trustedPolicies[summary.id],
+          });
+        }
+      } catch {
+        // Skip locked or unavailable vaults cleanly
+      }
+    }
+
+    // Include sidecar-only entries whose vault may not yet be mounted
+    const seenHandles = new Set<string>();
+    for (const c of candidates) {
+      try {
+        seenHandles.add(formatOpaqueHandle(c.vaultId, c.entryId));
+      } catch {
+        // Skip invalid candidate handles
+      }
+    }
+    const fromCandidates = await store.listBrokerableEntries(candidates);
+    const sidecarAll = await store.listBrokerableEntries();
+    for (const entry of sidecarAll) {
+      if (!seenHandles.has(entry.handle) && !vaultRegistry.has(entry.vaultId)) {
+        fromCandidates.push(entry);
+      }
+    }
+    return fromCandidates.sort((a, b) => a.handle.localeCompare(b.handle));
+  });
+
+  ipcMain.handle('broker:list-leases', async () => {
+    return leaseManager.listActive();
+  });
+
+  ipcMain.handle('broker:revoke-lease', async (_, leaseId: string) => {
+    assertNonEmptyString(leaseId, 'leaseId');
+    return leaseManager.revoke(leaseId);
+  });
+
+  ipcMain.handle('broker:revoke-all-leases', async () => {
+    return leaseManager.purgeAll();
+  });
 }
 
 // App lifecycle
@@ -3776,12 +3934,14 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
+  leaseManager.purgeAll();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
 });
 
 app.on('will-quit', () => {
+  leaseManager.purgeAll();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();

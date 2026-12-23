@@ -12,8 +12,9 @@ export interface BrokerPolicy {
   brokerable: boolean;
   allow_raw_read: boolean;
   allowed_hosts: string[];
-  inject_mode?: 'http_header' | 'env' | 'raw';
+  inject_mode?: 'http_header' | 'http_query' | 'env' | 'raw_break_glass' | 'raw';
   header_template?: string;
+  query_param?: string;
   require_touch: boolean;
   max_lease_seconds: number;
 }
