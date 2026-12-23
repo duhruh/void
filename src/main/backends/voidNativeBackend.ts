@@ -862,13 +862,6 @@ export class VoidNativeBackend implements VaultBackend {
     stream: NodeJS.ReadableStream,
     ctx: AccessContext
   ): Promise<void> {
-    const index = await this.loadIndex(ctx);
-    const uuid = this.resolveEntryUuid(index, id);
-    if (!uuid) {
-      throw new EntryNotFoundError(id, this.id);
-    }
-    assertOpaqueUuid(uuid);
-
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     let combined: Buffer | null = null;
@@ -892,6 +885,14 @@ export class VoidNativeBackend implements VaultBackend {
     this.activeStreamAborters.add(abortWrite);
 
     try {
+      const index = await this.loadIndex(ctx);
+      assertNotAborted();
+      const uuid = this.resolveEntryUuid(index, id);
+      if (!uuid) {
+        throw new EntryNotFoundError(id, this.id);
+      }
+      assertOpaqueUuid(uuid);
+
       for await (const rawChunk of stream) {
         assertNotAborted();
         const chunkValue: unknown = rawChunk;
