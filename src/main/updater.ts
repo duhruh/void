@@ -53,11 +53,18 @@ export interface UpdateManagerLike {
   ): void;
 }
 
-export const DEFAULT_MIN_SPLASH_MS = 1600;
-const SPLASH_OUTRO_READY_MS = 350;
-const SPLASH_OUTRO_ERROR_MS = 500;
-const SPLASH_OUTRO_DOWNLOAD_ERROR_MS = 600;
-const SPLASH_OUTRO_POST_UPDATE_MS = 500;
+export const DEFAULT_MIN_SPLASH_MS = 3500;
+export const DEFAULT_MIN_APPLY_SPLASH_MS = 3500;
+export const DEFAULT_MIN_POST_UPDATE_SPLASH_MS = 3500;
+const SPLASH_OUTRO_READY_MS = 900;
+const SPLASH_OUTRO_ERROR_MS = 1000;
+const SPLASH_OUTRO_DOWNLOAD_ERROR_MS = 1200;
+const SPLASH_OUTRO_POST_UPDATE_MS = 1000;
+
+export const DOWNLOAD_STALL_THRESHOLD_MS = 1200;
+export const DOWNLOAD_TRICKLE_INTERVAL_MS = 350;
+export const DOWNLOAD_TRICKLE_MAX_PROGRESS = 95;
+const DOWNLOAD_COMPLETE_SETTLE_MS = 300;
 
 export interface BootUpdateCheckOptions {
   waitForSplashVisible?: () => Promise<void>;
@@ -67,6 +74,7 @@ export interface BootUpdateCheckOptions {
 
 export interface ApplyUpdateOptions {
   beforeExit?: () => Promise<void>;
+  minDisplayMs?: number;
 }
 
 export interface VoidUpdaterDeps {
@@ -583,19 +591,97 @@ export class VoidUpdater {
         message: `Downloading Void v${version}...`,
       });
 
+      let lastRawProgress = 0;
+      let displayedProgress = 0;
+      let lastRawProgressAt = this.deps.now();
+      let isPatchingPhase = false;
+      let stallTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+        if (
+          lastRawProgress >= 50 &&
+          lastRawProgress < 100 &&
+          this.deps.now() - lastRawProgressAt >= DOWNLOAD_STALL_THRESHOLD_MS
+        ) {
+          const enteringPatching = !isPatchingPhase;
+          isPatchingPhase = true;
+          const nextProgress =
+            displayedProgress < DOWNLOAD_TRICKLE_MAX_PROGRESS
+              ? Math.min(
+                  DOWNLOAD_TRICKLE_MAX_PROGRESS,
+                  displayedProgress +
+                    Math.max(
+                      1,
+                      Math.ceil((DOWNLOAD_TRICKLE_MAX_PROGRESS - displayedProgress) * 0.08)
+                    )
+                )
+              : displayedProgress;
+          if (enteringPatching || nextProgress > displayedProgress) {
+            displayedProgress = nextProgress;
+            this.emit({
+              phase: 'downloading',
+              targetVersion: version,
+              progress: displayedProgress,
+              error: undefined,
+              isSimulated: false,
+              isManagedInstall: true,
+              message: `Applying patch & verifying Void v${version}...`,
+            });
+          }
+        }
+      }, DOWNLOAD_TRICKLE_INTERVAL_MS);
+
       try {
         await manager.downloadUpdateAsync(this.pendingUpdate, (perc) => {
           const clamped = Math.max(0, Math.min(100, Math.round(perc)));
+          if (clamped < lastRawProgress) {
+            isPatchingPhase = false;
+            lastRawProgress = clamped;
+            displayedProgress = clamped;
+            lastRawProgressAt = this.deps.now();
+            this.emit({
+              phase: 'downloading',
+              targetVersion: version,
+              progress: displayedProgress,
+              error: undefined,
+              isSimulated: false,
+              isManagedInstall: true,
+              message: `Downloading Void v${version}...`,
+            });
+          } else if (clamped > lastRawProgress) {
+            lastRawProgress = clamped;
+            lastRawProgressAt = this.deps.now();
+            isPatchingPhase = false;
+            displayedProgress = Math.max(displayedProgress, clamped);
+            this.emit({
+              phase: 'downloading',
+              targetVersion: version,
+              progress: displayedProgress,
+              error: undefined,
+              isSimulated: false,
+              isManagedInstall: true,
+              message: `Downloading Void v${version}...`,
+            });
+          }
+        });
+
+        if (stallTimer) {
+          clearInterval(stallTimer);
+          stallTimer = null;
+        }
+
+        if (displayedProgress < 100) {
           this.emit({
             phase: 'downloading',
             targetVersion: version,
-            progress: clamped,
+            progress: 100,
             error: undefined,
             isSimulated: false,
             isManagedInstall: true,
-            message: `Downloading Void v${version}...`,
+            message: isPatchingPhase
+              ? `Applying patch & verifying Void v${version}...`
+              : `Downloading Void v${version}...`,
           });
-        });
+          await this.deps.sleep(DOWNLOAD_COMPLETE_SETTLE_MS);
+        }
 
         this.pendingAsset = this.pendingUpdate.TargetFullRelease;
         return this.emit({
@@ -617,6 +703,11 @@ export class VoidUpdater {
           isManagedInstall: true,
           message: 'Download failed — please try again later',
         });
+      } finally {
+        if (stallTimer) {
+          clearInterval(stallTimer);
+          stallTimer = null;
+        }
       }
     })();
 
@@ -670,8 +761,12 @@ export class VoidUpdater {
       await options.beforeExit();
     }
 
+    const minDisplayMs = options?.minDisplayMs ?? DEFAULT_MIN_APPLY_SPLASH_MS;
+    if (minDisplayMs > 0) {
+      await this.deps.sleep(minDisplayMs);
+    }
+
     if (simulated) {
-      await this.deps.sleep(1200);
       const args = process.argv.slice(1).filter((a) => a !== '--post-update');
       args.push('--post-update');
       this.deps.relaunch(args);
@@ -722,7 +817,11 @@ export class VoidUpdater {
     }
 
     this.bootCheckPromise = (async () => {
-      const minDisplayMs = options?.minDisplayMs ?? DEFAULT_MIN_SPLASH_MS;
+      const minDisplayMs =
+        options?.minDisplayMs ??
+        (options?.isPostUpdate
+          ? DEFAULT_MIN_POST_UPDATE_SPLASH_MS
+          : DEFAULT_MIN_SPLASH_MS);
       let splashVisibleAt: number | null = null;
       const recordSplashVisible = () => {
         splashVisibleAt = this.deps.now();
@@ -802,14 +901,18 @@ export class VoidUpdater {
       });
 
       if (checkResult.phase === 'ready') {
-        await this.applyUpdateAndRestart(config);
+        await this.applyUpdateAndRestart(config, {
+          beforeExit: () => splashVisiblePromise,
+        });
         return { shouldRestart: true };
       }
 
       if (checkResult.phase === 'available') {
         const downloadResult = await this.downloadUpdate(config);
         if (downloadResult.phase === 'ready') {
-          await this.applyUpdateAndRestart(config);
+          await this.applyUpdateAndRestart(config, {
+            beforeExit: () => splashVisiblePromise,
+          });
           return { shouldRestart: true };
         }
         this.emit({
@@ -877,7 +980,7 @@ export class VoidUpdater {
         isManagedInstall: true,
         message: 'Checking for updates...',
       });
-      await this.deps.sleep(1600);
+      await this.deps.sleep(2600);
 
       for (let progress = 0; progress <= 100; progress += 4) {
         this.emit({
@@ -912,7 +1015,7 @@ export class VoidUpdater {
         isManagedInstall: true,
         message: 'Opening your vault...',
       });
-      await this.deps.sleep(900);
+      await this.deps.sleep(1000);
     } finally {
       this.previewRunning = false;
       this.emit(savedStatus);

@@ -1,9 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   VoidUpdater,
   resolveStableExePath,
   shouldShowDashboardOnStartup,
   UpdateManagerLike,
+  DEFAULT_MIN_SPLASH_MS,
+  DEFAULT_MIN_APPLY_SPLASH_MS,
+  DEFAULT_MIN_POST_UPDATE_SPLASH_MS,
+  DOWNLOAD_STALL_THRESHOLD_MS,
+  DOWNLOAD_TRICKLE_INTERVAL_MS,
+  DOWNLOAD_TRICKLE_MAX_PROGRESS,
 } from './updater';
 import type { AppConfig } from './config';
 
@@ -81,6 +87,10 @@ describe('VoidUpdater', () => {
   beforeEach(() => {
     delete process.env.VOID_DEBUG_UPDATE;
     delete process.env.VOID_UPDATE_URL;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('resolves stable root exe path on win32 when inside Velopack current folder', () => {
@@ -282,16 +292,16 @@ describe('VoidUpdater', () => {
 
     const result = await updater.runBootUpdateCheck(makeConfig(false), {
       waitForSplashVisible: () => visiblePromise,
-      minDisplayMs: 1600,
+      minDisplayMs: DEFAULT_MIN_SPLASH_MS,
     });
 
     expect(result.shouldRestart).toBe(false);
     expect(emitted).toEqual([
       { phase: 'checking', message: 'Loading Void...', at: 0 },
-      { phase: 'up-to-date', message: 'Opening your vault...', at: 1450 },
+      { phase: 'up-to-date', message: 'Opening your vault...', at: 2800 },
     ]);
-    // 1600 - 350 outro = 1250 loading wait, then 350 outro
-    expect(sleeps).toEqual([1250, 350]);
+    // 3500 - 900 outro = 2600 loading wait, then 900 outro
+    expect(sleeps).toEqual([2600, 900]);
   });
 
   it('adds no extra loading delay when update check already exceeded minimum loading window', async () => {
@@ -305,7 +315,7 @@ describe('VoidUpdater', () => {
       checkForUpdatesAsync: vi.fn().mockImplementation(async () => {
         resolveVisible();
         await visiblePromise; // Runs after updater's visibility listener records t = 0
-        clock += 2000;
+        clock += 3000;
         return null;
       }),
     });
@@ -323,11 +333,11 @@ describe('VoidUpdater', () => {
 
     const result = await updater.runBootUpdateCheck(makeConfig(false), {
       waitForSplashVisible: () => visiblePromise,
-      minDisplayMs: 1600,
+      minDisplayMs: DEFAULT_MIN_SPLASH_MS,
     });
 
     expect(result.shouldRestart).toBe(false);
-    expect(sleeps).toEqual([350]);
+    expect(sleeps).toEqual([900]);
   });
 
   it('skips minimum loading delay when an update is available on boot', async () => {
@@ -358,11 +368,12 @@ describe('VoidUpdater', () => {
 
     const result = await updater.runBootUpdateCheck(makeConfig(false), {
       waitForSplashVisible: () => Promise.resolve(),
-      minDisplayMs: 1600,
+      minDisplayMs: DEFAULT_MIN_SPLASH_MS,
     });
 
     expect(result.shouldRestart).toBe(true);
-    expect(sleeps).toEqual([]);
+    // 300ms download settle (no 100% callback emitted) + 3500ms applying splash hold
+    expect(sleeps).toEqual([300, DEFAULT_MIN_APPLY_SPLASH_MS]);
     expect(emitted[0]).toBe('checking:Loading Void...');
     expect(emitted).toContain('available:Update v2.0.0 available');
     expect(quit).toHaveBeenCalledTimes(1);
@@ -387,15 +398,15 @@ describe('VoidUpdater', () => {
 
     const result = await updater.runBootUpdateCheck(makeConfig(false), {
       waitForSplashVisible: () => Promise.resolve(),
-      minDisplayMs: 1600,
+      minDisplayMs: DEFAULT_MIN_SPLASH_MS,
     });
 
     expect(result.shouldRestart).toBe(false);
     expect(emitted).toEqual([
       { phase: 'checking', message: 'Loading Void...', at: 0 },
-      { phase: 'up-to-date', message: 'Opening your vault...', at: 1250 },
+      { phase: 'up-to-date', message: 'Opening your vault...', at: 2600 },
     ]);
-    expect(sleeps).toEqual([1250, 350]);
+    expect(sleeps).toEqual([2600, 900]);
   });
 
   it('reuses in-flight boot check when checkForUpdates is called concurrently', async () => {
@@ -503,7 +514,208 @@ describe('VoidUpdater', () => {
     ]);
   });
 
+  it('holds applying splash for DEFAULT_MIN_APPLY_SPLASH_MS after beforeExit resolves', async () => {
+    const events: string[] = [];
+    const updateInfo = makeFakeUpdateInfo('1.4.1');
+    const manager = makeFakeManager({
+      checkForUpdatesAsync: vi.fn().mockResolvedValue(updateInfo),
+      downloadUpdateAsync: vi.fn().mockImplementation(async (_info, progress) => {
+        progress?.(100);
+      }),
+      waitExitThenApplyUpdate: vi.fn(() => {
+        events.push('waitExitThenApplyUpdate');
+      }),
+    });
+    const quit = vi.fn(() => {
+      events.push('quit');
+    });
+
+    const updater = new VoidUpdater({
+      isPackaged: () => true,
+      getAppVersion: () => '1.4.0',
+      createManager: () => manager,
+      onBeforeQuit: vi.fn(),
+      quit,
+      sleep: async (ms) => {
+        events.push(`sleep:${ms}`);
+      },
+    });
+
+    updater.onStatusChange((s) => {
+      if (s.phase === 'installing') events.push('emit:installing');
+    });
+
+    await updater.checkForUpdates(makeConfig(false));
+    await updater.downloadUpdate(makeConfig(false));
+    await updater.applyUpdateAndRestart(makeConfig(false), {
+      beforeExit: async () => {
+        events.push('beforeExit');
+      },
+    });
+
+    expect(events).toEqual([
+      'emit:installing',
+      'beforeExit',
+      `sleep:${DEFAULT_MIN_APPLY_SPLASH_MS}`,
+      'waitExitThenApplyUpdate',
+      'quit',
+    ]);
+
+    const simSleeps: number[] = [];
+    const simUpdater = new VoidUpdater({
+      isPackaged: () => false,
+      getAppVersion: () => '1.4.0',
+      relaunch: vi.fn(),
+      exit: vi.fn(),
+      sleep: async (ms) => {
+        simSleeps.push(ms);
+      },
+    });
+    await simUpdater.checkForUpdates(makeConfig(true));
+    await simUpdater.downloadUpdate(makeConfig(true));
+    simSleeps.length = 0;
+    await simUpdater.applyUpdateAndRestart(makeConfig(true));
+    expect(simSleeps).toEqual([DEFAULT_MIN_APPLY_SPLASH_MS]);
+  });
+
+  it('detects Velopack ~70% delta-patching stall and trickles smoothly to cap before resolving ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const updateInfo = makeFakeUpdateInfo('1.4.1');
+      let resolveDownload!: () => void;
+      const emitted: Array<{ phase: string; progress?: number; message: string }> = [];
+
+      const manager = makeFakeManager({
+        checkForUpdatesAsync: vi.fn().mockResolvedValue(updateInfo),
+        downloadUpdateAsync: vi.fn().mockImplementation((_info, progress) => {
+          progress?.(35);
+          progress?.(70);
+          // Duplicate 70 callbacks must not reset the stall timer
+          progress?.(70);
+          return new Promise<void>((resolve) => {
+            resolveDownload = resolve;
+          });
+        }),
+      });
+
+      const updater = new VoidUpdater({
+        isPackaged: () => true,
+        getAppVersion: () => '1.4.0',
+        createManager: () => manager,
+        now: () => Date.now(),
+        sleep: noSleep,
+      });
+
+      updater.onStatusChange((s) =>
+        emitted.push({ phase: s.phase, progress: s.progress, message: s.message })
+      );
+
+      await updater.checkForUpdates(makeConfig(false));
+      const dlPromise = updater.downloadUpdate(makeConfig(false));
+
+      await vi.advanceTimersByTimeAsync(
+        DOWNLOAD_STALL_THRESHOLD_MS + DOWNLOAD_TRICKLE_INTERVAL_MS * 4
+      );
+
+      const patchingEvents = emitted.filter((e) =>
+        e.message.includes('Applying patch & verifying Void v1.4.1...')
+      );
+      expect(patchingEvents.length).toBeGreaterThanOrEqual(2);
+      expect(patchingEvents[0].progress).toBeGreaterThan(70);
+      expect(patchingEvents[patchingEvents.length - 1].progress).toBeLessThanOrEqual(
+        DOWNLOAD_TRICKLE_MAX_PROGRESS
+      );
+
+      // Advance far enough to verify trickle caps at DOWNLOAD_TRICKLE_MAX_PROGRESS
+      await vi.advanceTimersByTimeAsync(DOWNLOAD_TRICKLE_INTERVAL_MS * 40);
+      const maxProgress = Math.max(
+        ...emitted
+          .filter((e) => e.phase === 'downloading')
+          .map((e) => e.progress ?? 0)
+      );
+      expect(maxProgress).toBe(DOWNLOAD_TRICKLE_MAX_PROGRESS);
+
+      resolveDownload();
+      const result = await dlPromise;
+      expect(result.phase).toBe('ready');
+      expect(result.progress).toBe(100);
+      expect(emitted).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ phase: 'downloading', progress: 100 }),
+          expect.objectContaining({ phase: 'ready', progress: 100 }),
+        ])
+      );
+
+      const eventCountAfterReady = emitted.length;
+      await vi.advanceTimersByTimeAsync(DOWNLOAD_TRICKLE_INTERVAL_MS * 5);
+      expect(emitted.length).toBe(eventCountAfterReady);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resets patching state when Velopack falls back from delta to full package download', async () => {
+    vi.useFakeTimers();
+    try {
+      const updateInfo = makeFakeUpdateInfo('1.4.1');
+      let emitProgress!: (perc: number) => void;
+      let resolveDownload!: () => void;
+      const emitted: Array<{ phase: string; progress?: number; message: string }> = [];
+
+      const manager = makeFakeManager({
+        checkForUpdatesAsync: vi.fn().mockResolvedValue(updateInfo),
+        downloadUpdateAsync: vi.fn().mockImplementation((_info, progress) => {
+          emitProgress = progress!;
+          progress?.(70);
+          return new Promise<void>((resolve) => {
+            resolveDownload = resolve;
+          });
+        }),
+      });
+
+      const updater = new VoidUpdater({
+        isPackaged: () => true,
+        getAppVersion: () => '1.4.0',
+        createManager: () => manager,
+        now: () => Date.now(),
+        sleep: noSleep,
+      });
+
+      updater.onStatusChange((s) =>
+        emitted.push({ phase: s.phase, progress: s.progress, message: s.message })
+      );
+
+      await updater.checkForUpdates(makeConfig(false));
+      const dlPromise = updater.downloadUpdate(makeConfig(false));
+
+      await vi.advanceTimersByTimeAsync(
+        DOWNLOAD_STALL_THRESHOLD_MS + DOWNLOAD_TRICKLE_INTERVAL_MS * 2
+      );
+      expect(
+        emitted.some((e) => e.message.includes('Applying patch & verifying Void v1.4.1...'))
+      ).toBe(true);
+
+      // Simulate Velopack falling back from delta patch to full package download
+      emitProgress(10);
+      expect(emitted[emitted.length - 1]).toEqual({
+        phase: 'downloading',
+        progress: 10,
+        message: 'Downloading Void v1.4.1...',
+      });
+
+      emitProgress(100);
+      resolveDownload();
+      const result = await dlPromise;
+      expect(result.phase).toBe('ready');
+      expect(result.progress).toBe(100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('plays post-update finalizing splash without re-checking network when isPostUpdate is true', async () => {
+    let clock = 0;
+    const sleeps: number[] = [];
     const manager = makeFakeManager();
     const emitted: Array<{ phase: string; message: string }> = [];
 
@@ -511,7 +723,11 @@ describe('VoidUpdater', () => {
       isPackaged: () => true,
       getAppVersion: () => '1.3.1',
       createManager: () => manager,
-      sleep: noSleep,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
     });
 
     updater.onStatusChange((s) => emitted.push({ phase: s.phase, message: s.message }));
@@ -519,11 +735,11 @@ describe('VoidUpdater', () => {
     const result = await updater.runBootUpdateCheck(makeConfig(false), {
       isPostUpdate: true,
       waitForSplashVisible: () => Promise.resolve(),
-      minDisplayMs: 1600,
     });
 
     expect(result).toEqual({ shouldRestart: false });
     expect(manager.checkForUpdatesAsync).not.toHaveBeenCalled();
+    expect(sleeps).toEqual([DEFAULT_MIN_POST_UPDATE_SPLASH_MS - 1000, 1000]);
     expect(emitted).toEqual([
       { phase: 'installing', message: 'Finalizing Void v1.3.1...' },
       { phase: 'up-to-date', message: 'Updated to Void v1.3.1!' },

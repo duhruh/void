@@ -35,9 +35,12 @@ function getHeadline(status: UpdateStatus): string {
         ? `Found Void v${status.targetVersion}`
         : 'Update available';
     case 'downloading':
-      return status.targetVersion
-        ? `Downloading Void v${status.targetVersion}...`
-        : 'Downloading update...';
+      return (
+        status.message ||
+        (status.targetVersion
+          ? `Downloading Void v${status.targetVersion}...`
+          : 'Downloading update...')
+      );
     case 'ready':
       return 'Update ready — preparing restart...';
     case 'installing':
@@ -315,6 +318,7 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
           >
             {isDeterminate ? (
               <Box
+                className="void-progress-active-bar"
                 sx={{
                   height: '100%',
                   width: `${progress}%`,

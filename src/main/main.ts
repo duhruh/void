@@ -502,9 +502,6 @@ async function prepareSplashForUpdateRestart() {
   if (splashReadyPromise) {
     await splashReadyPromise;
   }
-  if (process.env.VITEST !== 'true') {
-    await new Promise((resolve) => setTimeout(resolve, 450));
-  }
 }
 
 function createPwgenWindow(useDevServer: boolean) {

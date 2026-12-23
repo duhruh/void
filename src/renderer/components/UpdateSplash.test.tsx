@@ -84,6 +84,20 @@ describe('UpdateSplash Component', () => {
     });
     expect(screen.getByText('Downloading Void v1.2.0...')).toBeInTheDocument();
     expect(screen.getByTestId('splash-progress-percent')).toHaveTextContent('64%');
+    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'downloading',
+        currentVersion: '1.1.6',
+        targetVersion: '1.2.0',
+        progress: 78,
+        message: 'Applying patch & verifying Void v1.2.0...',
+      });
+    });
+    expect(screen.getByText('Applying patch & verifying Void v1.2.0...')).toBeInTheDocument();
+    expect(screen.getByTestId('splash-progress-percent')).toHaveTextContent('78%');
+    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
 
     await act(async () => {
       statusListener?.({
@@ -95,6 +109,7 @@ describe('UpdateSplash Component', () => {
       });
     });
     expect(screen.getByText('Update ready — preparing restart...')).toBeInTheDocument();
+    expect(screen.queryByTestId('void-logo-orbit-spinner')).not.toBeInTheDocument();
 
     await act(async () => {
       statusListener?.({
