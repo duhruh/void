@@ -1,5 +1,9 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell, safeStorage } from 'electron';
+import { execFile } from 'child_process';
+import { randomBytes } from 'crypto';
+import * as fsPromises from 'fs/promises';
 import * as path from 'path';
+import { Readable } from 'stream';
 import {
   attachWindowNavigationGuards,
   installCspHeaderHandler,
@@ -50,11 +54,58 @@ import {
 } from './gopass';
 import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
 import { VaultRegistry } from './core/vaultRegistry';
+import { PolicyViolationError } from './core/errors';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
+import { AgeGitBackend, AGE_RECIPIENTS_FILENAME } from './backends/ageGitBackend';
+import {
+  VoidNativeBackend,
+  VOID_NATIVE_FORMAT,
+  VOID_NATIVE_VERSION,
+  DEFAULT_CRYPTO_SUITE,
+} from './backends/voidNativeBackend';
+import { AgeCryptoProvider, parseAgeRecipient } from './crypto/ageCryptoProvider';
+import {
+  detectAgePlugins,
+  YUBIKEY_PQ_CAVEAT,
+  type AgePromptHandler,
+  type AgePromptRequest,
+} from './crypto/agePlugins';
 import { OpenPgpCryptoProvider } from './crypto/openpgpCryptoProvider';
 import { OpenPgpSigningProvider } from './crypto/openpgpSigningProvider';
-import type { AccessContext, VaultEntry } from './core/types';
+import {
+  createVcsSyncAdapter,
+  GitSyncAdapter,
+  isJjInstalled,
+  JjSyncAdapter,
+} from './sync/vcsSyncAdapter';
+import {
+  runMigrationPreflight,
+  runVaultMigration,
+} from './core/migrationWizard';
+import {
+  buildGpgCliSuggestions,
+  parseGpgKeyInspections,
+} from './core/identityInventory';
+import type {
+  AccessContext,
+  BrokerPolicy,
+  CreateVaultOptions,
+  IdentityInventory,
+  MigrationPreflightCheck,
+  MigrationPreflightIpcRequest,
+  MigrationProgress,
+  MigrationRunIpcRequest,
+  MigrationRunIpcResponse,
+  MountVaultOptions,
+  RecipientInfo,
+  RotateRecipientsResult,
+  VaultConfig,
+  VaultDescriptor,
+  VaultEntry,
+  VcsCapabilities,
+  VcsKind,
+} from './core/types';
 
 // Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
 if (process.platform === 'darwin') {
@@ -90,6 +141,401 @@ const voidDropRamStore = new VoidDropRamStore();
 const vaultRegistry = new VaultRegistry();
 const openPgpCryptoProvider = new OpenPgpCryptoProvider();
 const openPgpSigningProvider = new OpenPgpSigningProvider();
+const AGE_SECRET_KEY_LINE_RE = /^AGE-SECRET-KEY-/i;
+const CONTROL_CHAR_LINE_RE = /[\r\n\0]/;
+const approvedVaultDirectories = new Set<string>();
+
+function sanitizeIdentityListDefensive(list: string[] | undefined): string[] {
+  if (!Array.isArray(list)) return [];
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    if (CONTROL_CHAR_LINE_RE.test(item)) continue;
+    const trimmed = item.trim();
+    if (!trimmed || AGE_SECRET_KEY_LINE_RE.test(trimmed)) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned;
+}
+
+function createAgePromptHandler(): AgePromptHandler {
+  return async (request: AgePromptRequest) => {
+    if (request.kind === 'msg' || request.kind === 'touch') {
+      const prefix = request.plugin ? `[age:${request.plugin}]` : '[age]';
+      console.info(`${prefix} ${request.message}`);
+      return { accepted: true };
+    }
+    throw new Error(
+      `Interactive ${request.kind} prompt from ${request.plugin || 'age plugin'} is not yet handled headless. ` +
+        'Use Void Gatekeeper / a hardware plugin session or configure an identity file via Identities & Keys.'
+    );
+  };
+}
+
+const sharedAgeCryptoProvider = new AgeCryptoProvider({
+  promptHandler: createAgePromptHandler(),
+});
+sharedAgeCryptoProvider.setPromptHandler(createAgePromptHandler());
+let activeMigrationController: AbortController | null = null;
+
+function createVaultAgeProvider(
+  vc?: Pick<VaultConfig, 'identityPaths' | 'pluginIdentities'>,
+  extra: { recipientsFilePath?: string } = {}
+): AgeCryptoProvider {
+  const provider = new AgeCryptoProvider({
+    ...(extra.recipientsFilePath ? { recipientsFilePath: extra.recipientsFilePath } : {}),
+    identityPaths: sanitizeIdentityListDefensive(vc?.identityPaths),
+    pluginIdentities: sanitizeIdentityListDefensive(vc?.pluginIdentities),
+  });
+  provider.setPromptHandler(createAgePromptHandler());
+  return provider;
+}
+
+function normalizeDirectoryPath(rawPath: string): string {
+  const resolved = path.resolve(rawPath.trim());
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSystemRootOrForbiddenPath(rawPath: string): boolean {
+  const resolved = path.resolve(rawPath.trim());
+  const parsed = path.parse(resolved);
+  if (resolved === parsed.root) {
+    return true;
+  }
+  const normalized = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const winForbidden = [
+    process.env.WINDIR ? path.resolve(process.env.WINDIR).toLowerCase() : 'c:\\windows',
+    'c:\\program files',
+    'c:\\program files (x86)',
+    'c:\\programdata',
+  ];
+  const posixForbidden = ['/etc', '/usr', '/bin', '/sbin', '/boot', '/dev', '/proc', '/sys', '/system', '/library'];
+  const forbidden = process.platform === 'win32' ? winForbidden : posixForbidden;
+  return forbidden.some((prefix) => normalized === prefix || normalized.startsWith(prefix + path.sep));
+}
+
+function approveVaultDirectory(dirPath: string): void {
+  if (dirPath && dirPath.trim()) {
+    approvedVaultDirectories.add(normalizeDirectoryPath(dirPath));
+  }
+}
+
+function assertApprovedVaultDirectory(rawPath: string): string {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new Error('Vault directory path is required.');
+  }
+  const resolved = path.resolve(rawPath.trim());
+  if (isSystemRootOrForbiddenPath(resolved)) {
+    throw new PolicyViolationError(
+      `Refusing to use OS root or system directory as a vault path: "${resolved}".`
+    );
+  }
+  const normalized = normalizeDirectoryPath(resolved);
+  if (approvedVaultDirectories.has(normalized)) {
+    return resolved;
+  }
+  const configuredPaths = [
+    ...(currentConfig?.vaults ?? []).map((v) => v.path),
+    ...vaultRegistry.listVaults().map((v) => v.path || ''),
+  ].filter(Boolean);
+  for (const existing of configuredPaths) {
+    if (normalizeDirectoryPath(existing) === normalized) {
+      return resolved;
+    }
+  }
+  throw new PolicyViolationError(
+    'Vault directory must be selected using the Browse dialog before creating, mounting, or migrating.'
+  );
+}
+
+function getPolicyAnchorsFilePath(): string | null {
+  try {
+    if (typeof app?.getPath === 'function') {
+      const userData = app.getPath('userData');
+      if (userData) {
+        return path.join(userData, 'broker-policy-anchors.json');
+      }
+    }
+  } catch {
+    // Ignore in environments without app.getPath
+  }
+  return null;
+}
+
+async function readAllPolicyAnchors(): Promise<Record<string, Record<string, BrokerPolicy>>> {
+  const filePath = getPolicyAnchorsFilePath();
+  if (!filePath) return {};
+  try {
+    const raw = await fsPromises.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, Record<string, BrokerPolicy>>;
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') {
+      console.error('Failed to read broker policy anchors:', err);
+    }
+  }
+  return {};
+}
+
+async function loadTrustedPoliciesForVault(vaultId: string): Promise<Record<string, BrokerPolicy>> {
+  const all = await readAllPolicyAnchors();
+  const bucket = all[vaultId];
+  return bucket && typeof bucket === 'object' && !Array.isArray(bucket) ? bucket : {};
+}
+
+async function saveTrustedPoliciesForVault(
+  vaultId: string,
+  policies: Record<string, BrokerPolicy>
+): Promise<void> {
+  const filePath = getPolicyAnchorsFilePath();
+  if (!filePath) return;
+  const all = await readAllPolicyAnchors();
+  all[vaultId] = policies;
+  const dir = path.dirname(filePath);
+  await fsPromises.mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.${randomBytes(4).toString('hex')}.tmp`;
+  await fsPromises.writeFile(tmpPath, `${JSON.stringify(all, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  await fsPromises.rename(tmpPath, filePath);
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await fsPromises.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function writeVoidNativeHeader(repoPath: string, recipients: RecipientInfo[]): Promise<void> {
+  await fsPromises.mkdir(path.join(repoPath, 'entries'), { recursive: true });
+  await fsPromises.mkdir(path.join(repoPath, 'blobs'), { recursive: true });
+  const header = {
+    format: VOID_NATIVE_FORMAT,
+    version: VOID_NATIVE_VERSION,
+    cryptoSuite: DEFAULT_CRYPTO_SUITE,
+    recipients: recipients.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      ...(r.isPostQuantum !== undefined ? { isPostQuantum: r.isPostQuantum } : {}),
+      ...(r.isHardwareBacked !== undefined ? { isHardwareBacked: r.isHardwareBacked } : {}),
+    })),
+    createdAt: Date.now(),
+  };
+  const headerPath = path.join(repoPath, 'vault.json');
+  const tmpPath = `${headerPath}.${randomBytes(4).toString('hex')}.tmp`;
+  await fsPromises.writeFile(tmpPath, `${JSON.stringify(header, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  await fsPromises.rename(tmpPath, headerPath);
+}
+
+function getIdentityFileNames(vc: Pick<VaultConfig, 'identityPaths'>): string[] | undefined {
+  const paths = sanitizeIdentityListDefensive(vc.identityPaths);
+  return paths.length > 0 ? paths.map((p) => path.basename(p)) : undefined;
+}
+
+function assertGopassStoreWritable(secretPath?: string): void {
+  const configuredVaults = Array.isArray(currentConfig?.vaults) ? currentConfig.vaults : [];
+  const gopassVaults = configuredVaults.filter((vc) => vc.kind === 'gopass');
+  if (gopassVaults.length === 0) {
+    return;
+  }
+  let matched: VaultConfig | undefined;
+  if (secretPath) {
+    const cleanPath = secretPath.replace(/^\/+/, '');
+    matched = gopassVaults.find((vc) => {
+      const alias = vc.legacyStoreAlias;
+      return Boolean(
+        alias &&
+          alias !== 'root' &&
+          alias !== 'all' &&
+          (cleanPath === alias || cleanPath.startsWith(`${alias}/`))
+      );
+    });
+  }
+  if (!matched) {
+    matched = gopassVaults.find(
+      (vc) =>
+        vc.id === 'default' ||
+        vc.isDefault === true ||
+        vc.legacyStoreAlias === 'root' ||
+        vc.legacyStoreAlias === 'all'
+    );
+  }
+  if (matched?.readOnly) {
+    throw new PolicyViolationError(
+      'Vault is read-only. Changes are blocked while preserved after migration.'
+    );
+  }
+}
+
+function updateVaultConfigAndRegistryMeta(
+  vaultId: string,
+  patch: Partial<Pick<VaultConfig, 'needsRotation' | 'identityPaths' | 'readOnly'>>,
+  options: { reregisterBackend?: boolean } = {}
+): VaultConfig | undefined {
+  const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+  let updatedTarget: VaultConfig | undefined;
+  const nextConfigs = existingConfigs.map((vc) => {
+    if (vc.id !== vaultId) return vc;
+    updatedTarget = { ...vc, ...patch };
+    return updatedTarget;
+  });
+  if (!updatedTarget) {
+    return undefined;
+  }
+  persistVaultConfigs(nextConfigs);
+  if (vaultRegistry.has(vaultId)) {
+    const existingDesc = findVaultDescriptor(vaultId);
+    const backend = options.reregisterBackend
+      ? createVaultBackendFromConfig(updatedTarget)
+      : vaultRegistry.get(vaultId);
+    vaultRegistry.unregister(vaultId);
+    vaultRegistry.register(backend, {
+      alias: updatedTarget.alias,
+      isDefault: existingDesc?.isDefault ?? updatedTarget.isDefault,
+      readOnly: updatedTarget.readOnly,
+      vcs: updatedTarget.vcs,
+      path: updatedTarget.path || undefined,
+      needsRotation: updatedTarget.needsRotation,
+      identityFileNames: getIdentityFileNames(updatedTarget),
+    });
+  }
+  return updatedTarget;
+}
+
+async function commitVaultVcsBestEffort(repoPath: string, preferredVcs: VcsKind | undefined, message: string): Promise<void> {
+  try {
+    const vcsAdapter = await createVcsSyncAdapter({ repoPath, preferredVcs });
+    await vcsAdapter.commit(repoPath, message);
+  } catch (err) {
+    console.warn(`Best-effort VCS commit failed at '${repoPath}':`, err);
+  }
+}
+
+async function readStreamIntoLimitedBuffer(
+  stream: NodeJS.ReadableStream,
+  maxBytes: number
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    for await (const rawChunk of stream as AsyncIterable<Buffer | Uint8Array | string>) {
+      const chunkBuf = Buffer.isBuffer(rawChunk)
+        ? Buffer.from(rawChunk)
+        : rawChunk instanceof Uint8Array
+          ? Buffer.from(rawChunk)
+          : Buffer.from(String(rawChunk), 'utf8');
+      totalBytes += chunkBuf.byteLength;
+      if (totalBytes > maxBytes) {
+        chunkBuf.fill(0);
+        if (typeof (stream as unknown as { destroy?: () => void }).destroy === 'function') {
+          (stream as unknown as { destroy: () => void }).destroy();
+        }
+        throw new Error(`Binary secret exceeds maximum allowed size (${maxBytes} bytes).`);
+      }
+      chunks.push(chunkBuf);
+    }
+    return Buffer.concat(chunks, totalBytes);
+  } finally {
+    for (const chunk of chunks) {
+      chunk.fill(0);
+    }
+    chunks.length = 0;
+  }
+}
+
+function slugifyVaultId(alias: string): string {
+  const cleaned = alias
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    throw new Error(`Invalid vault alias: "${alias}". Use letters, numbers, hyphens, or underscores.`);
+  }
+  return cleaned;
+}
+
+function getEffectiveVaultConfigs(config: AppConfig): VaultConfig[] {
+  if (Array.isArray(config.vaults) && config.vaults.length > 0) {
+    return config.vaults;
+  }
+  if (typeof migrateLegacyGopassConfig === 'function') {
+    return migrateLegacyGopassConfig(config);
+  }
+  return [];
+}
+
+function broadcastConfigChanged() {
+  quickAccessWindow?.webContents.send('config:changed', currentConfig);
+  quickCreateWindow?.webContents.send('config:changed', currentConfig);
+  pwgenWindow?.webContents.send('config:changed', currentConfig);
+  dashboardWindow?.webContents.send('config:changed', currentConfig);
+  pinentryWindow?.webContents.send('config:changed', currentConfig);
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.webContents.send('config:changed', currentConfig);
+  }
+}
+
+function persistVaultConfigs(nextVaults: VaultConfig[]) {
+  currentConfig = {
+    ...currentConfig,
+    vaults: nextVaults,
+  };
+  saveConfig(currentConfig);
+  broadcastConfigChanged();
+}
+
+function createVaultBackendFromConfig(vc: VaultConfig) {
+  if (vc.kind === 'gopass') {
+    const storePrefix =
+      vc.legacyStoreAlias && vc.legacyStoreAlias !== 'root' && vc.legacyStoreAlias !== 'all'
+        ? vc.legacyStoreAlias
+        : undefined;
+    return new GopassBackend({
+      id: vc.id,
+      storePath: vc.path || undefined,
+      storePrefix,
+    });
+  }
+  if (vc.kind === 'age-git') {
+    const vcsAdapter = vc.vcs === 'git' ? new GitSyncAdapter() : new JjSyncAdapter();
+    const ageProvider = createVaultAgeProvider(vc, {
+      recipientsFilePath: vc.path ? path.join(vc.path, AGE_RECIPIENTS_FILENAME) : undefined,
+    });
+    return new AgeGitBackend({
+      id: vc.id,
+      repoPath: vc.path,
+      cryptoProvider: ageProvider,
+      vcsAdapter,
+      fallbackVcsAdapter: new GitSyncAdapter(),
+      preferredVcs: vc.vcs,
+    });
+  }
+  const vcsAdapter = vc.vcs === 'git' ? new GitSyncAdapter() : new JjSyncAdapter();
+  return new VoidNativeBackend({
+    id: vc.id,
+    repoPath: vc.path,
+    cryptoProvider: createVaultAgeProvider(vc),
+    vcsAdapter,
+    fallbackVcsAdapter: new GitSyncAdapter(),
+    preferredVcs: vc.vcs,
+    loadTrustedPolicies: () => loadTrustedPoliciesForVault(vc.id),
+    saveTrustedPolicies: (policies) => saveTrustedPoliciesForVault(vc.id, policies),
+  });
+}
 
 function registerConfiguredVaults(config: AppConfig, options: { reset?: boolean } = {}) {
   if (!config || typeof migrateLegacyGopassConfig !== 'function') {
@@ -97,35 +543,143 @@ function registerConfiguredVaults(config: AppConfig, options: { reset?: boolean 
   }
   if (options.reset) {
     for (const existing of vaultRegistry.listVaults()) {
-      if (existing.kind === 'gopass') {
+      if (existing.kind === 'gopass' && !existing.readOnly) {
         vaultRegistry.unregister(existing.id);
       }
     }
   }
   const vaultConfigs = migrateLegacyGopassConfig(config);
   for (const vc of vaultConfigs) {
-    if (vc.kind !== 'gopass' || vaultRegistry.has(vc.id)) {
+    if (vaultRegistry.has(vc.id)) {
       continue;
     }
-    const storePrefix =
-      vc.legacyStoreAlias && vc.legacyStoreAlias !== 'root' && vc.legacyStoreAlias !== 'all'
-        ? vc.legacyStoreAlias
-        : undefined;
-    vaultRegistry.register(
-      new GopassBackend({
-        id: vc.id,
-        storePath: vc.path || undefined,
-        storePrefix,
-      }),
-      {
+    try {
+      const backend = createVaultBackendFromConfig(vc);
+      vaultRegistry.register(backend, {
         alias: vc.alias,
         isDefault: vc.isDefault,
         readOnly: vc.readOnly,
         vcs: vc.vcs,
         path: vc.path || undefined,
-      }
-    );
+        needsRotation: vc.needsRotation,
+        identityFileNames: getIdentityFileNames(vc),
+      });
+    } catch (err) {
+      console.error(`Failed to register vault '${vc.id}' (${vc.kind}):`, err);
+    }
   }
+}
+
+function execReadOnlyText(binary: string, args: string[], timeoutMs = 5000): Promise<string | null> {
+  if (typeof execFile !== 'function') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      execFile(binary, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8' }, (err, stdout) => {
+        if (err) {
+          resolve(null);
+          return;
+        }
+        resolve(typeof stdout === 'string' ? stdout : '');
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function parseRecipientStrings(rawRecipients: string[] = []): RecipientInfo[] {
+  const parsed: RecipientInfo[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawRecipients) {
+    const r = parseAgeRecipient(raw);
+    if (!r) {
+      throw new Error(`Invalid age recipient: "${raw}"`);
+    }
+    if (!seen.has(r.id)) {
+      seen.add(r.id);
+      parsed.push(r);
+    }
+  }
+  return parsed;
+}
+
+async function getVcsCapabilities(): Promise<VcsCapabilities> {
+  const [jjInstalled, ageBinary, plugins, gpgCheck, gopassVersion] = await Promise.all([
+    isJjInstalled().catch(() => false),
+    sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
+    detectAgePlugins().catch(() => []),
+    openPgpCryptoProvider.checkGpg().catch(() => ({ available: false, publicKeyCount: 0, secretKeyCount: 0 })),
+    execReadOnlyText(currentConfig?.gopass_core?.executable_path || 'gopass', ['--version']),
+  ]);
+
+  return {
+    jjInstalled,
+    defaultVcs: jjInstalled ? 'jj' : 'git',
+    ageAvailable: ageBinary.available,
+    ...('binary' in ageBinary && ageBinary.binary ? { ageBinary: ageBinary.binary } : {}),
+    ...('version' in ageBinary && ageBinary.version ? { ageVersion: ageBinary.version } : {}),
+    ageSupportsPQ: ageBinary.supportsPQ,
+    gopassAvailable: gopassVersion !== null,
+    gpgAvailable: gpgCheck.available,
+    plugins,
+  };
+}
+
+function findVaultDescriptor(vaultId: string): VaultDescriptor | undefined {
+  return vaultRegistry.listVaults().find((v) => v.id === vaultId);
+}
+
+async function updateVoidNativeRecipients(
+  repoPath: string,
+  updater: (current: RecipientInfo[]) => RecipientInfo[]
+): Promise<RecipientInfo[]> {
+  const headerPath = path.join(repoPath, 'vault.json');
+  let header: {
+    format: typeof VOID_NATIVE_FORMAT;
+    version: typeof VOID_NATIVE_VERSION;
+    cryptoSuite: string;
+    recipients: Array<{
+      id: string;
+      kind: RecipientInfo['kind'];
+      isPostQuantum?: boolean;
+      isHardwareBacked?: boolean;
+    }>;
+    createdAt: number;
+  };
+  try {
+    const raw = await fsPromises.readFile(headerPath, 'utf8');
+    header = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Failed to read vault.json at ${headerPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  const currentRecipients: RecipientInfo[] = Array.isArray(header.recipients)
+    ? header.recipients.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        ...(r.isPostQuantum !== undefined ? { isPostQuantum: r.isPostQuantum } : {}),
+        ...(r.isHardwareBacked !== undefined ? { isHardwareBacked: r.isHardwareBacked } : {}),
+      }))
+    : [];
+
+  const nextRecipients = updater(currentRecipients);
+  if (nextRecipients.length === 0) {
+    throw new Error('Cannot remove the last remaining recipient from a vault (lockout protection).');
+  }
+
+  header.recipients = nextRecipients.map((r) => ({
+    id: r.id,
+    kind: r.kind,
+    ...(r.isPostQuantum !== undefined ? { isPostQuantum: r.isPostQuantum } : {}),
+    ...(r.isHardwareBacked !== undefined ? { isHardwareBacked: r.isHardwareBacked } : {}),
+  }));
+
+  const tmpPath = `${headerPath}.tmp`;
+  await fsPromises.writeFile(tmpPath, `${JSON.stringify(header, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  await fsPromises.rename(tmpPath, headerPath);
+  return nextRecipients;
 }
 
 function broadcastVoidDropsChanged() {
@@ -979,6 +1533,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:insert', async (_, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string) => {
+    assertGopassStoreWritable(secretPath);
     await insertSecret(secretPath, password, metadata, rawBody);
     // If auto_sync is enabled, trigger background sync
     if (currentConfig.gopass_core.auto_sync_on_write) {
@@ -987,6 +1542,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:quick-create', async (_, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string) => {
+    assertGopassStoreWritable(secretPath);
     await insertSecret(secretPath, password, metadata, rawBody);
     if (dashboardWindow && !dashboardWindow.isDestroyed()) {
       dashboardWindow.webContents.send('gopass:secrets-changed', secretPath);
@@ -999,6 +1555,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:delete', async (_, secretPath: string) => {
+    assertGopassStoreWritable(secretPath);
     await deleteSecret(secretPath);
     if (currentConfig.gopass_core.auto_sync_on_write) {
       syncSecrets().catch(err => console.error('Sync failed:', err));
@@ -1018,19 +1575,30 @@ function setupIpcHandlers() {
     const prevPinentryLaunch = currentConfig?.pinentry?.launch_when_closed;
     const prevDefaultStore = currentConfig?.gopass_core?.default_store;
     const prevExecutablePath = currentConfig?.gopass_core?.executable_path;
+    const gopassSettingsChanged =
+      prevDefaultStore !== config.gopass_core?.default_store ||
+      prevExecutablePath !== config.gopass_core?.executable_path;
+
+    // Preserve authoritative vaults[] managed by vault:* IPCs so concurrent Settings saves
+    // cannot drop newly created/mounted/migrated vaults or overwrite readOnly / needsRotation flags.
+    const existingVaults = Array.isArray(currentConfig?.vaults) ? currentConfig.vaults : [];
+    const nextVaults = existingVaults.length > 0 ? existingVaults : config.vaults;
     const sanitizedConfig: AppConfig = {
       ...config,
+      ...(nextVaults !== undefined ? { vaults: nextVaults } : {}),
       void_drops: sanitizeVoidDropsForDisk(config.void_drops),
     };
+    if (gopassSettingsChanged && existingVaults.length > 0) {
+      // Reconcile default gopass vault entry while preserving non-gopass & read-only vaults.
+      const preserved = existingVaults.filter((vc) => vc.kind !== 'gopass' || vc.readOnly === true);
+      sanitizedConfig.vaults = preserved.length > 0 ? preserved : undefined;
+    }
     currentConfig = sanitizedConfig;
     if (sanitizedConfig.gopass_core.executable_path) {
       setGopassPath(sanitizedConfig.gopass_core.executable_path);
     }
     saveConfig(sanitizedConfig);
-    if (
-      prevDefaultStore !== sanitizedConfig.gopass_core?.default_store ||
-      prevExecutablePath !== sanitizedConfig.gopass_core?.executable_path
-    ) {
+    if (gopassSettingsChanged) {
       registerConfiguredVaults(sanitizedConfig, { reset: true });
     }
     voidDropRamStore.setStrictRamOnly(!!sanitizedConfig.void_drop_security?.strict_ram_only);
@@ -1245,6 +1813,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:binary:import', async (_, secretPath: string, localPath: string) => {
+    assertGopassStoreWritable(secretPath);
     await executeGopassBinary(['fscopy', localPath, secretPath]);
   });
 
@@ -1265,7 +1834,8 @@ function setupIpcHandlers() {
     const result = await dialog.showOpenDialog(window, {
       properties: ['openDirectory'],
     });
-    if (result.canceled) return null;
+    if (result.canceled || !result.filePaths?.[0]) return null;
+    approveVaultDirectory(result.filePaths[0]);
     return result.filePaths[0];
   });
 
@@ -1285,11 +1855,34 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('vault:copy-field', async (_, secretPath: string, field: SecretField) => {
+  ipcMain.handle('vault:copy-field', async (event, secretPath: string, field: SecretField, vaultId?: string) => {
     if (field !== 'password' && field !== 'username' && field !== 'totp') {
       throw new Error(`Unsupported secret field: ${String(field)}`);
     }
-    const data = await showSecret(secretPath);
+    assertNonEmptyString(secretPath, 'secretPath');
+    assertOptionalString(vaultId, 'vaultId');
+
+    let data: { password: string; metadata: Record<string, string>; rawBody: string };
+    const registeredVaults = vaultRegistry.listVaults();
+    if (registeredVaults.length > 0) {
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No default vault is registered.');
+      }
+      const entry = await vaultRegistry.getEntry(
+        targetVaultId,
+        secretPath,
+        buildRendererAccessContext(event)
+      );
+      data = {
+        password: entry.secret,
+        metadata: entry.metadata,
+        rawBody: entry.body,
+      };
+    } else {
+      data = await showSecret(secretPath);
+    }
+
     const value = extractSecretField(data, field);
     if (!value) {
       return { ok: true, copied: false };
@@ -1299,6 +1892,99 @@ function setupIpcHandlers() {
       purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
     });
     return { ok: true, copied: true };
+  });
+
+  ipcMain.handle('vault:binary:read', async (event, vaultId: string, id: string) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertNonEmptyString(id, 'entry id');
+    const ctx = buildRendererAccessContext(event);
+    let buffer: Buffer | null = null;
+    try {
+      const stream = await vaultRegistry.readBinaryStream(vaultId, id, ctx);
+      buffer = await readStreamIntoLimitedBuffer(stream, MAX_BINARY_SECRET_SIZE_BYTES);
+      return buffer.toString('base64');
+    } finally {
+      if (buffer) {
+        buffer.fill(0);
+      }
+    }
+  });
+
+  ipcMain.handle('vault:binary:write', async (event, vaultId: string, id: string, fileToken: string) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertNonEmptyString(id, 'entry id');
+    assertNonEmptyString(fileToken, 'fileToken');
+    const ctx = buildRendererAccessContext(event);
+    let fileBuffer: Buffer | null = null;
+    let uploadCopy: Buffer | null = null;
+    try {
+      fileBuffer = fileTokenStore.readBuffer(fileToken, MAX_BINARY_SECRET_SIZE_BYTES);
+      uploadCopy = Buffer.from(fileBuffer);
+      await vaultRegistry.writeBinaryStream(vaultId, id, Readable.from([uploadCopy]), ctx);
+    } finally {
+      if (fileBuffer) {
+        fileBuffer.fill(0);
+      }
+      if (uploadCopy) {
+        uploadCopy.fill(0);
+      }
+    }
+  });
+
+  ipcMain.handle('vault:binary:export', async (event, vaultId: string, id: string, filename: string) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertNonEmptyString(id, 'entry id');
+    assertNonEmptyString(filename, 'filename');
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return;
+    const result = await dialog.showSaveDialog(window, {
+      defaultPath: filename,
+      title: 'Save Attachment',
+    });
+    if (result.canceled || !result.filePath) return;
+    const ctx = buildRendererAccessContext(event);
+    let buffer: Buffer | null = null;
+    try {
+      const stream = await vaultRegistry.readBinaryStream(vaultId, id, ctx);
+      buffer = await readStreamIntoLimitedBuffer(stream, MAX_BINARY_SECRET_SIZE_BYTES);
+      await fsPromises.writeFile(result.filePath, buffer, { mode: 0o600 });
+    } finally {
+      if (buffer) {
+        buffer.fill(0);
+      }
+    }
+  });
+
+  ipcMain.handle('vault:set-identity-file', async (_, vaultId: string, fileToken: string): Promise<VaultDescriptor> => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertNonEmptyString(fileToken, 'fileToken');
+    const desc = findVaultDescriptor(vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${vaultId}`);
+    }
+    if (desc.kind === 'gopass') {
+      throw new Error('Identity files only apply to void-native and age-git vaults.');
+    }
+    let resolvedFilePath: string;
+    try {
+      resolvedFilePath = fileTokenStore.resolvePath(fileToken);
+    } finally {
+      fileTokenStore.release(fileToken);
+    }
+    if (AGE_SECRET_KEY_LINE_RE.test(resolvedFilePath.trim()) || CONTROL_CHAR_LINE_RE.test(resolvedFilePath)) {
+      throw new Error('Invalid identity file path.');
+    }
+    const existingVc = getEffectiveVaultConfigs(currentConfig).find((vc) => vc.id === vaultId);
+    const mergedIdentityPaths = sanitizeIdentityListDefensive([
+      ...(existingVc?.identityPaths ?? []),
+      resolvedFilePath,
+    ]);
+    updateVaultConfigAndRegistryMeta(
+      vaultId,
+      { identityPaths: mergedIdentityPaths },
+      { reregisterBackend: true }
+    );
+    return findVaultDescriptor(vaultId)!;
   });
 
   ipcMain.handle('vault:list-vaults', async () => {
@@ -1344,6 +2030,688 @@ function setupIpcHandlers() {
   ipcMain.handle('vault:pwgen', async (_, argsStr?: string) => {
     assertOptionalString(argsStr, 'argsStr');
     return generatePasswordFromArgs(argsStr || '');
+  });
+
+  ipcMain.handle('vault:vcs-capabilities', async () => {
+    return getVcsCapabilities();
+  });
+
+  ipcMain.handle('vault:create', async (_, options: CreateVaultOptions): Promise<VaultDescriptor> => {
+    const alias = (options?.alias || '').trim();
+    const rawTargetPath = (options?.path || '').trim();
+    const kind = options?.kind;
+    if (!alias) {
+      throw new Error('Vault alias is required.');
+    }
+    if (!rawTargetPath) {
+      throw new Error('Vault directory path is required.');
+    }
+    if (kind !== 'void-native' && kind !== 'age-git' && kind !== 'gopass') {
+      throw new Error(`Unsupported vault kind: ${String(kind)}`);
+    }
+
+    const targetPath = assertApprovedVaultDirectory(rawTargetPath);
+    const vaultId = slugifyVaultId(alias);
+    if (vaultRegistry.has(vaultId)) {
+      throw new Error(`A vault with ID '${vaultId}' is already mounted.`);
+    }
+
+    let resolvedVcs: VcsKind | undefined = options.vcs;
+    let backend;
+
+    if (kind === 'gopass') {
+      await addMount(alias, targetPath);
+      backend = new GopassBackend({
+        id: vaultId,
+        storePath: targetPath,
+        storePrefix: alias !== 'root' ? alias : undefined,
+      });
+    } else {
+      const recipients = parseRecipientStrings(options.recipients || []);
+      if (kind === 'void-native' && recipients.length === 0) {
+        throw new Error(
+          'At least one valid age recipient is required when creating a Void Native vault.'
+        );
+      }
+
+      const ageInfo = await sharedAgeCryptoProvider.detectBinary(true);
+      if (!ageInfo.available) {
+        throw new Error(
+          'The `age` CLI binary is required to create an age-encrypted vault. Install age (v1.3+ recommended for PQ support) and try again.'
+        );
+      }
+
+      await fsPromises.mkdir(targetPath, { recursive: true });
+      const vcsAdapter = await createVcsSyncAdapter({ preferredVcs: options.vcs });
+      resolvedVcs = vcsAdapter.kind;
+
+      if (kind === 'age-git') {
+        const recipientsPath = path.join(targetPath, AGE_RECIPIENTS_FILENAME);
+        const ageProvider = createVaultAgeProvider(undefined, { recipientsFilePath: recipientsPath });
+        if (recipients.length > 0) {
+          await ageProvider.writeRecipients(recipientsPath, recipients);
+        }
+        const ageBackend = new AgeGitBackend({
+          id: vaultId,
+          repoPath: targetPath,
+          cryptoProvider: ageProvider,
+          vcsAdapter,
+          fallbackVcsAdapter: new GitSyncAdapter(),
+          preferredVcs: resolvedVcs,
+        });
+        await ageBackend.init({ preferredVcs: resolvedVcs });
+        backend = ageBackend;
+      } else {
+        await writeVoidNativeHeader(targetPath, recipients);
+        const nativeBackend = new VoidNativeBackend({
+          id: vaultId,
+          repoPath: targetPath,
+          cryptoProvider: createVaultAgeProvider(),
+          vcsAdapter,
+          fallbackVcsAdapter: new GitSyncAdapter(),
+          preferredVcs: resolvedVcs,
+          cryptoSuite: DEFAULT_CRYPTO_SUITE,
+          loadTrustedPolicies: () => loadTrustedPoliciesForVault(vaultId),
+          saveTrustedPolicies: (policies) => saveTrustedPoliciesForVault(vaultId, policies),
+        });
+        await nativeBackend.init({ preferredVcs: resolvedVcs });
+        backend = nativeBackend;
+      }
+    }
+
+    const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+    const shouldBeDefault = existingConfigs.length === 0;
+    const newConfig: VaultConfig = {
+      id: vaultId,
+      alias,
+      kind,
+      path: targetPath,
+      isDefault: shouldBeDefault,
+      ...(resolvedVcs ? { vcs: resolvedVcs } : {}),
+      ...(kind === 'gopass' ? { legacyStoreAlias: alias } : {}),
+    };
+
+    vaultRegistry.register(backend, {
+      alias,
+      isDefault: shouldBeDefault,
+      vcs: resolvedVcs,
+      path: targetPath,
+    });
+    persistVaultConfigs([...existingConfigs, newConfig]);
+
+    return findVaultDescriptor(vaultId)!;
+  });
+
+  ipcMain.handle('vault:mount', async (_, options: MountVaultOptions): Promise<VaultDescriptor> => {
+    const alias = (options?.alias || '').trim();
+    const rawMountPath = (options?.path || '').trim();
+    const kind = options?.kind;
+    if (!alias) {
+      throw new Error('Vault alias is required.');
+    }
+    if (!rawMountPath) {
+      throw new Error('Vault directory path is required.');
+    }
+    if (kind !== 'void-native' && kind !== 'age-git' && kind !== 'gopass') {
+      throw new Error(`Unsupported vault kind: ${String(kind)}`);
+    }
+
+    const mountPath = assertApprovedVaultDirectory(rawMountPath);
+    const vaultId = slugifyVaultId(alias);
+    if (vaultRegistry.has(vaultId)) {
+      throw new Error(`A vault with ID '${vaultId}' is already mounted.`);
+    }
+
+    let stats;
+    try {
+      stats = await fsPromises.stat(mountPath);
+    } catch {
+      throw new Error(`Vault directory does not exist: "${mountPath}".`);
+    }
+    if (!stats.isDirectory()) {
+      throw new Error(`Vault path is not a directory: "${mountPath}".`);
+    }
+
+    if (kind === 'void-native') {
+      const [hasHeader, hasIndex] = await Promise.all([
+        pathExists(path.join(mountPath, 'vault.json')),
+        pathExists(path.join(mountPath, 'index.age')),
+      ]);
+      if (!hasHeader || !hasIndex) {
+        throw new Error(
+          'Directory does not look like a Void Native vault (expected vault.json and index.age).'
+        );
+      }
+    } else if (kind === 'age-git') {
+      const [hasRecipients, hasGit, hasJj] = await Promise.all([
+        pathExists(path.join(mountPath, AGE_RECIPIENTS_FILENAME)),
+        pathExists(path.join(mountPath, '.git')),
+        pathExists(path.join(mountPath, '.jj')),
+      ]);
+      if (!hasRecipients && !hasGit && !hasJj) {
+        throw new Error(
+          'Directory does not look like an Age Git vault (expected .age-recipients, .git, or .jj).'
+        );
+      }
+    }
+
+    let resolvedVcs: VcsKind | undefined = options.vcs;
+    if (kind !== 'gopass') {
+      const vcsAdapter = await createVcsSyncAdapter({
+        repoPath: mountPath,
+        preferredVcs: options.vcs,
+      });
+      resolvedVcs = vcsAdapter.kind;
+    }
+
+    const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+    const shouldBeDefault = existingConfigs.length === 0;
+    const newConfig: VaultConfig = {
+      id: vaultId,
+      alias,
+      kind,
+      path: mountPath,
+      isDefault: shouldBeDefault,
+      ...(options.readOnly ? { readOnly: true } : {}),
+      ...(resolvedVcs ? { vcs: resolvedVcs } : {}),
+      ...(kind === 'gopass' ? { legacyStoreAlias: alias } : {}),
+    };
+
+    const backend = createVaultBackendFromConfig(newConfig);
+    vaultRegistry.register(backend, {
+      alias,
+      isDefault: shouldBeDefault,
+      readOnly: options.readOnly,
+      vcs: resolvedVcs,
+      path: mountPath,
+    });
+    persistVaultConfigs([...existingConfigs, newConfig]);
+
+    return findVaultDescriptor(vaultId)!;
+  });
+
+  ipcMain.handle('vault:unmount', async (_, vaultId: string): Promise<boolean> => {
+    const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+    const targetConfig = existingConfigs.find((vc) => vc.id === vaultId);
+    if (
+      targetConfig?.kind === 'gopass' &&
+      targetConfig.legacyStoreAlias &&
+      targetConfig.legacyStoreAlias !== 'root' &&
+      targetConfig.legacyStoreAlias !== 'all'
+    ) {
+      try {
+        await removeMount(targetConfig.legacyStoreAlias);
+      } catch (err) {
+        console.warn(`Failed to remove gopass mount '${targetConfig.legacyStoreAlias}' (may already be absent):`, err);
+      }
+    }
+    const removed = vaultRegistry.unmount(vaultId);
+    const remaining = existingConfigs.filter((vc) => vc.id !== vaultId);
+    if (remaining.length !== existingConfigs.length) {
+      const hasDefault = remaining.some((vc) => vc.isDefault);
+      const updated = !hasDefault && remaining.length > 0
+        ? remaining.map((vc, idx) => ({ ...vc, isDefault: idx === 0 }))
+        : remaining;
+      persistVaultConfigs(updated);
+    }
+    return removed;
+  });
+
+  ipcMain.handle('vault:set-default', async (_, vaultId: string): Promise<void> => {
+    vaultRegistry.setDefault(vaultId);
+    const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+    const updated = existingConfigs.map((vc) => ({
+      ...vc,
+      isDefault: vc.id === vaultId,
+    }));
+    persistVaultConfigs(updated);
+  });
+
+  ipcMain.handle('vault:identities', async (): Promise<IdentityInventory> => {
+    const [binaryInfo, ageIdentities, ageHealth, plugins, gpgCheck, gpgSecretColon, posture] =
+      await Promise.all([
+        sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
+        sharedAgeCryptoProvider.listIdentities().catch(() => []),
+        sharedAgeCryptoProvider.healthCheck().catch(() => ({ checks: [] })),
+        detectAgePlugins().catch(() => []),
+        openPgpCryptoProvider.checkGpg().catch(() => ({ available: false, publicKeyCount: 0, secretKeyCount: 0 })),
+        execReadOnlyText('gpg', ['--list-secret-keys', '--with-colons']),
+        runSecurityPostureAudit(currentConfig).catch(() => null),
+      ]);
+
+    const touchPolicy = posture?.yubikey
+      ? {
+          dec: posture.yubikey.dec,
+          sig: posture.yubikey.sig,
+          aut: posture.yubikey.aut,
+          detected: posture.yubikey.detected,
+          ykmanAvailable: posture.yubikey.ykmanAvailable,
+        }
+      : undefined;
+    const recipientCount = posture?.recipientCount ?? null;
+    const gpgKeys = gpgSecretColon
+      ? parseGpgKeyInspections(gpgSecretColon, { touchPolicy, recipientCount })
+      : [];
+
+    return {
+      age: {
+        available: binaryInfo.available,
+        ...('binary' in binaryInfo && binaryInfo.binary ? { binary: binaryInfo.binary } : {}),
+        ...('version' in binaryInfo && binaryInfo.version ? { version: binaryInfo.version } : {}),
+        supportsPQ: binaryInfo.supportsPQ,
+        identities: ageIdentities,
+        plugins,
+        checks: ageHealth.checks || [],
+        yubikeyPqCaveat: YUBIKEY_PQ_CAVEAT,
+      },
+      gpg: {
+        available: gpgCheck.available,
+        ...('version' in gpgCheck && gpgCheck.version ? { version: gpgCheck.version } : {}),
+        recipientCount,
+        ...(touchPolicy ? { touchPolicy } : {}),
+        keys: gpgKeys,
+        cliCommands: buildGpgCliSuggestions({
+          recipientCount,
+          touchPolicy,
+          keyId: gpgKeys[0]?.keyId,
+        }),
+      },
+    };
+  });
+
+  ipcMain.handle('vault:add-recipient', async (_, vaultId: string, recipientStr: string): Promise<RecipientInfo[]> => {
+    const desc = findVaultDescriptor(vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${vaultId}`);
+    }
+    if (desc.kind === 'gopass') {
+      throw new Error(
+        'GPG/gopass recipients are read-only in Void. Run `gopass recipients add <key-id>` in your terminal.'
+      );
+    }
+    if (!desc.path) {
+      throw new Error(`Vault '${vaultId}' does not have a filesystem path configured.`);
+    }
+    const parsed = parseAgeRecipient(recipientStr);
+    if (!parsed) {
+      throw new Error(`Invalid age recipient: "${recipientStr}"`);
+    }
+
+    if (desc.kind === 'age-git') {
+      const recipientsPath = path.join(desc.path, AGE_RECIPIENTS_FILENAME);
+      const ageProvider = createVaultAgeProvider(undefined, { recipientsFilePath: recipientsPath });
+      let current: RecipientInfo[] = [];
+      try {
+        current = await ageProvider.readRecipients(recipientsPath);
+      } catch {
+        current = [];
+      }
+      if (!current.some((r) => r.id === parsed.id)) {
+        current.push(parsed);
+      }
+      await ageProvider.writeRecipients(recipientsPath, current);
+      updateVaultConfigAndRegistryMeta(vaultId, { needsRotation: true });
+      await commitVaultVcsBestEffort(desc.path, desc.vcs, 'void: update recipients');
+      return current;
+    }
+
+    const updated = await updateVoidNativeRecipients(desc.path, (current) => {
+      if (current.some((r) => r.id === parsed.id)) {
+        return current;
+      }
+      return [...current, parsed];
+    });
+    updateVaultConfigAndRegistryMeta(vaultId, { needsRotation: true });
+    await commitVaultVcsBestEffort(desc.path, desc.vcs, 'void: update recipients');
+    return updated;
+  });
+
+  ipcMain.handle('vault:remove-recipient', async (_, vaultId: string, recipientId: string): Promise<RecipientInfo[]> => {
+    const desc = findVaultDescriptor(vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${vaultId}`);
+    }
+    if (desc.kind === 'gopass') {
+      throw new Error(
+        'GPG/gopass recipients are read-only in Void. Run `gopass recipients rm <key-id>` in your terminal.'
+      );
+    }
+    if (!desc.path) {
+      throw new Error(`Vault '${vaultId}' does not have a filesystem path configured.`);
+    }
+
+    if (desc.kind === 'age-git') {
+      const recipientsPath = path.join(desc.path, AGE_RECIPIENTS_FILENAME);
+      const ageProvider = createVaultAgeProvider(undefined, { recipientsFilePath: recipientsPath });
+      const current = await ageProvider.readRecipients(recipientsPath);
+      const next = current.filter((r) => r.id !== recipientId);
+      if (next.length === 0) {
+        throw new Error('Cannot remove the last remaining recipient from a vault (lockout protection).');
+      }
+      await ageProvider.writeRecipients(recipientsPath, next);
+      updateVaultConfigAndRegistryMeta(vaultId, { needsRotation: true });
+      await commitVaultVcsBestEffort(desc.path, desc.vcs, 'void: update recipients');
+      return next;
+    }
+
+    const updated = await updateVoidNativeRecipients(desc.path, (current) =>
+      current.filter((r) => r.id !== recipientId)
+    );
+    updateVaultConfigAndRegistryMeta(vaultId, { needsRotation: true });
+    await commitVaultVcsBestEffort(desc.path, desc.vcs, 'void: update recipients');
+    return updated;
+  });
+
+  ipcMain.handle('vault:rotate-recipients', async (_, vaultId: string): Promise<RotateRecipientsResult> => {
+    const desc = findVaultDescriptor(vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${vaultId}`);
+    }
+    if (desc.kind === 'gopass') {
+      throw new Error(
+        'GPG/gopass key rotation is read-only in Void. Run `gopass recipients update` in your terminal.'
+      );
+    }
+    const backend = vaultRegistry.get(vaultId);
+    const recipients = await backend.getRecipients();
+    if (recipients.length === 0) {
+      throw new Error(`No recipients configured for vault '${vaultId}'. Add at least one recipient first.`);
+    }
+
+    const ctx: AccessContext = { caller: 'identity-manager', userInitiated: true };
+    const entries = await backend.list();
+    let rotatedEntries = 0;
+    let binaryEntries = 0;
+
+    for (const summary of entries) {
+      const entry = await backend.get(summary.id, ctx);
+      const logicalId = entry.path || entry.id;
+      const isStandaloneAgeGitBinary =
+        desc.kind === 'age-git' &&
+        desc.path &&
+        entry.type === 'binary' &&
+        !(await pathExists(path.join(desc.path, `${logicalId}.age`)));
+
+      if (!isStandaloneAgeGitBinary) {
+        await backend.put(entry, ctx);
+      }
+
+      if (entry.type === 'binary' || entry.attachmentRef) {
+        binaryEntries += 1;
+        let combined: Buffer | null = null;
+        let uploadCopy: Buffer | null = null;
+        try {
+          const stream = await backend.readBinaryStream(summary.id, ctx);
+          combined = await readStreamIntoLimitedBuffer(stream, MAX_BINARY_SECRET_SIZE_BYTES);
+          uploadCopy = Buffer.from(combined);
+          await backend.writeBinaryStream(logicalId, Readable.from([uploadCopy]), ctx);
+        } finally {
+          if (combined) {
+            combined.fill(0);
+          }
+          if (uploadCopy) {
+            uploadCopy.fill(0);
+          }
+        }
+      }
+      rotatedEntries += 1;
+    }
+
+    if (rotatedEntries === entries.length) {
+      updateVaultConfigAndRegistryMeta(vaultId, { needsRotation: false });
+    }
+    if (desc.path) {
+      await commitVaultVcsBestEffort(desc.path, desc.vcs, 'void: rotate recipients');
+    }
+
+    return {
+      ok: true,
+      rotatedEntries,
+      binaryEntries,
+      recipients,
+    };
+  });
+
+  ipcMain.handle('vault:migration-preflight', async (_, req: MigrationPreflightIpcRequest) => {
+    const source = vaultRegistry.get(req.sourceVaultId);
+    const sourceDesc = findVaultDescriptor(req.sourceVaultId);
+    const validatedTargetPath = assertApprovedVaultDirectory(req.targetPath);
+
+    const parsedRecipients: RecipientInfo[] = [];
+    const seenRecipientIds = new Set<string>();
+    const invalidLines: string[] = [];
+    for (const raw of req.recipients || []) {
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      if (!trimmed || trimmed.startsWith('#')) {
+        continue;
+      }
+      const r = parseAgeRecipient(trimmed);
+      if (!r) {
+        invalidLines.push(trimmed);
+        continue;
+      }
+      if (!seenRecipientIds.has(r.id)) {
+        seenRecipientIds.add(r.id);
+        parsedRecipients.push(r);
+      }
+    }
+
+    const summary = await runMigrationPreflight({
+      source,
+      sourcePath: sourceDesc?.path,
+      targetPath: validatedTargetPath,
+      targetKind: req.targetKind ?? 'void-native',
+      preferredVcs: req.vcs,
+      recipients: parsedRecipients,
+      hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
+      inPlaceRequested: req.inPlaceRequested,
+    });
+
+    if (invalidLines.length > 0) {
+      const invalidCheck: MigrationPreflightCheck = {
+        id: 'invalid-recipients',
+        severity: 'fail',
+        message: `Found ${invalidLines.length} invalid age recipient line(s): ${invalidLines
+          .slice(0, 3)
+          .map((line) => `"${line}"`)
+          .join(', ')}.`,
+      };
+      summary.checks.push(invalidCheck);
+      summary.blockers.push(invalidCheck.message);
+      summary.ok = false;
+    }
+
+    return summary;
+  });
+
+  ipcMain.handle('vault:migration-run', async (_, req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse> => {
+    const source = vaultRegistry.get(req.sourceVaultId);
+    const sourceDesc = findVaultDescriptor(req.sourceVaultId);
+    const targetAlias = (req.targetAlias || '').trim();
+    const rawTargetPath = (req.targetPath || '').trim();
+    const targetKind = req.targetKind || 'void-native';
+    const targetVaultId = slugifyVaultId(targetAlias);
+
+    if (vaultRegistry.has(targetVaultId)) {
+      throw new Error(`A vault with ID '${targetVaultId}' is already mounted.`);
+    }
+
+    const targetPath = assertApprovedVaultDirectory(rawTargetPath);
+    const recipients = parseRecipientStrings(req.recipients || []);
+    const preflight = await runMigrationPreflight({
+      source,
+      sourcePath: sourceDesc?.path,
+      targetPath,
+      targetKind,
+      preferredVcs: req.vcs,
+      recipients,
+      hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
+    });
+    if (!preflight.ok) {
+      throw new Error(preflight.blockers.join(' '));
+    }
+
+    const ageInfo = await sharedAgeCryptoProvider.detectBinary(true);
+    if (!ageInfo.available) {
+      throw new Error(
+        'The `age` CLI binary is required to run migration. Install age (v1.3+ recommended for PQ support) and try again.'
+      );
+    }
+
+    const stagingPath = `${targetPath}.void-migrating-${randomBytes(6).toString('hex')}`;
+    let stagingPromoted = false;
+    await fsPromises.mkdir(stagingPath, { recursive: true });
+    const vcsAdapter = await createVcsSyncAdapter({ preferredVcs: req.vcs });
+    const resolvedVcs = vcsAdapter.kind;
+
+    let stagingBackend;
+    if (targetKind === 'age-git') {
+      const recipientsPath = path.join(stagingPath, AGE_RECIPIENTS_FILENAME);
+      const ageProvider = createVaultAgeProvider(undefined, { recipientsFilePath: recipientsPath });
+      await ageProvider.writeRecipients(recipientsPath, recipients);
+      const ageBackend = new AgeGitBackend({
+        id: targetVaultId,
+        repoPath: stagingPath,
+        cryptoProvider: ageProvider,
+        vcsAdapter,
+        fallbackVcsAdapter: new GitSyncAdapter(),
+        preferredVcs: resolvedVcs,
+      });
+      await ageBackend.init({ preferredVcs: resolvedVcs });
+      stagingBackend = ageBackend;
+    } else {
+      await writeVoidNativeHeader(stagingPath, recipients);
+      const nativeBackend = new VoidNativeBackend({
+        id: targetVaultId,
+        repoPath: stagingPath,
+        cryptoProvider: createVaultAgeProvider(),
+        vcsAdapter,
+        fallbackVcsAdapter: new GitSyncAdapter(),
+        preferredVcs: resolvedVcs,
+        cryptoSuite: DEFAULT_CRYPTO_SUITE,
+        loadTrustedPolicies: () => loadTrustedPoliciesForVault(targetVaultId),
+        saveTrustedPolicies: (policies) => saveTrustedPoliciesForVault(targetVaultId, policies),
+      });
+      await nativeBackend.init({ preferredVcs: resolvedVcs });
+      stagingBackend = nativeBackend;
+    }
+
+    const controller = new AbortController();
+    activeMigrationController = controller;
+
+    try {
+      const result = await runVaultMigration({
+        source,
+        target: stagingBackend,
+        targetPath: stagingPath,
+        recipients,
+        hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
+        signal: controller.signal,
+        ctx: { caller: 'migration-wizard', userInitiated: true },
+        onProgress: (progress: MigrationProgress) => {
+          if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+            dashboardWindow.webContents.send('vault:migration-progress', progress);
+          }
+        },
+      });
+
+      if (result.ok && !result.cancelled) {
+        // If targetPath already exists as an empty directory, remove placeholder before atomic rename.
+        if (await pathExists(targetPath)) {
+          const entries = await fsPromises.readdir(targetPath);
+          if (entries.length > 0) {
+            throw new Error(`Target directory '${targetPath}' is no longer empty.`);
+          }
+          await fsPromises.rmdir(targetPath);
+        }
+        await fsPromises.rename(stagingPath, targetPath);
+        stagingPromoted = true;
+
+        const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+        const newTargetConfig: VaultConfig = {
+          id: targetVaultId,
+          alias: targetAlias,
+          kind: targetKind,
+          path: targetPath,
+          isDefault: false,
+          vcs: resolvedVcs,
+        };
+
+        // Mark original source vault read-only without modifying its contents or switching default yet.
+        const updatedConfigs = existingConfigs.map((vc) =>
+          vc.id === req.sourceVaultId ? { ...vc, readOnly: true } : vc
+        );
+        updatedConfigs.push(newTargetConfig);
+
+        if (sourceDesc) {
+          vaultRegistry.unregister(sourceDesc.id);
+          vaultRegistry.register(source, {
+            alias: sourceDesc.alias,
+            isDefault: sourceDesc.isDefault,
+            readOnly: true,
+            vcs: sourceDesc.vcs,
+            path: sourceDesc.path,
+            needsRotation: sourceDesc.needsRotation,
+            identityFileNames: sourceDesc.identityFileNames,
+          });
+        }
+
+        const finalBackend = createVaultBackendFromConfig(newTargetConfig);
+        vaultRegistry.register(finalBackend, {
+          alias: targetAlias,
+          isDefault: false,
+          vcs: resolvedVcs,
+          path: targetPath,
+        });
+        persistVaultConfigs(updatedConfigs);
+
+        return {
+          result,
+          targetVault: findVaultDescriptor(targetVaultId),
+        };
+      }
+
+      return { result };
+    } finally {
+      if (activeMigrationController === controller) {
+        activeMigrationController = null;
+      }
+      if (!stagingPromoted) {
+        await fsPromises.rm(stagingPath, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  });
+
+  ipcMain.handle('vault:migration-cancel', async (): Promise<boolean> => {
+    if (activeMigrationController) {
+      activeMigrationController.abort();
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('vault:policy-escalations', async (_, vaultId: string) => {
+    const backend = vaultRegistry.get(vaultId);
+    if (backend instanceof VoidNativeBackend) {
+      return backend.getPendingPolicyEscalations();
+    }
+    return [];
+  });
+
+  ipcMain.handle('vault:approve-policy-escalation', async (_, vaultId: string, uuid: string) => {
+    const backend = vaultRegistry.get(vaultId);
+    if (!(backend instanceof VoidNativeBackend)) {
+      throw new Error(`Policy escalations are only supported on void-native vaults.`);
+    }
+    await backend.approvePolicyEscalation(uuid);
+  });
+
+  ipcMain.handle('vault:reject-policy-escalation', async (_, vaultId: string, uuid: string) => {
+    const backend = vaultRegistry.get(vaultId);
+    if (!(backend instanceof VoidNativeBackend)) {
+      throw new Error(`Policy escalations are only supported on void-native vaults.`);
+    }
+    await backend.rejectPolicyEscalation(uuid);
   });
 
   ipcMain.handle('gopass:version', async () => {

@@ -1036,17 +1036,22 @@ describe('VoidNativeBackend', () => {
     expect(backend.getLastMergeConflicts()).toEqual([]);
 
     // 2. Active writeBinaryStream aborts before writing ciphertext to disk
+    let resolveFirstChunk!: () => void;
+    const firstChunkYielded = new Promise<void>((resolve) => {
+      resolveFirstChunk = resolve;
+    });
     let releaseSecondChunk!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseSecondChunk = resolve;
     });
     async function* slowStream() {
       yield Buffer.from('first-chunk');
+      resolveFirstChunk();
       await gate;
       yield Buffer.from('second-chunk');
     }
     const writePromise = backend.writeBinaryStream('docs/secret.bin', slowStream(), {});
-    await new Promise((r) => setTimeout(r, 15));
+    await firstChunkYielded;
     backend.purgeVolatileState();
     releaseSecondChunk();
     await expect(writePromise).rejects.toThrow(VaultError);

@@ -9,10 +9,21 @@ import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 import type { SecretField } from '../main/clipboardSecurity';
 import type {
+  CreateVaultOptions,
+  IdentityInventory,
+  MigrationPreflightIpcRequest,
+  MigrationPreflightSummary,
+  MigrationProgress,
+  MigrationRunIpcRequest,
+  MigrationRunIpcResponse,
+  MountVaultOptions,
+  PolicyEscalationSummary,
   RecipientInfo,
+  RotateRecipientsResult,
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VcsCapabilities,
 } from '../main/core/types';
 
 declare global {
@@ -79,7 +90,7 @@ declare global {
       onPurgeVolatileState?(callback: () => void): () => void;
     };
     vault?: {
-      copyField(secretPath: string, field: SecretField): Promise<{ ok: boolean; copied: boolean }>;
+      copyField(secretPath: string, field: SecretField, vaultId?: string): Promise<{ ok: boolean; copied: boolean }>;
       listVaults?(): Promise<VaultDescriptor[]>;
       listEntries?(vaultId?: string): Promise<VaultEntrySummary[]>;
       getEntry?(vaultId: string, id: string): Promise<VaultEntry>;
@@ -87,7 +98,27 @@ declare global {
       deleteEntry?(vaultId: string, id: string): Promise<void>;
       sync?(vaultId?: string): Promise<void>;
       getRecipients?(vaultId: string): Promise<RecipientInfo[]>;
+      readBinary?(vaultId: string, id: string): Promise<string>;
+      writeBinary?(vaultId: string, id: string, fileToken: string): Promise<void>;
+      exportBinary?(vaultId: string, id: string, filename: string): Promise<void>;
+      setIdentityFile?(vaultId: string, fileToken: string): Promise<VaultDescriptor>;
       pwgen?(argsStr: string): Promise<string>;
+      getVcsCapabilities?(): Promise<VcsCapabilities>;
+      createVault?(options: CreateVaultOptions): Promise<VaultDescriptor>;
+      mountVault?(options: MountVaultOptions): Promise<VaultDescriptor>;
+      unmountVault?(vaultId: string): Promise<boolean>;
+      setDefaultVault?(vaultId: string): Promise<void>;
+      listIdentities?(): Promise<IdentityInventory>;
+      addRecipient?(vaultId: string, recipient: string): Promise<RecipientInfo[]>;
+      removeRecipient?(vaultId: string, recipientId: string): Promise<RecipientInfo[]>;
+      rotateRecipients?(vaultId: string): Promise<RotateRecipientsResult>;
+      runMigrationPreflight?(req: MigrationPreflightIpcRequest): Promise<MigrationPreflightSummary>;
+      runMigration?(req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse>;
+      cancelMigration?(): Promise<boolean>;
+      onMigrationProgress?(callback: (progress: MigrationProgress) => void): () => void;
+      getPendingPolicyEscalations?(vaultId: string): Promise<PolicyEscalationSummary[]>;
+      approvePolicyEscalation?(vaultId: string, uuid: string): Promise<void>;
+      rejectPolicyEscalation?(vaultId: string, uuid: string): Promise<void>;
     };
     clipboard: {
       writeText(text: string, isPassword?: boolean): Promise<void>;

@@ -52,6 +52,10 @@ import { DEFAULT_SIGNALING_URL, buildVoidDropUrl } from '../utils/voidDropSignal
 import VoidAnimatedLogo from './VoidAnimatedLogo';
 import SettingsView from './SettingsView';
 import DeveloperView, { type DeveloperCategory } from './DeveloperView';
+import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
+import MigrationWizardModal from './MigrationWizardModal';
+import type { VaultDescriptor } from '../../main/core/types';
+import Chip from '@mui/material/Chip';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule';
 import lightIcon from '../../assets/light.svg';
@@ -99,16 +103,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Mounts/Stores State
   const [mounts, setMounts] = useState<Array<{ alias: string; path: string; isRoot: boolean }>>([]);
+  const [vaults, setVaults] = useState<VaultDescriptor[]>([]);
+  const [dataSourceVault, setDataSourceVault] = useState<VaultDescriptor | null>(null);
+  const [secretIdByPath, setSecretIdByPath] = useState<Record<string, string>>({});
+  const vaultsRef = React.useRef<VaultDescriptor[]>([]);
+  vaultsRef.current = vaults;
   const [selectedStore, setSelectedStore] = useState<string>('all');
   const [manageMountsOpen, setManageMountsOpen] = useState(false);
-  const [newMountAlias, setNewMountAlias] = useState('');
-  const [newMountPath, setNewMountPath] = useState('');
+  const [migrationWizardOpen, setMigrationWizardOpen] = useState(false);
+  const [migrationSourceVaultId, setMigrationSourceVaultId] = useState<string | undefined>(undefined);
 
   // Binary/File State
   const [binaryBase64, setBinaryBase64] = useState<string | null>(null);
   const [binaryLoading, setBinaryLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [pendingImportFile, setPendingImportFile] = useState<{ path: string; name: string; size: number; type: string } | null>(null);
+  const [pendingImportFile, setPendingImportFile] = useState<{ path: string; name: string; size: number; type: string; fileToken?: string } | null>(null);
 
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const notesRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -433,11 +442,45 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   // Recipient list
   const [recipients, setRecipients] = useState<string[]>([]);
 
-  // Load secret paths
-  const loadSecretsList = async () => {
+  const resolveVaultForStore = (storeValue: string, vaultList: VaultDescriptor[]): VaultDescriptor | null => {
+    if (storeValue === 'all') {
+      return vaultList.find((v) => v.isDefault) || vaultList[0] || null;
+    }
+    return vaultList.find((v) => v.id === storeValue || v.alias === storeValue) || null;
+  };
+
+  // Load secret paths from the active vault backend (strictly keeping dataSourceVault synced with displayed rows)
+  const loadSecretsList = async (storeOverride?: string, vaultListOverride?: VaultDescriptor[]) => {
+    const targetStore = storeOverride ?? selectedStore;
+    const targetVault = resolveVaultForStore(targetStore, vaultListOverride ?? vaultsRef.current);
+
+    if (targetVault && targetVault.kind !== 'gopass' && window.vault?.listEntries) {
+      try {
+        const entries = await window.vault.listEntries(targetVault.id);
+        const paths: string[] = [];
+        const idMap: Record<string, string> = {};
+        for (const entry of entries) {
+          const logicalPath = entry.path || entry.id;
+          paths.push(logicalPath);
+          idMap[logicalPath] = entry.id;
+        }
+        setSecretIdByPath(idMap);
+        setDataSourceVault(targetVault);
+        setSecrets(paths);
+      } catch (err) {
+        console.error('Failed to load entries from vault:', err);
+        setSecretIdByPath({});
+        setDataSourceVault(targetVault);
+        setSecrets([]);
+      }
+      return;
+    }
+
     if (window.gopass) {
       try {
         const paths = await window.gopass.listSecrets();
+        setSecretIdByPath({});
+        setDataSourceVault(targetVault?.kind === 'gopass' ? targetVault : null);
         setSecrets(paths);
       } catch (err) {
         console.error('Failed to load secrets:', err);
@@ -445,8 +488,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     }
   };
 
-  // Load mounts list
-  const loadMountsList = async () => {
+  // Load mounts list & registered multi-vault descriptors
+  const loadMountsList = async (): Promise<VaultDescriptor[]> => {
     if (window.gopass) {
       try {
         const list = await window.gopass.listMounts();
@@ -455,11 +498,33 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         console.error('Failed to load mounts:', err);
       }
     }
+    if (window.vault?.listVaults) {
+      try {
+        const vList = await window.vault.listVaults();
+        vaultsRef.current = vList;
+        setVaults(vList);
+        return vList;
+      } catch (err) {
+        console.error('Failed to load vaults:', err);
+      }
+    }
+    return vaultsRef.current;
+  };
+
+  const openMigrationWizard = (sourceVaultId?: string) => {
+    setMigrationSourceVaultId(sourceVaultId);
+    setMigrationWizardOpen(true);
   };
 
   useEffect(() => {
-    loadSecretsList();
-    loadMountsList();
+    if (window.vault?.listVaults) {
+      loadMountsList().then((vList) => {
+        loadSecretsList(selectedStore, vList);
+      });
+    } else {
+      loadSecretsList();
+      loadMountsList();
+    }
     
     // Check if Quick Access focused a secret on initial mount
     const focused = localStorage.getItem('focused-secret-path');
@@ -652,7 +717,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     if (selectedSecretPath && isFileSecret) {
       setBinaryLoading(true);
       setBinaryBase64(null);
-      window.gopass.readBinarySecret(selectedSecretPath)
+      const readPromise =
+        dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.readBinary
+          ? window.vault.readBinary(
+              dataSourceVault.id,
+              secretIdByPath[selectedSecretPath] || selectedSecretPath
+            )
+          : window.gopass.readBinarySecret(selectedSecretPath);
+      readPromise
         .then((b64) => {
           setBinaryBase64(b64);
           setBinaryLoading(false);
@@ -664,10 +736,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     } else {
       setBinaryBase64(null);
     }
-  }, [selectedSecretPath, isFileSecret]);
+  }, [selectedSecretPath, isFileSecret, dataSourceVault?.id, dataSourceVault?.kind]);
 
   // Filter secrets by active store
   const secretsInStore = useMemo(() => {
+    if (dataSourceVault && dataSourceVault.kind !== 'gopass') {
+      return secrets;
+    }
     const subAliases = mounts.filter(m => !m.isRoot).map(m => m.alias);
     return secrets.filter((s) => {
       if (selectedStore === 'all') return true;
@@ -681,7 +756,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         return firstPart === selectedStore;
       }
     });
-  }, [secrets, selectedStore, mounts]);
+  }, [secrets, selectedStore, mounts, dataSourceVault]);
 
   // Compute folder tree structure
   const folders = useMemo(() => {
@@ -742,18 +817,27 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Select Secret details
   const selectSecret = async (pathStr: string) => {
-    if (window.gopass) {
-      try {
-        setIsCreatingNew(false);
-        setIsEditing(false);
-        setPendingImportFile(null);
-        setSelectedSecretPath(pathStr);
+    try {
+      setIsCreatingNew(false);
+      setIsEditing(false);
+      setPendingImportFile(null);
+      setSelectedSecretPath(pathStr);
+      if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
+        const entryId = secretIdByPath[pathStr] || pathStr;
+        const entry = await window.vault.getEntry(dataSourceVault.id, entryId);
+        setActiveSecret({
+          password: entry.secret,
+          metadata: entry.metadata || {},
+          rawBody: entry.body || '',
+        });
+        setShowPassword(false);
+      } else if (window.gopass) {
         const details = await window.gopass.showSecret(pathStr);
         setActiveSecret(details);
         setShowPassword(false);
-      } catch (err) {
-        console.error('Failed to load secret details:', err);
       }
+    } catch (err) {
+      console.error('Failed to load secret details:', err);
     }
   };
 
@@ -819,9 +903,48 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     const finalPath = isCreatingNew ? newSecretPath : selectedSecretPath;
     if (!finalPath) return;
 
-    if (window.gopass) {
-      try {
-        setSyncStatus('syncing');
+    try {
+      setSyncStatus('syncing');
+      if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.putEntry) {
+        const entryId = !isCreatingNew && selectedSecretPath ? secretIdByPath[selectedSecretPath] || finalPath : finalPath;
+        if (pendingImportFile) {
+          if (!pendingImportFile.fileToken || !window.vault.writeBinary) {
+            throw new Error(
+              'Attach binary files via the file picker for Void Native / Age Git vaults (direct renderer paths are blocked).'
+            );
+          }
+          await window.vault.putEntry(dataSourceVault.id, {
+            id: entryId,
+            path: finalPath,
+            type: 'binary',
+            tags: [],
+            updatedAt: Date.now(),
+            brokerable: false,
+            secret: '',
+            metadata: {
+              ...activeSecret.metadata,
+              filename: pendingImportFile.name,
+              size: String(pendingImportFile.size),
+              mimeType: pendingImportFile.type || 'application/octet-stream',
+            },
+            body: activeSecret.rawBody,
+          });
+          await window.vault.writeBinary(dataSourceVault.id, finalPath, pendingImportFile.fileToken);
+          setPendingImportFile(null);
+        } else {
+          await window.vault.putEntry(dataSourceVault.id, {
+            id: entryId,
+            path: finalPath,
+            type: isFileSecret ? 'binary' : 'login',
+            tags: [],
+            updatedAt: Date.now(),
+            brokerable: false,
+            secret: activeSecret.password,
+            metadata: activeSecret.metadata,
+            body: activeSecret.rawBody,
+          });
+        }
+      } else if (window.gopass) {
         if (pendingImportFile) {
           await window.gopass.importBinarySecret(finalPath, pendingImportFile.path);
           setPendingImportFile(null);
@@ -833,16 +956,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             activeSecret.rawBody
           );
         }
-        setIsEditing(false);
-        setIsCreatingNew(false);
-        setSelectedSecretPath(finalPath);
-        await loadSecretsList();
-        setSyncStatus('clean');
-      } catch (err: any) {
-        console.error('Failed to save secret:', err);
-        setSyncStatus('error');
-        setSyncError(err.message || 'Failed to save secret');
+      } else {
+        return;
       }
+      setIsEditing(false);
+      setIsCreatingNew(false);
+      setSelectedSecretPath(finalPath);
+      await loadSecretsList();
+      setSyncStatus('clean');
+    } catch (err: any) {
+      console.error('Failed to save secret:', err);
+      setSyncStatus('error');
+      setSyncError(err.message || 'Failed to save secret');
     }
   };
 
@@ -917,19 +1042,26 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       "Delete Secret",
       `Are you sure you want to delete secret ${selectedSecretPath}?`,
       async () => {
-        if (window.gopass) {
-          try {
-            setSyncStatus('syncing');
+        try {
+          setSyncStatus('syncing');
+          if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.deleteEntry) {
+            await window.vault.deleteEntry(
+              dataSourceVault.id,
+              secretIdByPath[selectedSecretPath] || selectedSecretPath
+            );
+          } else if (window.gopass) {
             await window.gopass.deleteSecret(selectedSecretPath);
-            setSelectedSecretPath(null);
-            setActiveSecret({ password: '', metadata: {}, rawBody: '' });
-            await loadSecretsList();
-            setSyncStatus('clean');
-          } catch (err: any) {
-            console.error('Failed to delete secret:', err);
-            setSyncStatus('error');
-            setSyncError(err.message || 'Failed to delete secret');
+          } else {
+            return;
           }
+          setSelectedSecretPath(null);
+          setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+          await loadSecretsList();
+          setSyncStatus('clean');
+        } catch (err: any) {
+          console.error('Failed to delete secret:', err);
+          setSyncStatus('error');
+          setSyncError(err.message || 'Failed to delete secret');
         }
       }
     );
@@ -937,17 +1069,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Sync Secrets
   const handleSyncSecrets = async () => {
-    if (window.gopass) {
-      try {
-        setSyncStatus('syncing');
+    try {
+      setSyncStatus('syncing');
+      if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.sync) {
+        await window.vault.sync(dataSourceVault.id);
+      } else if (window.gopass) {
         await window.gopass.syncSecrets();
-        await loadSecretsList();
-        setSyncStatus('clean');
-      } catch (err: any) {
-        console.error('Sync failed:', err);
-        setSyncStatus('error');
-        setSyncError(err.message || 'Git sync failed');
+      } else {
+        return;
       }
+      await loadSecretsList();
+      setSyncStatus('clean');
+    } catch (err: any) {
+      console.error('Sync failed:', err);
+      setSyncStatus('error');
+      setSyncError(err.message || 'Git sync failed');
     }
   };
 
@@ -1507,8 +1643,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             label="Store / Mount"
             value={selectedStore}
             onChange={(e) => {
-              setSelectedStore(e.target.value);
+              const nextStore = e.target.value;
+              setSelectedStore(nextStore);
               setSelectedFolder(null);
+              loadSecretsList(nextStore);
             }}
             SelectProps={{
               native: true,
@@ -1524,6 +1662,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 {m.alias === 'root' ? 'Root Store' : m.alias}
               </option>
             ))}
+            {vaults
+              .filter((v) => v.kind !== 'gopass')
+              .map((v) => (
+                <option key={`vault-${v.id}`} value={v.id}>
+                  {`${v.alias} (${v.kind === 'void-native' ? 'Void Native' : 'Age Git'})`}
+                </option>
+              ))}
           </TextField>
           <Tooltip title="Manage Mounts / Stores">
             <IconButton 
@@ -1536,6 +1681,28 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             </IconButton>
           </Tooltip>
         </Box>
+
+        {/* Active vault badge — strictly reflects dataSourceVault whose rows are displayed */}
+        {dataSourceVault && (
+          <Box sx={{ px: 2, pb: 1.25, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.75, flexWrap: 'wrap' }}>
+            <Chip
+              size="small"
+              label={getVaultKindBadge(dataSourceVault.kind).label}
+              color={getVaultKindBadge(dataSourceVault.kind).color}
+              sx={{ height: 20, fontSize: '0.68rem', fontWeight: 600 }}
+            />
+            {dataSourceVault.kind === 'gopass' && (
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => openMigrationWizard(dataSourceVault.id)}
+                sx={{ fontSize: '11px', py: 0, px: 0.75, minWidth: 'auto', textTransform: 'none' }}
+              >
+                Upgrade to Age PQ
+              </Button>
+            )}
+          </Box>
+        )}
 
         <Box sx={{ padding: '0 16px 12px 16px' }}>
           <TextField
@@ -1861,7 +2028,15 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     color="primary" 
                     onClick={() => {
                       if (selectedSecretPath && fileDetails) {
-                        window.gopass.exportBinarySecret(selectedSecretPath, fileDetails.filename);
+                        if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.exportBinary) {
+                          window.vault.exportBinary(
+                            dataSourceVault.id,
+                            secretIdByPath[selectedSecretPath] || selectedSecretPath,
+                            fileDetails.filename
+                          );
+                        } else {
+                          window.gopass.exportBinarySecret(selectedSecretPath, fileDetails.filename);
+                        }
                       }
                     }}
                     startIcon={<AttachFileIcon sx={{ transform: 'rotate(180deg)' }} />}
@@ -2192,6 +2367,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               appVersion={appVersion}
               onCheckForUpdates={() => handleCheckForUpdates(true)}
               saveState={settingsSaveState}
+              onUpgradeToAgePq={() => {
+                const classical = vaults.find((v) => v.kind === 'gopass');
+                openMigrationWizard(classical?.id);
+              }}
             />
           </Box>
         )}
@@ -2342,123 +2521,59 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         </MenuItem>
       </Menu>
 
-      {/* MANAGE MOUNTS DIALOG */}
-      <Dialog open={manageMountsOpen} onClose={() => setManageMountsOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>Manage Mounts / Stores</DialogTitle>
-        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 3, pt: 1 }}>
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>Active Mounts</Typography>
-            <List sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '12px', p: 0 }}>
-              {mounts.map((m) => (
-                <ListItem
-                  key={m.alias}
-                  secondaryAction={
-                    !m.isRoot && (
-                      <IconButton 
-                        edge="end" 
-                        color="error" 
-                        onClick={() => {
-                          showAppConfirm(
-                            "Remove Mount",
-                            `Are you sure you want to remove mount "${m.alias}"?`,
-                            async () => {
-                              try {
-                                await window.gopass.removeMount(m.alias);
-                                await loadMountsList();
-                                await loadSecretsList();
-                              } catch (err: any) {
-                                showAppAlert("Error Removing Mount", `Failed to remove mount: ${err.message}`, "error");
-                              }
-                            }
-                          );
-                        }}
-                      >
-                        <DeleteIcon />
-                      </IconButton>
-                    )
-                  }
-                  sx={{
-                    borderBottom: '1px solid var(--color-surface-variant)',
-                    '&:last-child': { borderBottom: 'none' }
-                  }}
-                >
-                  <ListItemText
-                    primary={<strong>{m.alias === 'root' ? 'Root Store (root)' : m.alias}</strong>}
-                    secondary={m.path}
-                    secondaryTypographyProps={{ style: { wordBreak: 'break-all' } }}
-                  />
-                </ListItem>
-              ))}
-            </List>
-          </Box>
+      {/* MULTI-VAULT MANAGER DIALOG */}
+      <VaultManagerDialog
+        open={manageMountsOpen}
+        onClose={() => setManageMountsOpen(false)}
+        vaults={vaults.length > 0 ? vaults : mounts.map((m) => ({
+          id: m.alias,
+          alias: m.alias,
+          kind: 'gopass' as const,
+          supportsEncryptedIndex: false,
+          supportsNativePQ: false,
+          isDefault: m.isRoot,
+          path: m.path,
+        }))}
+        onRefresh={async () => {
+          const vList = await loadMountsList();
+          await loadSecretsList(selectedStore, vList);
+        }}
+        onStartMigration={(sourceId) => {
+          setManageMountsOpen(false);
+          openMigrationWizard(sourceId);
+        }}
+        onNotify={(msg) => showToast(msg)}
+      />
 
-          <Divider />
-
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Add New Mount</Typography>
-            <Box sx={{ display: 'flex', gap: 1.5 }}>
-              <TextField
-                size="small"
-                label="Alias"
-                placeholder="e.g. personal"
-                value={newMountAlias}
-                onChange={(e) => setNewMountAlias(e.target.value)}
-                sx={{ width: '35%' }}
-              />
-              <TextField
-                size="small"
-                label="Directory Path"
-                placeholder="Absolute path"
-                value={newMountPath}
-                onChange={(e) => setNewMountPath(e.target.value)}
-                sx={{ flex: 1 }}
-                InputProps={{
-                  endAdornment: (
-                    <InputAdornment position="end">
-                      <Button
-                        size="small"
-                        onClick={async () => {
-                          const dir = await window.windowControl.selectDirectory();
-                          if (dir) {
-                            setNewMountPath(dir);
-                          }
-                        }}
-                        sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
-                      >
-                        Browse...
-                      </Button>
-                    </InputAdornment>
-                  )
-                }}
-              />
-            </Box>
-            <Button
-              variant="contained"
-              onClick={async () => {
-                if (!newMountAlias.trim() || !newMountPath.trim()) {
-                  showAppAlert("Validation Error", "Please provide both an alias and directory path.", "warning");
-                  return;
-                }
-                try {
-                  await window.gopass.addMount(newMountAlias.trim(), newMountPath.trim());
-                  setNewMountAlias('');
-                  setNewMountPath('');
-                  await loadMountsList();
-                  await loadSecretsList();
-                } catch (err: any) {
-                  showAppAlert("Error Adding Mount", `Failed to add mount: ${err.message}`, "error");
-                }
-              }}
-              sx={{ alignSelf: 'flex-end', borderRadius: '8px' }}
-            >
-              Add Mount
-            </Button>
-          </Box>
-        </DialogContent>
-        <DialogActions sx={{ padding: '16px 24px' }}>
-          <Button onClick={() => setManageMountsOpen(false)} variant="outlined">Close</Button>
-        </DialogActions>
-      </Dialog>
+      {/* GUIDED GPG -> AGE PQ MIGRATION WIZARD */}
+      <MigrationWizardModal
+        open={migrationWizardOpen}
+        onClose={() => setMigrationWizardOpen(false)}
+        vaults={vaults.length > 0 ? vaults : mounts.map((m) => ({
+          id: m.alias,
+          alias: m.alias,
+          kind: 'gopass' as const,
+          supportsEncryptedIndex: false,
+          supportsNativePQ: false,
+          isDefault: m.isRoot,
+          path: m.path,
+        }))}
+        initialSourceVaultId={migrationSourceVaultId}
+        onComplete={async (targetId, switched) => {
+          const vList = await loadMountsList();
+          if (switched) {
+            setSelectedStore('all');
+            await loadSecretsList('all', vList);
+          } else {
+            await loadSecretsList(selectedStore, vList);
+          }
+          showToast(
+            switched
+              ? `Switched default vault to "${targetId}".`
+              : 'Migration complete. Original GPG vault preserved read-only.'
+          );
+        }}
+      />
 
       {/* About Dialog */}
       <Dialog open={aboutOpen} onClose={() => setAboutOpen(false)} maxWidth="xs" fullWidth>

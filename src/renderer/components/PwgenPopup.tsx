@@ -17,10 +17,11 @@ export default function PwgenPopup({ config }: PwgenPopupProps) {
   const [copied, setCopied] = useState(false);
 
   const generate = async () => {
-    if (window.gopass) {
+    const pwgenFn = window.vault?.pwgen ?? window.gopass?.pwgen;
+    if (pwgenFn) {
       try {
         const argsStr = config.application.pwgen_arguments || '20';
-        const result = await window.gopass.pwgen(argsStr);
+        const result = await pwgenFn(argsStr);
         setPassword(result);
         setCopied(false);
       } catch (err) {

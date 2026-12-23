@@ -65,6 +65,8 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
   const usernameInputRef = useRef<HTMLInputElement>(null);
   const cardRef = useRef<HTMLFormElement>(null);
   const genRequestIdRef = useRef(0);
+  const defaultVaultIdRef = useRef<string | null>(null);
+  const defaultVaultKindRef = useRef<'gopass' | 'age-git' | 'void-native' | null>(null);
 
   // Auto-size the native window to hug the card tightly with zero dead space
   useEffect(() => {
@@ -85,6 +87,32 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
   }, []);
 
   const loadMetadata = useCallback(async () => {
+    let defaultVault: { id: string; kind: 'gopass' | 'age-git' | 'void-native' } | null = null;
+    if (window.vault?.listVaults) {
+      try {
+        const vaults = await window.vault.listVaults();
+        const found = vaults.find((v) => v.isDefault) || vaults[0] || null;
+        if (found) {
+          defaultVault = { id: found.id, kind: found.kind };
+        }
+      } catch {
+        defaultVault = null;
+      }
+    }
+    defaultVaultIdRef.current = defaultVault?.id ?? null;
+    defaultVaultKindRef.current = defaultVault?.kind ?? null;
+
+    if (defaultVault && defaultVault.kind !== 'gopass' && window.vault?.listEntries) {
+      try {
+        const entries = await window.vault.listEntries(defaultVault.id);
+        setExistingSecrets(entries.map((e) => e.path || e.id));
+        return;
+      } catch (err) {
+        console.error('Failed to list entries in QuickCreate:', err);
+        return;
+      }
+    }
+
     if (!window.gopass) return;
     try {
       const paths = await window.gopass.listSecrets();
@@ -117,7 +145,8 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
         return;
       }
 
-      if (!window.gopass?.pwgen) return;
+      const pwgenFn = window.vault?.pwgen ?? window.gopass?.pwgen;
+      if (!pwgenFn) return;
       setIsGenerating(true);
       setError('');
       try {
@@ -126,7 +155,7 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
           useSymbols: opts.targetSymbols,
           usePassphrase: opts.targetPassphrase,
         });
-        const generated = await window.gopass.pwgen(argsStr);
+        const generated = await pwgenFn(argsStr);
         if (genRequestIdRef.current === reqId) {
           setPassword(extractGeneratedPassword(generated, opts.targetPassphrase));
         }
@@ -352,12 +381,33 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!canSubmit || !window.gopass) return;
+    if (!canSubmit || (!window.gopass && !window.vault?.putEntry)) return;
 
     setIsSaving(true);
     setError('');
     try {
-      await window.gopass.quickCreateSecret(builtSecret.path, password, builtSecret.metadata, '');
+      const activeVaultId = defaultVaultIdRef.current;
+      const activeVaultKind = defaultVaultKindRef.current;
+      if (
+        activeVaultId &&
+        activeVaultKind &&
+        activeVaultKind !== 'gopass' &&
+        window.vault?.putEntry
+      ) {
+        await window.vault.putEntry(activeVaultId, {
+          id: builtSecret.path,
+          path: builtSecret.path,
+          type: 'login',
+          tags: [],
+          updatedAt: Date.now(),
+          brokerable: false,
+          secret: password,
+          metadata: builtSecret.metadata,
+          body: '',
+        });
+      } else if (window.gopass) {
+        await window.gopass.quickCreateSecret(builtSecret.path, password, builtSecret.metadata, '');
+      }
       await copyPassword(password);
       if (window.windowControl?.hideQuickCreate) {
         await window.windowControl.hideQuickCreate();

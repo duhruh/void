@@ -1,0 +1,629 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Alert,
+  Box,
+  Button,
+  Checkbox,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  IconButton,
+  InputAdornment,
+  List,
+  ListItem,
+  ListItemText,
+  MenuItem,
+  Tab,
+  Tabs,
+  TextField,
+  Tooltip,
+  Typography,
+} from '@mui/material';
+import DeleteIcon from '@mui/icons-material/DeleteOutlineOutlined';
+import StarIcon from '@mui/icons-material/StarOutlined';
+import StarBorderIcon from '@mui/icons-material/StarBorderOutlined';
+import UpgradeIcon from '@mui/icons-material/UpgradeOutlined';
+import type {
+  VaultDescriptor,
+  VaultKind,
+  VcsCapabilities,
+  VcsKind,
+} from '../../main/core/types';
+import IdentityManagerPanel from './IdentityManagerPanel';
+
+export interface VaultManagerDialogProps {
+  open: boolean;
+  onClose: () => void;
+  vaults: VaultDescriptor[];
+  onRefresh: () => Promise<void>;
+  onStartMigration: (sourceVaultId: string) => void;
+  onNotify?: (message: string, severity?: 'info' | 'success' | 'warning' | 'error') => void;
+}
+
+export function getVaultKindBadge(kind: VaultKind): {
+  label: string;
+  color: 'success' | 'warning' | 'info';
+} {
+  switch (kind) {
+    case 'void-native':
+      return { label: 'Void Native · Age PQ', color: 'success' };
+    case 'age-git':
+      return { label: 'Age Git · Age PQ', color: 'info' };
+    case 'gopass':
+    default:
+      return { label: 'GPG · Classical', color: 'warning' };
+  }
+}
+
+export default function VaultManagerDialog({
+  open,
+  onClose,
+  vaults,
+  onRefresh,
+  onStartMigration,
+  onNotify,
+}: VaultManagerDialogProps) {
+  const [tab, setTab] = useState(0);
+  const [capabilities, setCapabilities] = useState<VcsCapabilities | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // Create New Vault form state (defaults to Void Native + jj)
+  const [createKind, setCreateKind] = useState<VaultKind>('void-native');
+  const [createAlias, setCreateAlias] = useState('');
+  const [createPath, setCreatePath] = useState('');
+  const [createVcs, setCreateVcs] = useState<VcsKind>('jj');
+  const [createRecipients, setCreateRecipients] = useState('');
+
+  // Mount Existing Vault form state
+  const [mountKind, setMountKind] = useState<VaultKind>('void-native');
+  const [mountAlias, setMountAlias] = useState('');
+  const [mountPath, setMountPath] = useState('');
+  const [mountVcs, setMountVcs] = useState<VcsKind>('jj');
+  const [mountReadOnly, setMountReadOnly] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setError('');
+    setCreateKind('void-native');
+
+    if (window.vault?.getVcsCapabilities) {
+      window.vault
+        .getVcsCapabilities()
+        .then((caps) => {
+          setCapabilities(caps);
+          setCreateVcs(caps.jjInstalled ? 'jj' : 'git');
+          setMountVcs(caps.jjInstalled ? 'jj' : 'git');
+        })
+        .catch(() => {
+          setCapabilities(null);
+          setCreateVcs('git');
+          setMountVcs('git');
+        });
+    }
+  }, [open]);
+
+  const legacyGopassAllowed = Boolean(capabilities?.gopassAvailable && capabilities?.gpgAvailable);
+  const jjInstalled = capabilities ? capabilities.jjInstalled : true;
+
+  const handleBrowse = async (setter: (dir: string) => void) => {
+    if (!window.windowControl?.selectDirectory) {
+      return;
+    }
+    const dir = await window.windowControl.selectDirectory();
+    if (dir) {
+      setter(dir);
+    }
+  };
+
+  const parsedCreateRecipients = createRecipients
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.startsWith('#'));
+
+  const handleAttachIdentityFile = async (vault: VaultDescriptor) => {
+    if (!window.fileTokens?.selectFile || !window.vault?.setIdentityFile) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const selected = await window.fileTokens.selectFile();
+      if (!selected) {
+        return;
+      }
+      await window.vault.setIdentityFile(vault.id, selected.token);
+      await onRefresh();
+      onNotify?.(`Attached identity file "${selected.name}" to "${vault.alias}".`, 'success');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to attach identity file.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateVault = async () => {
+    if (!createAlias.trim() || !createPath.trim()) {
+      setError('Please provide both a vault alias and a directory path.');
+      return;
+    }
+    if (createKind === 'void-native' && parsedCreateRecipients.length === 0) {
+      setError('Void Native vaults require at least one age recipient (one per line).');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      if (window.vault?.createVault) {
+        await window.vault.createVault({
+          alias: createAlias.trim(),
+          kind: createKind,
+          path: createPath.trim(),
+          ...(createKind !== 'gopass' ? { vcs: createVcs, recipients: parsedCreateRecipients } : {}),
+        });
+      } else if (createKind === 'gopass' && window.gopass?.addMount) {
+        await window.gopass.addMount(createAlias.trim(), createPath.trim());
+      } else {
+        throw new Error('Vault creation API is unavailable.');
+      }
+      setCreateAlias('');
+      setCreatePath('');
+      setCreateRecipients('');
+      await onRefresh();
+      onNotify?.('Vault created successfully.', 'success');
+      setTab(0);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create vault.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMountVault = async () => {
+    if (!mountAlias.trim() || !mountPath.trim()) {
+      setError('Please provide both an alias and a directory path.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      if (window.vault?.mountVault) {
+        await window.vault.mountVault({
+          alias: mountAlias.trim(),
+          kind: mountKind,
+          path: mountPath.trim(),
+          readOnly: mountReadOnly,
+          ...(mountKind !== 'gopass' ? { vcs: mountVcs } : {}),
+        });
+      } else if (window.gopass?.addMount) {
+        await window.gopass.addMount(mountAlias.trim(), mountPath.trim());
+      } else {
+        throw new Error('Vault mounting API is unavailable.');
+      }
+      setMountAlias('');
+      setMountPath('');
+      setMountReadOnly(false);
+      await onRefresh();
+      onNotify?.('Vault mounted successfully.', 'success');
+      setTab(0);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to mount vault.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnmount = async (vault: VaultDescriptor) => {
+    setBusy(true);
+    setError('');
+    try {
+      if (window.vault?.unmountVault) {
+        await window.vault.unmountVault(vault.id);
+      } else if (window.gopass?.removeMount) {
+        await window.gopass.removeMount(vault.alias);
+      }
+      await onRefresh();
+      onNotify?.(`Unmounted "${vault.alias}". Files on disk were left untouched.`, 'info');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to unmount vault.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetDefault = async (vault: VaultDescriptor) => {
+    if (!window.vault?.setDefaultVault) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await window.vault.setDefaultVault(vault.id);
+      await onRefresh();
+      onNotify?.(`"${vault.alias}" is now the default vault.`, 'success');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to set default vault.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      maxWidth="md"
+      fullWidth
+      data-testid="vault-manager-dialog"
+    >
+      <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600, pb: 0 }}>
+        Manage Vaults & Mounts
+      </DialogTitle>
+
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', px: 3 }}>
+        <Tabs value={tab} onChange={(_, val) => setTab(val)} variant="scrollable" scrollButtons="auto">
+          <Tab label="Mounted Vaults" sx={{ textTransform: 'none' }} />
+          <Tab label="Create New Vault" sx={{ textTransform: 'none' }} />
+          <Tab label="Mount Existing Vault" sx={{ textTransform: 'none' }} />
+          <Tab label="Identities & Keys" sx={{ textTransform: 'none' }} />
+        </Tabs>
+      </Box>
+
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2.5, minHeight: 340 }}>
+        {error && (
+          <Alert severity="error" onClose={() => setError('')}>
+            {error}
+          </Alert>
+        )}
+
+        {/* TAB 0: Mounted Vaults */}
+        {tab === 0 && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            {vaults.length === 0 ? (
+              <Typography variant="body2" sx={{ color: 'var(--color-outline)', py: 3, textAlign: 'center' }}>
+                No vaults mounted yet. Create a new Void Native (Age PQ) vault or mount an existing store.
+              </Typography>
+            ) : (
+              <List sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '12px', p: 0 }}>
+                {vaults.map((v) => {
+                  const badge = getVaultKindBadge(v.kind);
+                  return (
+                    <ListItem
+                      key={v.id}
+                      data-testid={`vault-row-${v.id}`}
+                      sx={{
+                        borderBottom: '1px solid var(--color-surface-variant)',
+                        '&:last-child': { borderBottom: 'none' },
+                        flexWrap: 'wrap',
+                        gap: 1,
+                      }}
+                      secondaryAction={
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                          {v.kind === 'gopass' && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="primary"
+                              startIcon={<UpgradeIcon fontSize="small" />}
+                              onClick={() => onStartMigration(v.id)}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                            >
+                              Upgrade to Age PQ
+                            </Button>
+                          )}
+                          {window.vault?.setDefaultVault && (
+                            <Tooltip title={v.isDefault ? 'Default vault' : 'Set as default vault'}>
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  disabled={busy || Boolean(v.isDefault)}
+                                  aria-label={`Set ${v.alias} as default`}
+                                  onClick={() => handleSetDefault(v)}
+                                >
+                                  {v.isDefault ? (
+                                    <StarIcon fontSize="small" color="primary" />
+                                  ) : (
+                                    <StarBorderIcon fontSize="small" />
+                                  )}
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          )}
+                          <Tooltip title="Unmount vault (does not delete files on disk)">
+                            <IconButton
+                              size="small"
+                              color="error"
+                              disabled={busy}
+                              aria-label={`Unmount ${v.alias}`}
+                              onClick={() => handleUnmount(v)}
+                            >
+                              <DeleteIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        </Box>
+                      }
+                    >
+                      <ListItemText
+                        primary={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', pr: 24 }}>
+                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                              {v.alias === 'root' ? 'Root Store (root)' : v.alias}
+                            </Typography>
+                            <Chip
+                              size="small"
+                              label={badge.label}
+                              color={badge.color}
+                              sx={{ height: 20, fontSize: '0.68rem', fontWeight: 600 }}
+                            />
+                            {v.vcs && (
+                              <Chip
+                                size="small"
+                                variant="outlined"
+                                label={v.vcs}
+                                sx={{ height: 20, fontSize: '0.68rem', fontFamily: 'var(--font-mono)' }}
+                              />
+                            )}
+                            {v.isDefault && (
+                              <Chip size="small" variant="outlined" color="primary" label="Default" sx={{ height: 20, fontSize: '0.68rem' }} />
+                            )}
+                            {v.readOnly && (
+                              <Chip size="small" variant="outlined" color="default" label="Read-Only" sx={{ height: 20, fontSize: '0.68rem' }} />
+                            )}
+                            {v.needsRotation && (
+                              <Chip size="small" color="warning" label="Rotation required" sx={{ height: 20, fontSize: '0.68rem' }} />
+                            )}
+                            {v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile && (
+                              <Button
+                                size="small"
+                                variant="text"
+                                disabled={busy}
+                                onClick={() => handleAttachIdentityFile(v)}
+                                sx={{ textTransform: 'none', fontSize: '0.68rem', py: 0, px: 0.5, minWidth: 'auto' }}
+                              >
+                                Attach Identity File
+                              </Button>
+                            )}
+                          </Box>
+                        }
+                        secondary={
+                          <>
+                            {v.path || 'Default system store'}
+                            {v.identityFileNames && v.identityFileNames.length > 0
+                              ? ` · Identities: ${v.identityFileNames.join(', ')}`
+                              : ''}
+                          </>
+                        }
+                        secondaryTypographyProps={{
+                          style: { wordBreak: 'break-all', fontFamily: 'var(--font-mono)', fontSize: '0.72rem' },
+                        }}
+                      />
+                    </ListItem>
+                  );
+                })}
+              </List>
+            )}
+            <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
+              Unmounting a vault only removes it from Void&apos;s registry; files on disk are never deleted.
+            </Typography>
+          </Box>
+        )}
+
+        {/* TAB 1: Create New Vault */}
+        {tab === 1 && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Vault Format"
+              value={createKind}
+              onChange={(e) => setCreateKind(e.target.value as VaultKind)}
+              inputProps={{ 'data-testid': 'create-vault-kind' }}
+            >
+              <MenuItem value="void-native">Void Native (Age PQ — Recommended)</MenuItem>
+              <MenuItem value="age-git">Age Git (Age PQ)</MenuItem>
+              {legacyGopassAllowed && (
+                <MenuItem value="gopass">gopass / GPG (Legacy)</MenuItem>
+              )}
+            </TextField>
+
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+              <TextField
+                size="small"
+                label="Vault Alias"
+                placeholder="e.g. personal"
+                value={createAlias}
+                onChange={(e) => setCreateAlias(e.target.value)}
+                sx={{ flex: 2, minWidth: 200 }}
+              />
+              {createKind !== 'gopass' && (
+                <TextField
+                  select
+                  size="small"
+                  label="Version Control"
+                  value={createVcs}
+                  onChange={(e) => setCreateVcs(e.target.value as VcsKind)}
+                  helperText={
+                    jjInstalled
+                      ? 'Default: jj (Jujutsu)'
+                      : 'jj not found — using git fallback'
+                  }
+                  sx={{ flex: 1, minWidth: 180 }}
+                  inputProps={{ 'data-testid': 'create-vault-vcs' }}
+                >
+                  <MenuItem value="jj" disabled={!jjInstalled}>
+                    jj (Jujutsu)
+                  </MenuItem>
+                  <MenuItem value="git">git</MenuItem>
+                </TextField>
+              )}
+            </Box>
+
+            <TextField
+              size="small"
+              label="Repository Directory Path"
+              placeholder="Choose a new or empty directory"
+              value={createPath}
+              onChange={(e) => setCreatePath(e.target.value)}
+              InputProps={{
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Button
+                      size="small"
+                      onClick={() => handleBrowse(setCreatePath)}
+                      sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
+                    >
+                      Browse...
+                    </Button>
+                  </InputAdornment>
+                ),
+              }}
+            />
+
+            {createKind !== 'gopass' && (
+              <TextField
+                size="small"
+                multiline
+                minRows={2}
+                required={createKind === 'void-native'}
+                label={
+                  createKind === 'void-native'
+                    ? 'Initial age Recipients (required, one per line)'
+                    : 'Initial age Recipients (optional, one per line)'
+                }
+                helperText={
+                  createKind === 'void-native'
+                    ? 'At least 1 valid age recipient is required to initialize index.age. Comments start with #.'
+                    : 'One recipient per line. Comments start with #.'
+                }
+                placeholder={'age1pq1... # Primary key\nage1pq1... # Offline recovery key'}
+                value={createRecipients}
+                onChange={(e) => setCreateRecipients(e.target.value)}
+                InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '0.8rem' } }}
+              />
+            )}
+
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button
+                variant="contained"
+                disabled={
+                  busy ||
+                  (createKind === 'void-native' && parsedCreateRecipients.length === 0)
+                }
+                onClick={handleCreateVault}
+                sx={{ textTransform: 'none', borderRadius: '8px' }}
+              >
+                Create Vault
+              </Button>
+            </Box>
+          </Box>
+        )}
+
+        {/* TAB 2: Mount Existing Vault */}
+        {tab === 2 && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Vault Format"
+              value={mountKind}
+              onChange={(e) => setMountKind(e.target.value as VaultKind)}
+            >
+              <MenuItem value="void-native">Void Native (Age PQ)</MenuItem>
+              <MenuItem value="age-git">Age Git (Age PQ)</MenuItem>
+              <MenuItem value="gopass">gopass / GPG (Classical)</MenuItem>
+            </TextField>
+
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+              <TextField
+                size="small"
+                label="Vault Alias"
+                placeholder="e.g. work"
+                value={mountAlias}
+                onChange={(e) => setMountAlias(e.target.value)}
+                sx={{ flex: 2, minWidth: 200 }}
+              />
+              {mountKind !== 'gopass' && (
+                <TextField
+                  select
+                  size="small"
+                  label="Version Control"
+                  value={mountVcs}
+                  onChange={(e) => setMountVcs(e.target.value as VcsKind)}
+                  sx={{ flex: 1, minWidth: 160 }}
+                >
+                  <MenuItem value="jj">jj (Jujutsu)</MenuItem>
+                  <MenuItem value="git">git</MenuItem>
+                </TextField>
+              )}
+            </Box>
+
+            <TextField
+              size="small"
+              label="Existing Directory Path"
+              placeholder="Absolute path to vault directory"
+              value={mountPath}
+              onChange={(e) => setMountPath(e.target.value)}
+              InputProps={{
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Button
+                      size="small"
+                      onClick={() => handleBrowse(setMountPath)}
+                      sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
+                    >
+                      Browse...
+                    </Button>
+                  </InputAdornment>
+                ),
+              }}
+            />
+
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={mountReadOnly}
+                  onChange={(e) => setMountReadOnly(e.target.checked)}
+                />
+              }
+              label={<Typography variant="body2">Mount as Read-Only</Typography>}
+            />
+
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button
+                variant="contained"
+                disabled={busy}
+                onClick={handleMountVault}
+                sx={{ textTransform: 'none', borderRadius: '8px' }}
+              >
+                Mount Vault
+              </Button>
+            </Box>
+          </Box>
+        )}
+
+        {/* TAB 3: Identities & Keys */}
+        {tab === 3 && (
+          <IdentityManagerPanel
+            vaults={vaults}
+            open={open && tab === 3}
+            onRecipientsChanged={onRefresh}
+          />
+        )}
+      </DialogContent>
+
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={onClose} variant="outlined">
+          Close
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
