@@ -1,0 +1,95 @@
+export interface CallerParentInfo {
+  pid: number;
+  processName?: string;
+  executablePath?: string;
+}
+
+export interface CallerAttribution {
+  pid: number;
+  uid?: number;
+  gid?: number;
+  sid?: string;
+  executablePath?: string;
+  processName?: string;
+  commandLine?: string;
+  parentChain?: CallerParentInfo[];
+  verified: boolean;
+  transport: 'named-pipe' | 'unix-socket' | 'internal';
+}
+
+export type GatekeeperPromptMode =
+  | 'legacy-pin'
+  | 'age-plugin'
+  | 'biometric'
+  | 'agent-consent';
+
+export type GatekeeperDecision =
+  | 'approved'
+  | 'approved_once'
+  | 'approved_ttl'
+  | 'denied'
+  | 'cancelled'
+  | 'timeout'
+  | 'error';
+
+export interface LegacyPinPromptPayload {
+  action: 'getpin' | 'confirm' | 'message';
+  title: string;
+  desc: string;
+  prompt: string;
+  error: string;
+  okLabel: string;
+  cancelLabel: string;
+  notOkLabel: string;
+  repeatPrompt: string;
+  repeatError: string;
+  qualityBar: string;
+  keyInfo: string;
+}
+
+export interface AgePluginPromptPayload {
+  kind: 'request-secret' | 'msg' | 'confirm' | 'touch';
+  plugin: string;
+  message: string;
+  title?: string;
+  confirmLabel?: string;
+  rejectLabel?: string;
+  secretLabel?: string;
+  allowDismiss?: boolean;
+}
+
+export interface BiometricPromptPayload {
+  reason: string;
+  title?: string;
+  vaultId?: string;
+  vaultAlias?: string;
+  mechanism: 'windows-hello' | 'touch-id' | 'webauthn-prf' | 'platform';
+  fallbackAvailable?: boolean;
+}
+
+export interface AgentConsentPromptPayload {
+  targetHandle: string;
+  allowedHosts: string[];
+  injectMode: 'http_header' | 'env_subprocess' | 'raw_lease';
+  requestedTtlSeconds: number;
+  requireTouch?: boolean;
+  reason?: string;
+}
+
+export type GatekeeperPromptRequest =
+  | { id: string; mode: 'legacy-pin'; caller?: CallerAttribution; payload: LegacyPinPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'age-plugin'; caller?: CallerAttribution; payload: AgePluginPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'biometric'; caller?: CallerAttribution; payload: BiometricPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'agent-consent'; caller?: CallerAttribution; payload: AgentConsentPromptPayload; timeoutMs?: number };
+
+export interface GatekeeperPromptResponse {
+  id?: string;
+  ok: boolean;
+  decision?: GatekeeperDecision;
+  secret?: string;
+  pin?: string;
+  leaseTtlSeconds?: number;
+  touchVerified?: boolean;
+  errorCode?: number;
+  errorMessage?: string;
+}

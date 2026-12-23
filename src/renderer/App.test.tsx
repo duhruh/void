@@ -29,6 +29,12 @@ vi.mock('./components/PinentryPopup', () => {
   };
 });
 
+vi.mock('./components/GatekeeperPopup', () => {
+  return {
+    default: () => <div data-testid="gatekeeper-mock">Gatekeeper Mock</div>,
+  };
+});
+
 vi.mock('./components/UpdateSplash', () => {
   return {
     default: () => <div data-testid="splash-mock">Splash Mock</div>,
@@ -158,6 +164,19 @@ describe('App component router', () => {
     });
 
     expect(screen.getByTestId('pinentry-mock')).toBeInTheDocument();
+    expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
+
+    window.location.hash = '';
+  });
+
+  it('renders GatekeeperPopup component when URL hash is gatekeeper', async () => {
+    window.location.hash = '#/gatekeeper';
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    expect(screen.getByTestId('gatekeeper-mock')).toBeInTheDocument();
     expect(screen.queryByTestId('dashboard-mock')).not.toBeInTheDocument();
 
     window.location.hash = '';

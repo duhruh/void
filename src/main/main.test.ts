@@ -110,6 +110,7 @@ vi.mock('electron', () => {
     once: vi.fn(),
     hide: vi.fn(),
     show: vi.fn(),
+    showInactive: vi.fn(),
     isVisible: vi.fn().mockReturnValue(true),
     moveTop: vi.fn(),
     focus: vi.fn(),
@@ -218,6 +219,10 @@ vi.mock('electron', () => {
     shell: {
       openExternal: vi.fn().mockResolvedValue(undefined),
     },
+    systemPreferences: {
+      canPromptTouchID: vi.fn().mockReturnValue(false),
+      promptTouchID: vi.fn().mockResolvedValue(undefined),
+    },
   };
 });
 
@@ -283,6 +288,13 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:respond', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:status', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:test', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:get-active', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:resize', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:respond', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:status', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:test', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:request-biometric', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:request-agent-consent', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('security:posture-audit', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:check', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:status', expect.any(Function));
@@ -1034,5 +1046,63 @@ describe('Main Process Entry', () => {
         recipients: [],
       })
     ).rejects.toThrow(/At least one valid age recipient/i);
+  });
+
+  it('enforces contentProtection on Gatekeeper and uses showInactive for agent-consent prompts', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+    const gatekeeperWin = vi.mocked(BrowserWindow).mock.results[4].value;
+
+    // Unconditionally protected even when developer screenshot toggle is enabled
+    const baseCfg = loadConfig();
+    gatekeeperWin.setContentProtection.mockClear();
+    await handlers.get('config:save')!({}, {
+      ...baseCfg,
+      developer: { enabled: true, enable_screenshots: true },
+    });
+    expect(gatekeeperWin.setContentProtection).toHaveBeenCalledWith(true);
+
+    // Agent consent uses showInactive() instead of focus() to prevent focus stealing
+    gatekeeperWin.showInactive.mockClear();
+    gatekeeperWin.focus.mockClear();
+    gatekeeperWin.webContents.send.mockClear();
+
+    const consentPromise = handlers.get('gatekeeper:request-agent-consent')!(
+      {},
+      {
+        targetHandle: 'void://prod/api-key',
+        allowedHosts: ['api.example.com'],
+        injectMode: 'http_header',
+        requestedTtlSeconds: 120,
+      },
+      { pid: 9001, processName: 'agent', verified: true, transport: 'named-pipe' }
+    );
+
+    // Wait a tick for async showGatekeeperPrompt to deliver
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(gatekeeperWin.showInactive).toHaveBeenCalled();
+    expect(gatekeeperWin.focus).not.toHaveBeenCalled();
+    expect(gatekeeperWin.webContents.send).toHaveBeenCalledWith(
+      'gatekeeper:prompt',
+      expect.objectContaining({
+        mode: 'agent-consent',
+        payload: expect.objectContaining({ targetHandle: 'void://prod/api-key' }),
+      })
+    );
+
+    const active = await handlers.get('gatekeeper:get-active')!({});
+    expect(active).toMatchObject({ mode: 'agent-consent' });
+
+    await handlers.get('gatekeeper:respond')!({}, {
+      id: active.id,
+      ok: false,
+      decision: 'denied',
+    });
+
+    expect(await consentPromise).toMatchObject({
+      ok: false,
+      decision: 'denied',
+    });
   });
 });
