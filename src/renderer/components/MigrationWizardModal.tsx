@@ -25,6 +25,7 @@ import WarningIcon from '@mui/icons-material/WarningAmberOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import DownloadIcon from '@mui/icons-material/DownloadOutlined';
 import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
+import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
 import UploadFileIcon from '@mui/icons-material/UploadFileOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlined';
@@ -123,6 +124,7 @@ export default function MigrationWizardModal({
   const [isMigrating, setIsMigrating] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [installingTool, setInstallingTool] = useState<InstallableToolId | null>(null);
+  const [refreshingCapabilities, setRefreshingCapabilities] = useState(false);
   const [identityFile, setIdentityFile] = useState<AttachedIdentityFile | null>(null);
   const [generatingKey, setGeneratingKey] = useState<'primary' | 'recovery' | 'attach' | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string>('');
@@ -145,19 +147,20 @@ export default function MigrationWizardModal({
     onClose();
   }, [isMigrating, identityFile, createdVault, releaseIdentityToken, onClose]);
 
-  const loadCapabilities = useCallback(() => {
+  const loadCapabilities = useCallback(async () => {
     if (!window.vault?.getVcsCapabilities) {
       return;
     }
-    window.vault
-      .getVcsCapabilities()
-      .then((caps) => {
-        setCapabilities(caps);
-        setVcs(caps.jjInstalled ? 'jj' : 'git');
-      })
-      .catch(() => {
-        setVcs('git');
-      });
+    setRefreshingCapabilities(true);
+    try {
+      const caps = await window.vault.getVcsCapabilities();
+      setCapabilities(caps);
+      setVcs(caps.jjInstalled ? 'jj' : 'git');
+    } catch {
+      setVcs('git');
+    } finally {
+      setRefreshingCapabilities(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -185,8 +188,28 @@ export default function MigrationWizardModal({
     const sourceDesc = gopassVaults.find((v) => v.id === defaultSource);
     setTargetAlias(sourceDesc ? `${sourceDesc.alias}-pq` : 'personal-pq');
     setTargetKind('void-native');
-    loadCapabilities();
+    void loadCapabilities();
   }, [open, initialSourceVaultId, loadCapabilities]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      step !== 0 ||
+      isMigrating ||
+      installingTool !== null ||
+      !capabilities ||
+      (capabilities.ageAvailable && capabilities.ageSupportsPQ && capabilities.jjInstalled)
+    ) {
+      return;
+    }
+    const handleFocus = () => {
+      void loadCapabilities();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [open, step, isMigrating, installingTool, capabilities, loadCapabilities]);
 
   const handleInstallTool = async (toolId: InstallableToolId, fallbackUrl: string) => {
     if (!window.security?.installTool) {
@@ -563,6 +586,22 @@ export default function MigrationWizardModal({
                       sx={{ textTransform: 'none', borderRadius: '8px' }}
                     >
                       {capabilities.ageAvailable ? 'Upgrade age' : 'Install age'}
+                    </Button>
+                    <Button
+                      size="small"
+                      color="inherit"
+                      disabled={refreshingCapabilities || installingTool !== null}
+                      startIcon={
+                        refreshingCapabilities ? (
+                          <CircularProgress size={14} />
+                        ) : (
+                          <RefreshIcon fontSize="small" />
+                        )
+                      }
+                      onClick={() => void loadCapabilities()}
+                      sx={{ textTransform: 'none' }}
+                    >
+                      Refresh
                     </Button>
                     <Button
                       size="small"

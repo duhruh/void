@@ -29,6 +29,7 @@ import StarBorderIcon from '@mui/icons-material/StarBorderOutlined';
 import UpgradeIcon from '@mui/icons-material/UpgradeOutlined';
 import DownloadIcon from '@mui/icons-material/DownloadOutlined';
 import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
+import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import type {
   VaultDescriptor,
   VaultKind,
@@ -80,6 +81,7 @@ export default function VaultManagerDialog({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [installingTool, setInstallingTool] = useState<InstallableToolId | null>(null);
+  const [refreshingCapabilities, setRefreshingCapabilities] = useState(false);
 
   // Create New Vault form state (defaults to Void Native + jj)
   const [createKind, setCreateKind] = useState<VaultKind>('void-native');
@@ -95,22 +97,23 @@ export default function VaultManagerDialog({
   const [mountVcs, setMountVcs] = useState<VcsKind>('jj');
   const [mountReadOnly, setMountReadOnly] = useState(false);
 
-  const loadCapabilities = useCallback(() => {
+  const loadCapabilities = useCallback(async () => {
     if (!window.vault?.getVcsCapabilities) {
       return;
     }
-    window.vault
-      .getVcsCapabilities()
-      .then((caps) => {
-        setCapabilities(caps);
-        setCreateVcs(caps.jjInstalled ? 'jj' : 'git');
-        setMountVcs(caps.jjInstalled ? 'jj' : 'git');
-      })
-      .catch(() => {
-        setCapabilities(null);
-        setCreateVcs('git');
-        setMountVcs('git');
-      });
+    setRefreshingCapabilities(true);
+    try {
+      const caps = await window.vault.getVcsCapabilities();
+      setCapabilities(caps);
+      setCreateVcs(caps.jjInstalled ? 'jj' : 'git');
+      setMountVcs(caps.jjInstalled ? 'jj' : 'git');
+    } catch {
+      setCapabilities(null);
+      setCreateVcs('git');
+      setMountVcs('git');
+    } finally {
+      setRefreshingCapabilities(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -120,8 +123,26 @@ export default function VaultManagerDialog({
     setError('');
     setTab(initialTab);
     setCreateKind('void-native');
-    loadCapabilities();
+    void loadCapabilities();
   }, [open, initialTab, loadCapabilities]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      installingTool !== null ||
+      !capabilities ||
+      (capabilities.ageAvailable && capabilities.ageSupportsPQ && capabilities.jjInstalled)
+    ) {
+      return;
+    }
+    const handleFocus = () => {
+      void loadCapabilities();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [open, installingTool, capabilities, loadCapabilities]);
 
   const handleInstallTool = async (toolId: InstallableToolId, fallbackUrl: string) => {
     if (!window.security?.installTool) {
@@ -496,6 +517,22 @@ export default function VaultManagerDialog({
                       <Button
                         size="small"
                         color="inherit"
+                        disabled={refreshingCapabilities || installingTool !== null}
+                        startIcon={
+                          refreshingCapabilities ? (
+                            <CircularProgress size={14} />
+                          ) : (
+                            <RefreshIcon fontSize="small" />
+                          )
+                        }
+                        onClick={() => void loadCapabilities()}
+                        sx={{ textTransform: 'none' }}
+                      >
+                        Refresh
+                      </Button>
+                      <Button
+                        size="small"
+                        color="inherit"
                         endIcon={<OpenInNewIcon fontSize="small" />}
                         onClick={() => window.windowControl?.openExternal(AGE_RELEASES_URL)}
                         sx={{ textTransform: 'none' }}
@@ -725,7 +762,10 @@ export default function VaultManagerDialog({
           <IdentityManagerPanel
             vaults={vaults}
             open={open && tab === 3}
-            onRecipientsChanged={onRefresh}
+            onRecipientsChanged={() => {
+              void loadCapabilities();
+              onRefresh();
+            }}
           />
         )}
       </DialogContent>

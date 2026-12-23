@@ -251,6 +251,67 @@ export function ensureManagedBinOnPath(
   return binDir;
 }
 
+export interface RefreshProcessPathDeps {
+  execCommand?: ExecCommandFn;
+  platform?: NodeJS.Platform;
+  existsSync?: (filePath: string) => boolean;
+}
+
+let inFlightPathRefresh: Promise<void> | null = null;
+
+function expandWindowsEnvVars(entry: string): string {
+  return entry.replace(/%([^%]+)%/g, (match, name: string) => {
+    const val = process.env[name];
+    return val !== undefined ? val : match;
+  });
+}
+
+function getWellKnownToolBinDirs(
+  platform: NodeJS.Platform,
+  existsSyncFn: (filePath: string) => boolean = fs.existsSync
+): string[] {
+  const home = os.homedir();
+  let candidates: string[] = [];
+
+  if (platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    candidates = [
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+      path.join(programFiles, 'Yubico', 'YubiKey Manager CLI'),
+      path.join(programFiles, 'Yubico', 'YubiKey Manager'),
+      path.join(programFilesX86, 'GnuPG', 'bin'),
+      path.join(home, 'scoop', 'shims'),
+      path.join(home, '.cargo', 'bin'),
+    ];
+  } else if (platform === 'darwin') {
+    candidates = [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.cargo', 'bin'),
+      path.join(home, 'go', 'bin'),
+    ];
+  } else {
+    candidates = [
+      '/home/linuxbrew/.linuxbrew/bin',
+      '/usr/local/bin',
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.cargo', 'bin'),
+      path.join(home, 'go', 'bin'),
+    ];
+  }
+
+  return candidates.filter((dir) => {
+    try {
+      return existsSyncFn(dir);
+    } catch {
+      return false;
+    }
+  });
+}
+
 /**
  * On Windows, reloads Machine + User PATH from the registry via PowerShell and
  * merges newly installed directories into `process.env.PATH` while keeping Void's
@@ -258,28 +319,103 @@ export function ensureManagedBinOnPath(
  */
 export async function refreshWindowsProcessPath(
   execFn: ExecCommandFn = defaultExec,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  deps?: { existsSync?: (filePath: string) => boolean }
 ): Promise<void> {
   if (platform !== 'win32') {
     return;
   }
   const managedBin = getVoidManagedBinDir(platform);
+  const fallbackDirs = getWellKnownToolBinDirs(platform, deps?.existsSync);
+  const currentEntries = (process.env.PATH || '').split(';');
   try {
     const { stdout } = await execFn(
       'powershell',
       [
+        '-NoLogo',
         '-NoProfile',
+        '-NonInteractive',
         '-Command',
         "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')",
       ],
       PATH_REFRESH_TIMEOUT_MS
     );
-    const registryEntries = stdout.trim().split(';');
-    const currentEntries = (process.env.PATH || '').split(';');
-    process.env.PATH = mergePathEntries([managedBin], [...currentEntries, ...registryEntries], platform);
+    const registryEntries = stdout
+      .trim()
+      .split(';')
+      .map((entry) => expandWindowsEnvVars(entry));
+    process.env.PATH = mergePathEntries(
+      [managedBin],
+      [...registryEntries, ...currentEntries, ...fallbackDirs],
+      platform
+    );
   } catch {
-    ensureManagedBinOnPath(platform);
+    process.env.PATH = mergePathEntries(
+      [managedBin],
+      [...currentEntries, ...fallbackDirs],
+      platform
+    );
   }
+}
+
+/**
+ * Refreshes `process.env.PATH` across platforms so externally installed CLI tools
+ * (e.g. `ykman`, `age`, `jj`, `gpg`) are discovered without restarting Void.
+ * Coalesces concurrent default calls in-flight without caching across sequential calls.
+ */
+export function refreshProcessPath(
+  deps: RefreshProcessPathDeps = {}
+): Promise<void> {
+  const hasCustomDeps = Boolean(deps.execCommand || deps.platform || deps.existsSync);
+  if (!hasCustomDeps && inFlightPathRefresh) {
+    return inFlightPathRefresh;
+  }
+
+  const run = async (): Promise<void> => {
+    const platform = deps.platform ?? process.platform;
+    const execFn = deps.execCommand ?? defaultExec;
+    const existsSyncFn = deps.existsSync ?? fs.existsSync;
+
+    if (platform === 'win32') {
+      await refreshWindowsProcessPath(execFn, platform, { existsSync: existsSyncFn });
+      return;
+    }
+
+    const managedBin = getVoidManagedBinDir(platform);
+    const sep = ':';
+    const currentEntries = (process.env.PATH || '').split(sep);
+    const wellKnownDirs = getWellKnownToolBinDirs(platform, existsSyncFn);
+
+    if (platform === 'darwin') {
+      const preferred: string[] = [managedBin];
+      for (const candidate of ['/opt/homebrew/bin', '/usr/local/bin']) {
+        if (wellKnownDirs.includes(candidate)) {
+          preferred.push(candidate);
+        }
+      }
+      process.env.PATH = mergePathEntries(
+        preferred,
+        [...currentEntries, ...wellKnownDirs],
+        platform
+      );
+      return;
+    }
+
+    process.env.PATH = mergePathEntries(
+      [managedBin],
+      [...currentEntries, ...wellKnownDirs],
+      platform
+    );
+  };
+
+  if (hasCustomDeps) {
+    return run();
+  }
+
+  inFlightPathRefresh = run().finally(() => {
+    inFlightPathRefresh = null;
+  });
+  return inFlightPathRefresh;
 }
 
 function isAllowedGithubDownloadUrl(rawUrl: string): boolean {
@@ -699,7 +835,7 @@ async function installViaBrew(
 
   try {
     await execFn('brew', [subcommand, entry.brewFormula], DEFAULT_TIMEOUT_MS);
-    ensureManagedBinOnPath(platform);
+    await refreshProcessPath({ execCommand: execFn, platform });
     return {
       ok: true,
       toolId: entry.id,
@@ -805,7 +941,7 @@ export async function installTool(
     if (hasPipx) {
       try {
         await execFn('pipx', ['install', 'yubikey-manager'], DEFAULT_TIMEOUT_MS);
-        ensureManagedBinOnPath(platform);
+        await refreshProcessPath({ execCommand: execFn, platform });
         return {
           ok: true,
           toolId,

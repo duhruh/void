@@ -9,6 +9,8 @@ import {
   getVoidManagedBinDir,
   installTool,
   isInstallableToolId,
+  refreshProcessPath,
+  refreshWindowsProcessPath,
   selectGithubReleaseAsset,
   type GitHubReleaseAsset,
 } from './toolInstaller';
@@ -343,6 +345,128 @@ describe('toolInstaller', () => {
       expect(res.ok).toBe(false);
       expect(res.error).toMatch(/not supported on win32/i);
       expect(res.fallbackUrl).toBe('https://github.com/remko/age-plugin-se/releases/latest');
+    });
+  });
+
+  describe('refreshWindowsProcessPath & refreshProcessPath', () => {
+    const origLocalAppData = process.env.LOCALAPPDATA;
+    const origProgramFiles = process.env.ProgramFiles;
+    const origProgramFilesX86 = process.env['ProgramFiles(x86)'];
+
+    afterEach(() => {
+      if (origLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = origLocalAppData;
+      if (origProgramFiles === undefined) delete process.env.ProgramFiles;
+      else process.env.ProgramFiles = origProgramFiles;
+      if (origProgramFilesX86 === undefined) delete process.env['ProgramFiles(x86)'];
+      else process.env['ProgramFiles(x86)'] = origProgramFilesX86;
+    });
+
+    it('merges Machine + User registry PATH entries, expands %VAR%, keeps managedBin first, and deduplicates case-insensitively', async () => {
+      process.env.LOCALAPPDATA = 'C:\\Users\\Test\\AppData\\Local';
+      process.env.ProgramFiles = 'C:\\Program Files';
+      process.env['ProgramFiles(x86)'] = 'C:\\Program Files (x86)';
+      process.env.PATH = 'C:\\Windows\\System32;c:\\program files\\yubico\\yubikey manager cli\\';
+
+      const managedBin = getVoidManagedBinDir('win32');
+      const execCommand = vi.fn().mockResolvedValue({
+        stdout:
+          'C:\\Program Files\\Yubico\\YubiKey Manager CLI\\;%LOCALAPPDATA%\\Microsoft\\WinGet\\Links;%UNKNOWN_VAR%\\bin\r\n',
+        stderr: '',
+      });
+
+      await refreshWindowsProcessPath(execCommand, 'win32', {
+        existsSync: () => false,
+      });
+
+      expect(execCommand).toHaveBeenCalledWith(
+        'powershell',
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')",
+        ],
+        expect.any(Number)
+      );
+
+      const parts = (process.env.PATH || '').split(';');
+      expect(parts[0]).toBe(managedBin);
+      expect(parts[1]).toBe('C:\\Program Files\\Yubico\\YubiKey Manager CLI\\');
+      expect(parts[2]).toBe('C:\\Users\\Test\\AppData\\Local\\Microsoft\\WinGet\\Links');
+      expect(parts[3]).toBe('%UNKNOWN_VAR%\\bin');
+      expect(parts[4]).toBe('C:\\Windows\\System32');
+      expect(parts).toHaveLength(5);
+    });
+
+    it('falls back to managedBin and existing well-known directories when PowerShell fails', async () => {
+      process.env.LOCALAPPDATA = 'C:\\Users\\Test\\AppData\\Local';
+      process.env.ProgramFiles = 'C:\\Program Files';
+      process.env.PATH = 'C:\\Windows\\System32';
+
+      const managedBin = getVoidManagedBinDir('win32');
+      const wingetLinks = path.join('C:\\Users\\Test\\AppData\\Local', 'Microsoft', 'WinGet', 'Links');
+      const ykmanDir = path.join('C:\\Program Files', 'Yubico', 'YubiKey Manager CLI');
+      const execCommand = vi.fn().mockRejectedValue(new Error('powershell blocked'));
+
+      await refreshWindowsProcessPath(execCommand, 'win32', {
+        existsSync: (p) => p === wingetLinks || p === ykmanDir,
+      });
+
+      const parts = (process.env.PATH || '').split(';');
+      expect(parts[0]).toBe(managedBin);
+      expect(parts).toContain('C:\\Windows\\System32');
+      expect(parts).toContain(wingetLinks);
+      expect(parts).toContain(ykmanDir);
+    });
+
+    it('refreshes PATH on win32, darwin, and linux via refreshProcessPath', async () => {
+      process.env.LOCALAPPDATA = 'C:\\Users\\Test\\AppData\\Local';
+      process.env.PATH = 'C:\\Windows\\System32';
+      const winExec = vi.fn().mockResolvedValue({
+        stdout: 'C:\\Program Files\\Yubico\\YubiKey Manager CLI\\',
+        stderr: '',
+      });
+      await refreshProcessPath({
+        platform: 'win32',
+        execCommand: winExec,
+        existsSync: () => false,
+      });
+      expect(winExec).toHaveBeenCalledTimes(1);
+      expect(process.env.PATH).toContain('C:\\Program Files\\Yubico\\YubiKey Manager CLI\\');
+
+      process.env.PATH = '/usr/bin:/bin';
+      await refreshProcessPath({
+        platform: 'darwin',
+        existsSync: (p) => p === '/opt/homebrew/bin' || p === '/usr/local/bin',
+      });
+      expect(process.env.PATH).toBe(
+        [
+          getVoidManagedBinDir('darwin'),
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          '/usr/bin',
+          '/bin',
+        ].join(':')
+      );
+
+      process.env.PATH = '/usr/bin:/bin';
+      const cargoBin = path.join(os.homedir(), '.cargo', 'bin');
+      await refreshProcessPath({
+        platform: 'linux',
+        existsSync: (p) => p === cargoBin,
+      });
+      expect(process.env.PATH).toBe(
+        [getVoidManagedBinDir('linux'), '/usr/bin', '/bin', cargoBin].join(':')
+      );
+    });
+
+    it('coalesces concurrent default refreshProcessPath calls in-flight', async () => {
+      const p1 = refreshProcessPath();
+      const p2 = refreshProcessPath();
+      expect(p1).toBe(p2);
+      await Promise.all([p1, p2]);
     });
   });
 });

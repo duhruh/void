@@ -72,6 +72,7 @@ import {
   getToolCatalog,
   installTool,
   isInstallableToolId,
+  refreshProcessPath,
 } from './toolInstaller';
 import {
   listSecrets,
@@ -761,6 +762,7 @@ function parseRecipientStrings(rawRecipients: string[] = []): RecipientInfo[] {
 }
 
 async function getVcsCapabilities(): Promise<VcsCapabilities> {
+  await refreshProcessPath();
   const [jjInstalled, ageBinary, plugins, gpgCheck, gopassVersion] = await Promise.all([
     isJjInstalled().catch(() => false),
     sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
@@ -2261,6 +2263,7 @@ function setupIpcHandlers() {
           if (request.mode === 'age-pq' && !parsedRecipient.isPostQuantum) {
             throw new Error('Post-quantum mode requires an age1pq1... or age1tagpq1... recipient.');
           }
+          await refreshProcessPath();
           outputBytes = await sharedAgeCryptoProvider.encrypt(inputBuf, [parsedRecipient]);
           const isPostQuantum = Boolean(parsedRecipient.isPostQuantum);
           const outputView = Buffer.from(
@@ -2426,10 +2429,12 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('security:harden-gpg-agent-ttl', async () => {
+    await refreshProcessPath();
     return hardenGpgAgentTtl();
   });
 
   ipcMain.handle('security:enable-pinentry-void', async () => {
+    await refreshProcessPath();
     currentConfig = {
       ...currentConfig,
       pinentry: {
@@ -2468,6 +2473,7 @@ function setupIpcHandlers() {
       if (!req || typeof req !== 'object') {
         return { ok: false, slot: 'dec' as const, policy: 'on' as const, error: 'Invalid request payload.' };
       }
+      await refreshProcessPath();
       return setYubiKeyTouchPolicy({
         policy: req.policy,
         adminPin: req.adminPin,
@@ -2484,7 +2490,11 @@ function setupIpcHandlers() {
         error: `Unknown or unsupported tool ID: ${String(toolId)}`,
       };
     }
-    return installTool(toolId);
+    const result = await installTool(toolId);
+    if (result.ok) {
+      sharedAgeCryptoProvider.clearCache();
+    }
+    return result;
   });
 
   ipcMain.handle('security:tool-catalog', async () => {
@@ -2888,7 +2898,10 @@ function setupIpcHandlers() {
         );
       }
 
-      const ageInfo = await sharedAgeCryptoProvider.detectBinary(true);
+      const ageInfo = await (async () => {
+        await refreshProcessPath();
+        return sharedAgeCryptoProvider.detectBinary(true);
+      })();
       if (!ageInfo.available) {
         throw new Error(
           'The `age` CLI binary is required to create an age-encrypted vault. Install age (v1.3+ recommended for PQ support) and try again.'
@@ -3082,6 +3095,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('vault:identities', async (): Promise<IdentityInventory> => {
+    await refreshProcessPath();
     const [binaryInfo, ageIdentities, ageHealth, plugins, gpgCheck, gpgSecretColon, posture] =
       await Promise.all([
         sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
@@ -3090,7 +3104,7 @@ function setupIpcHandlers() {
         detectAgePlugins().catch(() => []),
         openPgpCryptoProvider.checkGpg().catch(() => ({ available: false, publicKeyCount: 0, secretKeyCount: 0 })),
         execReadOnlyText('gpg', ['--list-secret-keys', '--with-colons']),
-        runSecurityPostureAudit(currentConfig).catch(() => null),
+        runSecurityPostureAudit(currentConfig, { refreshPath: async () => {} }).catch(() => null),
       ]);
 
     const touchPolicy = posture?.yubikey
@@ -3364,6 +3378,7 @@ function setupIpcHandlers() {
         return { ok: false, kind: 'primary', error: 'Invalid key generation kind.' };
       }
 
+      await refreshProcessPath();
       const ageInfo = await sharedAgeCryptoProvider.detectBinary(true);
       if (!ageInfo.available || !ageInfo.supportsPQ) {
         return {
@@ -3471,6 +3486,7 @@ function setupIpcHandlers() {
     async (_, token: string): Promise<IdentityFileInspectionResult> => {
       assertNonEmptyString(token, 'token');
       // Do NOT release the token here; the caller still needs it for preflight and migration.
+      await refreshProcessPath();
       const filePath = fileTokenStore.resolvePath(token);
       return inspectIdentityFile(filePath);
     }
@@ -3500,6 +3516,7 @@ function setupIpcHandlers() {
       }
     }
 
+    await refreshProcessPath();
     const [ageInfo, plugins] = await Promise.all([
       sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
       detectAgePlugins().catch(() => [] as AgePluginInfo[]),
@@ -3559,6 +3576,7 @@ function setupIpcHandlers() {
 
     const targetPath = assertApprovedVaultDirectory(rawTargetPath);
     const recipients = parseRecipientStrings(req.recipients || []);
+    await refreshProcessPath();
     const [ageInfo, plugins] = await Promise.all([
       sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
       detectAgePlugins().catch(() => [] as AgePluginInfo[]),
@@ -3809,10 +3827,12 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gpg:list-keys', async () => {
+    await refreshProcessPath();
     return openPgpCryptoProvider.listPublicKeys();
   });
 
   ipcMain.handle('gpg:check', async () => {
+    await refreshProcessPath();
     return openPgpCryptoProvider.checkGpg();
   });
 

@@ -187,4 +187,50 @@ describe('VaultManagerDialog', () => {
     fireEvent.mouseDown(screen.getByLabelText('Vault Format'));
     expect(screen.queryByRole('option', { name: /gopass \/ GPG/i })).not.toBeInTheDocument();
   });
+
+  it('re-checks capabilities via Refresh button and window focus when age is missing', async () => {
+    const missingAgeCaps = {
+      ...capsWithJj,
+      ageAvailable: false,
+      ageSupportsPQ: false,
+    };
+
+    vi.mocked(window.vault!.getVcsCapabilities!)
+      .mockResolvedValueOnce(missingAgeCaps)
+      .mockResolvedValueOnce(missingAgeCaps)
+      .mockResolvedValueOnce(capsWithJj);
+
+    render(
+      <VaultManagerDialog
+        open={true}
+        onClose={vi.fn()}
+        vaults={sampleVaults}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onStartMigration={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Create New Vault' }));
+    expect(
+      await screen.findByText(/age is required to create Void Native or Age Git vaults/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => {
+      expect(window.vault?.getVcsCapabilities).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.getByText(/age is required to create Void Native or Age Git vaults/i)
+    ).toBeInTheDocument();
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => {
+      expect(window.vault?.getVcsCapabilities).toHaveBeenCalledTimes(3);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/age is required to create Void Native or Age Git vaults/i)
+      ).not.toBeInTheDocument();
+    });
+  });
 });

@@ -439,4 +439,52 @@ describe('MigrationWizardModal', () => {
       expect(window.security?.installTool).toHaveBeenCalledWith('age');
     });
   });
+
+  it('re-checks capabilities via Refresh button and window focus when age is missing', async () => {
+    const missingCaps = {
+      jjInstalled: true,
+      defaultVcs: 'jj' as const,
+      ageAvailable: false,
+      ageSupportsPQ: false,
+      gopassAvailable: true,
+      gpgAvailable: true,
+      plugins: [],
+    };
+    const readyCaps = {
+      ...missingCaps,
+      ageAvailable: true,
+      ageVersion: '1.4.0',
+      ageSupportsPQ: true,
+    };
+
+    vi.mocked(window.vault!.getVcsCapabilities!)
+      .mockResolvedValueOnce(missingCaps)
+      .mockResolvedValueOnce(missingCaps)
+      .mockResolvedValueOnce(readyCaps);
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    expect(await screen.findByText(/age is required to migrate to an Age PQ vault/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => {
+      expect(window.vault?.getVcsCapabilities).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByText(/age is required to migrate to an Age PQ vault/i)).toBeInTheDocument();
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => {
+      expect(window.vault?.getVcsCapabilities).toHaveBeenCalledTimes(3);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/age is required to migrate to an Age PQ vault/i)).not.toBeInTheDocument();
+    });
+  });
 });

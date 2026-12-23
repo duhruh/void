@@ -779,7 +779,7 @@ export class AgeCryptoProvider implements CryptoProvider {
       available: false,
       supportsPQ: false,
     };
-    this.cachedBinaryInfo = missing;
+    this.cachedBinaryInfo = null;
     return missing;
   }
 
