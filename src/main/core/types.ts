@@ -100,7 +100,7 @@ export interface SyncResult {
 
 /**
  * Non-secret vault mount configuration persisted in config.json.
- * NEVER store secrets, private keys, or passphrases in VaultConfig.
+ * NEVER store raw `AGE-SECRET-KEY-*` private keys, secrets, or passphrases in VaultConfig.
  */
 export interface VaultConfig {
   id: string;
@@ -113,6 +113,9 @@ export interface VaultConfig {
   autoSyncOnWrite?: boolean;
   legacyExecutablePath?: string;
   legacyStoreAlias?: string;
+  identityPaths?: string[];
+  pluginIdentities?: string[];
+  needsRotation?: boolean;
 }
 
 export interface VaultDescriptor {
@@ -184,6 +187,11 @@ export interface VcsSyncAdapter {
   commit(repoPath: string, message: string): Promise<void>;
   sync(repoPath: string): Promise<SyncResult>;
   status(repoPath: string): Promise<VcsStatus>;
+  readFileAtRevision?(
+    repoPath: string,
+    revision: 'base' | 'local' | 'remote',
+    relativePath: string
+  ): Promise<Uint8Array | null>;
 }
 
 export interface ParsedVaultHandle {

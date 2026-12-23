@@ -93,16 +93,45 @@ describe('Preload Bridge', () => {
       await gopassExposed.listSecrets();
       await gopassExposed.listSecrets();
       expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:list');
-      expect(
-        warnSpy.mock.calls.filter(([msg]) => String(msg).includes('window.gopass.listSecrets'))
-      ).toHaveLength(1);
+      const listSecretsWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.listSecrets')
+      );
+      expect(listSecretsWarns).toHaveLength(1);
+      expect(String(listSecretsWarns[0][0])).toContain('migrate to window.vault.*');
+
+      await gopassExposed.listMounts();
+      const mountWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.listMounts')
+      );
+      expect(mountWarns).toHaveLength(1);
+      expect(String(mountWarns[0][0])).toContain('window.vault.listVaults() / multi-vault management');
+      expect(String(mountWarns[0][0])).not.toContain('migrate to window.vault.*');
+
+      await gopassExposed.getUpdateStatus();
+      const updateWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.getUpdateStatus')
+      );
+      expect(updateWarns).toHaveLength(1);
+      expect(String(updateWarns[0][0])).toContain('legacy namespace; will move to a dedicated updater API');
+      expect(String(updateWarns[0][0])).not.toContain('migrate to window.vault.*');
+
+      await gopassExposed.readBinarySecret('bin/a');
+      const binaryWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.readBinarySecret')
+      );
+      expect(binaryWarns).toHaveLength(1);
+      expect(String(binaryWarns[0][0])).toContain('legacy gopass binary API; will move to window.vault streaming API');
+      expect(String(binaryWarns[0][0])).not.toContain('migrate to window.vault.*');
 
       await gpgExposed.check();
       await gpgExposed.check();
       expect(ipcRenderer.invoke).toHaveBeenCalledWith('gpg:check');
-      expect(
-        warnSpy.mock.calls.filter(([msg]) => String(msg).includes('window.gpg.check'))
-      ).toHaveLength(1);
+      const gpgWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gpg.check')
+      );
+      expect(gpgWarns).toHaveLength(1);
+      expect(String(gpgWarns[0][0])).toContain('migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process');
+      expect(String(gpgWarns[0][0])).not.toContain('migrate to window.vault.*');
     } finally {
       warnSpy.mockRestore();
     }

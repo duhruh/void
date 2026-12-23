@@ -122,10 +122,43 @@ describe('VaultRegistry', () => {
   it('rejects invalid vault IDs at registration time', () => {
     const registry = new VaultRegistry();
     expect(() => registry.register(makeMockBackend(''))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('.'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('..'))).toThrow(VaultError);
     expect(() => registry.register(makeMockBackend('bad/id'))).toThrow(VaultError);
     expect(() => registry.register(makeMockBackend('bad\\id'))).toThrow(VaultError);
-    expect(() => registry.register(makeMockBackend('..'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad:id'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad?id'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad#id'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad\nid'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad\x00id'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad%2fid'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('bad%252fid'))).toThrow(VaultError);
+    expect(() => registry.register(makeMockBackend('%E0%A4%A'))).toThrow(VaultError);
     expect(() => registry.register(makeMockBackend('has space'))).toThrow(VaultError);
+  });
+
+  it('purges volatile state on unmount/unregister and isolates purge errors', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const registry = new VaultRegistry();
+
+    const healthy = makeMockBackend('healthy');
+    const failing = makeMockBackend('failing', {
+      purgeVolatileState: vi.fn(() => {
+        throw new Error('unmount purge boom');
+      }),
+    });
+    registry.register(healthy);
+    registry.register(failing);
+
+    expect(registry.unmount('healthy')).toBe(true);
+    expect(healthy.purgeVolatileState).toHaveBeenCalledTimes(1);
+
+    expect(() => registry.unregister('failing')).not.toThrow();
+    expect(failing.purgeVolatileState).toHaveBeenCalledTimes(1);
+    expect(registry.has('failing')).toBe(false);
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+
+    consoleErrorSpy.mockRestore();
   });
 
   it('parses, formats, and resolves void:// handles while rejecting invalid schemes and traversal', () => {
@@ -155,11 +188,23 @@ describe('VaultRegistry', () => {
       'void://work/foo/../bar',
       'void://work/foo/./bar',
       'void://work/foo/%2e%2e/bar',
+      'void://work/foo/%252e%252e/bar',
+      'void://work/foo/%25252e%25252e/bar',
+      'void://work/foo/%2525252e%2525252e/bar',
       'void://work/foo/..%2fbar',
+      'void://work/foo/a%252fb',
+      'void://work/foo/%E0%A4%A/bar',
+      'void://work/foo:bar',
+      'void://work/foo?query=1',
+      'void://work/foo#frag',
       'void://work/foo\\..\\bar',
       'void://work//double',
       'void://../secret',
+      'void://%2e%2e/secret',
+      'void://work:1/secret',
       'void://work/null\0byte',
+      'void://work/ctrl\nchar',
+      'void://work/ctrl%0achar',
     ];
     for (const handle of badHandles) {
       expect(() => registry.parseHandle(handle), `Expected failure for ${handle}`).toThrow(VaultError);
@@ -206,6 +251,29 @@ describe('VaultRegistry', () => {
 
     const recipients = await registry.getRecipients('work');
     expect(recipients).toEqual([{ id: 'age1example', kind: 'age-pq', isPostQuantum: true }]);
+  });
+
+  it('always recomputes canonical handle in getEntry instead of trusting backend handle', async () => {
+    const registry = new VaultRegistry();
+    const spoofed = makeMockBackend('work', {
+      get: vi.fn(async () => ({
+        id: 'e1',
+        path: 'github/alice',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        secret: 'pw',
+        metadata: {},
+        body: '',
+        handle: 'void://other-vault/spoofed',
+      })),
+    });
+    registry.register(spoofed);
+
+    const entry = await registry.getEntry('work', 'e1');
+    expect(entry.vaultId).toBe('work');
+    expect(entry.handle).toBe('void://work/github/alice');
   });
 
   it('enforces readOnly policy on mutations and binary writes', async () => {

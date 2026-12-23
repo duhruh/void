@@ -18,11 +18,47 @@ import type {
 
 const warnedDeprecations = new Set<string>();
 
+const DEPRECATION_REPLACEMENTS: Record<string, string> = {
+  'gopass.listSecrets': 'migrate to window.vault.*',
+  'gopass.showSecret': 'migrate to window.vault.*',
+  'gopass.insertSecret': 'migrate to window.vault.*',
+  'gopass.quickCreateSecret': 'migrate to window.vault.*',
+  'gopass.deleteSecret': 'migrate to window.vault.*',
+  'gopass.syncSecrets': 'migrate to window.vault.*',
+  'gopass.pwgen': 'migrate to window.vault.*',
+  'gopass.listMounts': 'migrate to window.vault.listVaults() / multi-vault management',
+  'gopass.addMount': 'migrate to window.vault.listVaults() / multi-vault management',
+  'gopass.removeMount': 'migrate to window.vault.listVaults() / multi-vault management',
+  'gopass.readBinarySecret': 'legacy gopass binary API; will move to window.vault streaming API',
+  'gopass.importBinarySecret': 'legacy gopass binary API; will move to window.vault streaming API',
+  'gopass.exportBinarySecret': 'legacy gopass binary API; will move to window.vault streaming API',
+  'gopass.getVersion': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.checkForUpdates': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.getUpdateStatus': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.downloadUpdate': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.applyUpdate': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.installUpdate': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.previewUpdateSplash': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.onUpdateStatus': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.onUpdateProgress': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.onSecretsChanged': 'legacy namespace; will move to window.vault event API',
+  'gpg.check': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.listKeys': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.sign': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.signDetached': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.encrypt': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+};
+
 function warnDeprecated(api: 'gopass' | 'gpg', method: string): void {
   const key = `${api}.${method}`;
   if (warnedDeprecations.has(key)) return;
   warnedDeprecations.add(key);
-  console.warn(`[deprecated] window.${api}.${method} is deprecated; migrate to window.vault.*`);
+  const guidance =
+    DEPRECATION_REPLACEMENTS[key] ??
+    (api === 'gpg'
+      ? 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process'
+      : 'legacy namespace; slated for migration');
+  console.warn(`[deprecated] window.${api}.${method} is deprecated; ${guidance}`);
 }
 
 contextBridge.exposeInMainWorld('gopass', {

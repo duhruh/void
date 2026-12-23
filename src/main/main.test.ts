@@ -670,4 +670,99 @@ describe('Main Process Entry', () => {
     expect(await listVaults!({})).toEqual([]);
     expect(await listEntries!({})).toEqual([]);
   });
+
+  it('validates runtime arguments on vault:* IPC handlers and checks sender access context', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+    const listEntries = handlers.get('vault:list')!;
+    const getEntry = handlers.get('vault:get')!;
+    const putEntry = handlers.get('vault:put')!;
+    const deleteEntry = handlers.get('vault:delete')!;
+    const syncVault = handlers.get('vault:sync')!;
+    const getRecipients = handlers.get('vault:recipients')!;
+    const pwgen = handlers.get('vault:pwgen')!;
+
+    await expect(listEntries({}, 123 as any)).rejects.toThrow(/Invalid vaultId/i);
+    await expect(syncVault({}, {} as any)).rejects.toThrow(/Invalid vaultId/i);
+    await expect(getRecipients({}, '')).rejects.toThrow(/Invalid vaultId/i);
+    await expect(getRecipients({}, 42 as any)).rejects.toThrow(/Invalid vaultId/i);
+    await expect(getEntry({}, 42 as any, 'e1')).rejects.toThrow(/Invalid vaultId/i);
+    await expect(getEntry({}, 'default', '')).rejects.toThrow(/Invalid entry id/i);
+    await expect(deleteEntry({}, 'default', null as any)).rejects.toThrow(/Invalid entry id/i);
+    await expect(putEntry({}, '', { id: 'e1', path: 'a/b', type: 'login' })).rejects.toThrow(/Invalid vaultId/i);
+    await expect(putEntry({}, 'default', null as any)).rejects.toThrow(/Invalid vault entry/i);
+    await expect(putEntry({}, 'default', [] as any)).rejects.toThrow(/Invalid vault entry/i);
+    await expect(putEntry({}, 'default', { id: '', path: 'a/b', type: 'login' })).rejects.toThrow(/Invalid entry\.id/i);
+    await expect(putEntry({}, 'default', { id: 'e1', path: '', type: 'login' })).rejects.toThrow(/Invalid entry\.path/i);
+    await expect(putEntry({}, 'default', { id: 'e1', path: 'a/b', type: 'bogus' })).rejects.toThrow(/Invalid entry\.type/i);
+    await expect(pwgen({}, 12345 as any)).rejects.toThrow(/Invalid argsStr/i);
+
+    // Verify AccessContext passed to VaultRegistry for trusted vs unknown/untrusted callers
+    const { VaultRegistry } = await import('./core/vaultRegistry');
+    const getEntrySpy = vi.spyOn(VaultRegistry.prototype, 'getEntry').mockResolvedValue({
+      id: 'e1',
+      path: 'a/b',
+      type: 'login',
+      tags: [],
+      updatedAt: 1,
+      brokerable: false,
+      secret: 's',
+      metadata: {},
+      body: '',
+    });
+
+    try {
+      const dashboardWin = vi.mocked(BrowserWindow).mock.results[2].value;
+      vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(dashboardWin);
+      await getEntry(
+        { sender: {}, senderFrame: { url: 'file:///app/dist/index.html#/dashboard' } },
+        'default',
+        'e1'
+      );
+      expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
+        caller: 'dashboard',
+        userInitiated: true,
+      });
+
+      // Dev server localhost URL is trusted when not packaged
+      vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(dashboardWin);
+      await getEntry(
+        { sender: {}, senderFrame: { url: 'http://localhost:5173/#/dashboard' } },
+        'default',
+        'e1'
+      );
+      expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
+        caller: 'dashboard',
+        userInitiated: true,
+      });
+
+      // Untrusted frame URL marks userInitiated: false
+      vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(dashboardWin);
+      await getEntry(
+        { sender: {}, senderFrame: { url: 'https://evil.example/payload' } },
+        'default',
+        'e1'
+      );
+      expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
+        caller: 'dashboard',
+        userInitiated: false,
+      });
+
+      // Missing event sender marks caller: 'unknown', userInitiated: false
+      await getEntry({}, 'default', 'e1');
+      expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
+        caller: 'unknown',
+        userInitiated: false,
+      });
+
+      // will-quit also purges VaultRegistry volatile state
+      const purgeSpy = vi.spyOn(VaultRegistry.prototype, 'purgeAllVolatileState');
+      const willQuitHandler = vi.mocked(app.on).mock.calls.find(([evt]) => evt === 'will-quit')?.[1];
+      expect(willQuitHandler).toBeDefined();
+      willQuitHandler!();
+      expect(purgeSpy).toHaveBeenCalledTimes(1);
+      purgeSpy.mockRestore();
+    } finally {
+      getEntrySpy.mockRestore();
+    }
+  });
 });

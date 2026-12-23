@@ -28,24 +28,80 @@ interface RegisteredVault {
   path?: string;
 }
 
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
+const MAX_URI_DECODE_PASSES = 3;
+
+function decodeIteratively(
+  value: string,
+  errorCode: string,
+  contextLabel: string,
+  onDecoded: (decoded: string) => void
+): void {
+  let current = value;
+  for (let pass = 0; pass < MAX_URI_DECODE_PASSES; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch (err) {
+      throw new VaultError(`Malformed URI encoding in ${contextLabel}: ${value}`, errorCode, err);
+    }
+    if (next === current) {
+      return;
+    }
+    onDecoded(next);
+    current = next;
+  }
+  try {
+    if (decodeURIComponent(current) !== current) {
+      throw new VaultError(`Excessive URI encoding in ${contextLabel}: ${value}`, errorCode);
+    }
+  } catch (err) {
+    if (err instanceof VaultError) {
+      throw err;
+    }
+    throw new VaultError(`Malformed URI encoding in ${contextLabel}: ${value}`, errorCode, err);
+  }
+}
+
+function isInvalidVaultIdValue(value: string): boolean {
+  return (
+    value.length === 0 ||
+    value === '.' ||
+    value === '..' ||
+    /[\s/\\:?#]/.test(value) ||
+    CONTROL_CHAR_PATTERN.test(value)
+  );
+}
+
 function validateVaultId(vaultId: string): void {
   if (typeof vaultId !== 'string' || vaultId.length === 0) {
     throw new VaultError('Vault ID must be a non-empty string.', 'INVALID_VAULT_ID');
   }
-  if (
-    vaultId === '.' ||
-    vaultId === '..' ||
-    /[\s/\\?#\0]/.test(vaultId)
-  ) {
+  if (isInvalidVaultIdValue(vaultId)) {
     throw new VaultError(`Invalid vault ID: ${vaultId}`, 'INVALID_VAULT_ID');
   }
+  decodeIteratively(vaultId, 'INVALID_VAULT_ID', 'vault ID', (decoded) => {
+    if (isInvalidVaultIdValue(decoded)) {
+      throw new VaultError(`Invalid vault ID: ${vaultId}`, 'INVALID_VAULT_ID');
+    }
+  });
+}
+
+function isInvalidSegmentValue(segment: string): boolean {
+  return (
+    segment.length === 0 ||
+    segment === '.' ||
+    segment === '..' ||
+    /[/\\:?#]/.test(segment) ||
+    CONTROL_CHAR_PATTERN.test(segment)
+  );
 }
 
 function validateEntryPath(entryPath: string): void {
   if (typeof entryPath !== 'string' || entryPath.length === 0) {
     throw new VaultError('Entry path must be a non-empty string.', 'INVALID_HANDLE');
   }
-  if (entryPath.includes('\0') || entryPath.includes('\\')) {
+  if (/[\\:?#]/.test(entryPath) || CONTROL_CHAR_PATTERN.test(entryPath)) {
     throw new VaultError(`Invalid characters in entry path: ${entryPath}`, 'INVALID_HANDLE');
   }
   if (entryPath.startsWith('/') || entryPath.endsWith('/')) {
@@ -53,26 +109,14 @@ function validateEntryPath(entryPath: string): void {
   }
   const segments = entryPath.split('/');
   for (const segment of segments) {
-    if (segment.length === 0 || segment === '.' || segment === '..') {
+    if (isInvalidSegmentValue(segment)) {
       throw new VaultError(`Invalid path segment in entry path: ${entryPath}`, 'INVALID_HANDLE');
     }
-    try {
-      const decoded = decodeURIComponent(segment);
-      if (
-        decoded === '.' ||
-        decoded === '..' ||
-        decoded.includes('/') ||
-        decoded.includes('\\') ||
-        decoded.includes('\0')
-      ) {
+    decodeIteratively(segment, 'INVALID_HANDLE', 'entry path', (decoded) => {
+      if (isInvalidSegmentValue(decoded)) {
         throw new VaultError(`Path traversal detected in entry path: ${entryPath}`, 'INVALID_HANDLE');
       }
-    } catch (err) {
-      if (err instanceof VaultError) {
-        throw err;
-      }
-      throw new VaultError(`Malformed URI encoding in entry path: ${entryPath}`, 'INVALID_HANDLE', err);
-    }
+    });
   }
 }
 
@@ -98,12 +142,23 @@ export class VaultRegistry {
   }
 
   unregister(vaultId: string): boolean {
-    const removed = this.vaults.delete(vaultId);
-    if (removed && this.defaultVaultId === vaultId) {
+    const record = this.vaults.get(vaultId);
+    if (!record) {
+      return false;
+    }
+    this.vaults.delete(vaultId);
+    if (this.defaultVaultId === vaultId) {
       const next = this.vaults.keys().next();
       this.defaultVaultId = next.done ? null : next.value;
     }
-    return removed;
+    if (typeof record.backend.purgeVolatileState === 'function') {
+      try {
+        record.backend.purgeVolatileState();
+      } catch (err) {
+        console.error(`Failed to purge volatile state for vault '${vaultId}' on unregister:`, err);
+      }
+    }
+    return true;
   }
 
   unmount(vaultId: string): boolean {
@@ -209,7 +264,7 @@ export class VaultRegistry {
     return {
       ...entry,
       vaultId,
-      handle: entry.handle ?? this.tryFormatHandle(vaultId, entry.path || entry.id),
+      handle: this.tryFormatHandle(vaultId, entry.path || entry.id),
     };
   }
 
