@@ -103,7 +103,7 @@ func Listen(endpoint string) (Listener, error) {
 	}
 
 	dir := filepath.Dir(endpoint)
-	if err := VerifySecureSocketDir(dir); err != nil {
+	if err := EnsureSecureSocketDir(dir); err != nil {
 		return nil, err
 	}
 
