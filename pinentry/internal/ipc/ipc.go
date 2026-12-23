@@ -109,18 +109,36 @@ func DeriveWindowsEphemeralPipeName(pid int, randHex string) string {
 	return fmt.Sprintf(`\\.\pipe\void-gatekeeper-ephemeral-%d-%s`, pid, randHex)
 }
 
+// MaxUnixSocketDirLen caps the Unix socket runtime directory length so socket paths
+// stay well under macOS's 104-byte sockaddr_un.sun_path limit (103 chars + NUL).
+const MaxUnixSocketDirLen = 64
+
 // DeriveUnixSocketDir returns the runtime directory for the Gatekeeper Unix socket.
+// When the candidate directory exceeds MaxUnixSocketDirLen (e.g. macOS /var/folders/.../T),
+// it falls back to /tmp/void-gk-<uid>.
 func DeriveUnixSocketDir(xdgRuntimeDir string, tempDir string, uid int) string {
+	var dir string
 	if strings.TrimSpace(xdgRuntimeDir) != "" {
-		return filepath.Join(xdgRuntimeDir, "void-gatekeeper")
+		dir = filepath.Join(strings.TrimSpace(xdgRuntimeDir), "void-gatekeeper")
+	} else {
+		dir = filepath.Join(tempDir, fmt.Sprintf("void-gatekeeper-%d", uid))
 	}
-	return filepath.Join(tempDir, fmt.Sprintf("void-gatekeeper-%d", uid))
+	if len(dir) > MaxUnixSocketDirLen {
+		return filepath.Join("/tmp", fmt.Sprintf("void-gk-%d", uid))
+	}
+	return dir
 }
 
 // DeriveUnixSocketPath returns the runtime dir and deterministic socket path for Unix systems.
 func DeriveUnixSocketPath(xdgRuntimeDir string, tempDir string, uid int) (string, string) {
 	dir := DeriveUnixSocketDir(xdgRuntimeDir, tempDir, uid)
 	return dir, filepath.Join(dir, "gatekeeper.sock")
+}
+
+// DeriveUnixEphemeralSocketPath returns a short ephemeral Unix socket path for --pinentry-only mode.
+func DeriveUnixEphemeralSocketPath(xdgRuntimeDir string, tempDir string, uid int, pid int, randHex string) string {
+	dir := DeriveUnixSocketDir(xdgRuntimeDir, tempDir, uid)
+	return filepath.Join(dir, fmt.Sprintf("gk-%d-%s.sock", pid, randHex))
 }
 
 // RandomHex returns n random bytes hex-encoded (2*n characters).

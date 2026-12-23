@@ -46,6 +46,21 @@ func TestEndpointDerivation(t *testing.T) {
 	if sock2 != filepath.Join(dir2, "gatekeeper.sock") {
 		t.Fatalf("unexpected fallback socket path: %s", sock2)
 	}
+
+	// Long macOS /var/folders/.../T temp dirs must fall back to /tmp/void-gk-<uid>
+	// so socket paths stay well below macOS's 104-byte sockaddr_un.sun_path limit.
+	macTmp := "/var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T"
+	macDir, macSock := DeriveUnixSocketPath("", macTmp, 501)
+	if macDir != filepath.Join("/tmp", "void-gk-501") {
+		t.Fatalf("expected short macOS fallback dir, got %s", macDir)
+	}
+	if len(macSock) > 100 {
+		t.Fatalf("expected macOS default socket path <= 100 bytes, got %d (%s)", len(macSock), macSock)
+	}
+	macEph := DeriveUnixEphemeralSocketPath("", macTmp, 501, 123456, "abcdef01")
+	if !strings.HasPrefix(macEph, macDir) || len(macEph) > 100 {
+		t.Fatalf("expected macOS ephemeral socket path in %s with len <= 100, got %d (%s)", macDir, len(macEph), macEph)
+	}
 }
 
 func TestFramingAndOversizedRejection(t *testing.T) {

@@ -5,12 +5,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { GatekeeperAuditEvent, GatekeeperServer } from './gatekeeperServer';
 import { PinentryServer } from '../pinentryServer';
 
+import { getEphemeralGatekeeperEndpointPath } from './ipcTransport';
+
 function makeTestEndpoint(): string {
-  const rand = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
   if (process.platform === 'win32') {
+    const rand = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
     return `\\\\.\\pipe\\void-gatekeeper-srv-${rand}`;
   }
-  return path.join(os.tmpdir(), `void-gatekeeper-${process.geteuid?.() ?? 0}`, `srv-${rand}.sock`);
+  return getEphemeralGatekeeperEndpointPath();
 }
 
 function sendJson(endpoint: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {

@@ -19,8 +19,13 @@ func DefaultEndpoint() (string, error) {
 
 // EphemeralEndpoint returns a unique ephemeral Unix domain socket path inside the secure runtime dir.
 func EphemeralEndpoint() (string, error) {
-	dir := DeriveUnixSocketDir(os.Getenv("XDG_RUNTIME_DIR"), os.TempDir(), os.Geteuid())
-	return filepath.Join(dir, fmt.Sprintf("gatekeeper-%d-%s.sock", os.Getpid(), RandomHex(8))), nil
+	return DeriveUnixEphemeralSocketPath(
+		os.Getenv("XDG_RUNTIME_DIR"),
+		os.TempDir(),
+		os.Geteuid(),
+		os.Getpid(),
+		RandomHex(4),
+	), nil
 }
 
 // VerifySecureSocketDir verifies that an existing socket directory is not a symlink,
