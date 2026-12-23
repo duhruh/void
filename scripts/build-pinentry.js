@@ -22,29 +22,36 @@ function getTargets() {
   }
 }
 
+const binaries = [
+  { name: 'pinentry-void', pkg: '.' },
+  { name: 'void-gatekeeper-ipc', pkg: './cmd/gatekeeper-ipc' },
+];
+
 for (const target of getTargets()) {
   const outDir = path.join(outRoot, target.dir);
   fs.mkdirSync(outDir, { recursive: true });
-  const outFile = path.join(outDir, `pinentry-void${target.ext}`);
 
-  const ldflagsParts = ['-s', '-w', `-X main.Version=${version}`];
-  if (target.goos === 'windows') {
-    ldflagsParts.push('-H=windowsgui');
-  }
-
-  console.log(`Building pinentry-void for ${target.goos}/${target.goarch} -> ${path.relative(rootDir, outFile)}`);
-  execFileSync(
-    'go',
-    ['build', '-trimpath', '-ldflags', ldflagsParts.join(' '), '-o', outFile, '.'],
-    {
-      cwd: pinentryDir,
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        CGO_ENABLED: '0',
-        GOOS: target.goos,
-        GOARCH: target.goarch,
-      },
+  for (const bin of binaries) {
+    const outFile = path.join(outDir, `${bin.name}${target.ext}`);
+    const ldflagsParts = ['-s', '-w', `-X main.Version=${version}`];
+    if (target.goos === 'windows') {
+      ldflagsParts.push('-H=windowsgui');
     }
-  );
+
+    console.log(`Building ${bin.name} for ${target.goos}/${target.goarch} -> ${path.relative(rootDir, outFile)}`);
+    execFileSync(
+      'go',
+      ['build', '-trimpath', '-ldflags', ldflagsParts.join(' '), '-o', outFile, bin.pkg],
+      {
+        cwd: pinentryDir,
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          CGO_ENABLED: '0',
+          GOOS: target.goos,
+          GOARCH: target.goarch,
+        },
+      }
+    );
+  }
 }

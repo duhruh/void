@@ -34,6 +34,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('gpg', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('fileTokens', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('pinentry', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('gatekeeper', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('security', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('voidDrop', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
@@ -318,6 +319,61 @@ describe('Preload Bridge', () => {
 
     await pinentryExposed.testPrompt();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('pinentry:test');
+  });
+
+  it('should route gatekeeper methods and listeners to ipcRenderer', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const gatekeeperExposed = mockCalls.find(call => call[0] === 'gatekeeper')?.[1] as any;
+    expect(gatekeeperExposed).toBeDefined();
+
+    const unsubPrompt = gatekeeperExposed.onPrompt(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('gatekeeper:prompt', expect.any(Function));
+    unsubPrompt();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('gatekeeper:prompt', expect.any(Function));
+
+    const unsubDismiss = gatekeeperExposed.onDismiss(vi.fn());
+    expect(ipcRenderer.on).toHaveBeenCalledWith('gatekeeper:dismiss', expect.any(Function));
+    unsubDismiss();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('gatekeeper:dismiss', expect.any(Function));
+
+    await gatekeeperExposed.getActivePrompt();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gatekeeper:get-active');
+
+    await gatekeeperExposed.resize(480);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gatekeeper:resize', 480);
+
+    await gatekeeperExposed.respond({ id: 'p1', ok: true, decision: 'approved' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gatekeeper:respond', {
+      id: 'p1',
+      ok: true,
+      decision: 'approved',
+    });
+
+    await gatekeeperExposed.getStatus();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gatekeeper:status');
+
+    await gatekeeperExposed.testPrompt();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gatekeeper:test');
+
+    const bioPayload = { reason: 'Unlock vault', mechanism: 'windows-hello' };
+    await gatekeeperExposed.requestBiometric(bioPayload);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gatekeeper:request-biometric', bioPayload);
+
+    const consentPayload = {
+      targetHandle: 'void://prod/token',
+      allowedHosts: ['api.example.com'],
+      injectMode: 'http_header',
+      requestedTtlSeconds: 300,
+    };
+    const caller = { pid: 1234, verified: true, transport: 'named-pipe' };
+    await gatekeeperExposed.requestAgentConsent(consentPayload, caller);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(
+      'gatekeeper:request-agent-consent',
+      consentPayload,
+      caller
+    );
   });
 
   it('should route security methods to ipcRenderer.invoke', async () => {

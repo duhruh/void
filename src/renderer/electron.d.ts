@@ -3,6 +3,13 @@ import type { AppConfig, VoidDropRecord } from '../main/config';
 import type { VoidDropConsumeResult } from '../main/voidDropStore';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
+import type {
+  AgentConsentPromptPayload,
+  BiometricPromptPayload,
+  CallerAttribution,
+  GatekeeperPromptRequest,
+  GatekeeperPromptResponse,
+} from '../main/gatekeeper/types';
 import type { SecurityPostureReport } from '../main/securityPosture';
 import type {
   HardenGpgAgentTtlResult,
@@ -164,6 +171,20 @@ declare global {
       respond(response: PinentryResponse): Promise<void>;
       getStatus(): Promise<PinentryStatus>;
       testPrompt(): Promise<{ ok: boolean; error?: string }>;
+    };
+    gatekeeper?: {
+      onPrompt(callback: (req: GatekeeperPromptRequest) => void): () => void;
+      onDismiss(callback: (payload: { id?: string }) => void): () => void;
+      getActivePrompt(): Promise<GatekeeperPromptRequest | null>;
+      resize?(height: number): Promise<void>;
+      respond(response: GatekeeperPromptResponse): Promise<void>;
+      getStatus(): Promise<PinentryStatus>;
+      testPrompt(): Promise<{ ok: boolean; error?: string }>;
+      requestBiometric(payload: BiometricPromptPayload): Promise<GatekeeperPromptResponse>;
+      requestAgentConsent(
+        payload: AgentConsentPromptPayload,
+        caller?: CallerAttribution
+      ): Promise<GatekeeperPromptResponse>;
     };
     security?: {
       getPostureAudit(): Promise<SecurityPostureReport>;

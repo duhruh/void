@@ -72,13 +72,28 @@ vi.mock('./gopass', () => {
   };
 });
 
-// Mock pinentry modules
-vi.mock('./pinentryServer', () => {
+// Mock Gatekeeper / pinentry modules
+const mockGatekeeperStart = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockGatekeeperStop = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockGatekeeperCtor = vi.hoisted(() =>
+  vi.fn().mockImplementation(() => ({
+    start: mockGatekeeperStart,
+    stop: mockGatekeeperStop,
+    getEndpoint: vi.fn().mockReturnValue('\\\\.\\pipe\\void-gatekeeper-mock'),
+    getTransportKind: vi.fn().mockReturnValue('native-bridge'),
+  }))
+);
+const mockCleanupLegacyRuntime = vi.hoisted(() => vi.fn().mockReturnValue(false));
+
+vi.mock('./gatekeeper/gatekeeperServer', () => {
   return {
-    PinentryServer: vi.fn().mockImplementation(() => ({
-      start: vi.fn().mockResolvedValue(undefined),
-      stop: vi.fn().mockResolvedValue(undefined),
-    })),
+    GatekeeperServer: mockGatekeeperCtor,
+  };
+});
+
+vi.mock('./gatekeeper/ipcTransport', () => {
+  return {
+    getGatekeeperEndpointPath: vi.fn().mockReturnValue('\\\\.\\pipe\\void-gatekeeper-mock'),
   };
 });
 
@@ -87,7 +102,8 @@ vi.mock('./pinentryInstaller', () => {
     reconcilePinentry: vi.fn().mockResolvedValue({ configChanged: false, reloadedAgent: false, status: {} }),
     getPinentryStatus: vi.fn().mockResolvedValue({}),
     testPinentry: vi.fn().mockResolvedValue({ ok: true }),
-    getPinentryRuntimePath: vi.fn().mockReturnValue('/mock/pinentry-runtime.json'),
+    getBundledGatekeeperIpcPath: vi.fn().mockReturnValue('/mock/bin/void-gatekeeper-ipc'),
+    cleanupLegacyPinentryRuntimeFile: mockCleanupLegacyRuntime,
   };
 });
 
@@ -110,6 +126,7 @@ vi.mock('electron', () => {
     once: vi.fn(),
     hide: vi.fn(),
     show: vi.fn(),
+    showInactive: vi.fn(),
     isVisible: vi.fn().mockReturnValue(true),
     moveTop: vi.fn(),
     focus: vi.fn(),
@@ -218,6 +235,10 @@ vi.mock('electron', () => {
     shell: {
       openExternal: vi.fn().mockResolvedValue(undefined),
     },
+    systemPreferences: {
+      canPromptTouchID: vi.fn().mockReturnValue(false),
+      promptTouchID: vi.fn().mockResolvedValue(undefined),
+    },
   };
 });
 
@@ -283,6 +304,13 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:respond', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:status', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('pinentry:test', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:get-active', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:resize', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:respond', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:status', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:test', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:request-biometric', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gatekeeper:request-agent-consent', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('security:posture-audit', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:check', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:update:status', expect.any(Function));
@@ -1066,5 +1094,148 @@ describe('Main Process Entry', () => {
     expect(exportResult.filePath).toBe(exportFilePath);
 
     await fs.promises.rm(exportFilePath, { force: true });
+  });
+
+  it('enforces contentProtection on Gatekeeper, uses showInactive for agent-consent, and audits decision with verified caller', async () => {
+    const { handlers } = await bootMainAndGetHandlers();
+    const gatekeeperWin = vi.mocked(BrowserWindow).mock.results[4].value;
+
+    // Unconditionally protected even when developer screenshot toggle is enabled
+    const baseCfg = loadConfig();
+    gatekeeperWin.setContentProtection.mockClear();
+    await handlers.get('config:save')!({}, {
+      ...baseCfg,
+      developer: { enabled: true, enable_screenshots: true },
+    });
+    expect(gatekeeperWin.setContentProtection).toHaveBeenCalledWith(true);
+
+    // Agent consent uses showInactive() instead of focus() to prevent focus stealing
+    gatekeeperWin.showInactive.mockClear();
+    gatekeeperWin.focus.mockClear();
+    gatekeeperWin.webContents.send.mockClear();
+
+    const consentPromise = handlers.get('gatekeeper:request-agent-consent')!(
+      {},
+      {
+        targetHandle: 'void://prod/api-key',
+        allowedHosts: ['api.example.com'],
+        injectMode: 'http_header',
+        requestedTtlSeconds: 120,
+      },
+      { pid: 9001, processName: 'agent', verified: true, transport: 'named-pipe' }
+    );
+
+    // Wait a tick for async showGatekeeperPrompt to deliver
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(gatekeeperWin.showInactive).toHaveBeenCalled();
+    expect(gatekeeperWin.focus).not.toHaveBeenCalled();
+    expect(gatekeeperWin.webContents.send).toHaveBeenCalledWith(
+      'gatekeeper:prompt',
+      expect.objectContaining({
+        mode: 'agent-consent',
+        payload: expect.objectContaining({ targetHandle: 'void://prod/api-key' }),
+      })
+    );
+
+    const active = await handlers.get('gatekeeper:get-active')!({});
+    expect(active).toMatchObject({ mode: 'agent-consent' });
+
+    await handlers.get('gatekeeper:respond')!({}, {
+      id: active.id,
+      ok: false,
+      decision: 'denied',
+      secret: 'should-never-be-logged',
+    });
+
+    expect(await consentPromise).toMatchObject({
+      ok: false,
+      decision: 'denied',
+    });
+
+    // Verify broker_request entry was audited with real OS caller attribution and zero plaintext secret
+    const queried = await handlers.get('audit:query')!({}, { eventType: 'broker_request', targetHandle: 'void://prod/api-key' });
+    expect(queried.length).toBeGreaterThanOrEqual(1);
+    const entry = queried.find((e: any) => e.caller?.pid === 9001);
+    expect(entry).toMatchObject({
+      eventType: 'broker_request',
+      decision: 'denied',
+      targetHandle: 'void://prod/api-key',
+      caller: expect.objectContaining({ id: 'agent', pid: 9001, verified: true }),
+    });
+    expect(JSON.stringify(entry)).not.toContain('should-never-be-logged');
+    const verifyAfter = await handlers.get('audit:verify')!({});
+    expect(verifyAfter.valid).toBe(true);
+  });
+
+  it('starts GatekeeperServer with --gatekeeper-endpoint, cleans up legacy runtime file, and forwards req.caller without duplicating it in payload', async () => {
+    const origArgv = [...process.argv];
+    process.argv = [...origArgv, '--pinentry-only', '--gatekeeper-endpoint=\\\\.\\pipe\\void-gatekeeper-ephemeral-test'];
+    try {
+      let whenReadyCallback: (() => void) | null = null;
+      vi.mocked(app.whenReady).mockImplementation(() => {
+        return {
+          then: (cb: () => void) => {
+            whenReadyCallback = cb;
+            return Promise.resolve();
+          },
+        } as any;
+      });
+
+      await import('./main');
+      if (whenReadyCallback) {
+        await (whenReadyCallback as () => Promise<void>)();
+      }
+
+      expect(mockCleanupLegacyRuntime).toHaveBeenCalledTimes(1);
+      expect(mockGatekeeperCtor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: '\\\\.\\pipe\\void-gatekeeper-ephemeral-test',
+          bridgeBinaryPath: '/mock/bin/void-gatekeeper-ipc',
+        })
+      );
+      const passedOpts = mockGatekeeperCtor.mock.calls[0][0];
+      expect(passedOpts).not.toHaveProperty('runtimeFilePath');
+      expect(mockGatekeeperStart).toHaveBeenCalledTimes(1);
+
+      const gatekeeperWin = vi.mocked(BrowserWindow).mock.results[0].value;
+      gatekeeperWin.webContents.send.mockClear();
+      const caller = { pid: 4242, processName: 'gpg-agent', verified: true, transport: 'named-pipe' as const };
+      const promptPromise = passedOpts.onPrompt({
+        action: 'getpin',
+        title: 'Unlock Key',
+        desc: '',
+        prompt: 'PIN:',
+        error: '',
+        okLabel: '',
+        cancelLabel: '',
+        notOkLabel: '',
+        repeatPrompt: '',
+        repeatError: '',
+        qualityBar: '',
+        keyInfo: '',
+        caller,
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const sentCall = gatekeeperWin.webContents.send.mock.calls.find(
+        (call: any[]) => call[0] === 'gatekeeper:prompt'
+      );
+      expect(sentCall).toBeDefined();
+      expect(sentCall[1].caller).toEqual(caller);
+      expect(sentCall[1].payload).not.toHaveProperty('caller');
+
+      const respondHandler = vi.mocked(ipcMain.handle).mock.calls.find(
+        (call: any[]) => call[0] === 'gatekeeper:respond'
+      )?.[1];
+      expect(respondHandler).toBeDefined();
+      await respondHandler!({}, { id: sentCall[1].id, ok: false, decision: 'cancelled' });
+      expect(await promptPromise).toMatchObject({ ok: false });
+    } finally {
+      process.argv = origArgv;
+    }
   });
 });

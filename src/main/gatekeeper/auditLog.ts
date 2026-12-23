@@ -546,6 +546,7 @@ export class AuditLog {
   }
 
   async query(filter: AuditQueryFilter = {}): Promise<AuditLogEntry[]> {
+    await this.flush();
     const entries = await this.readValidEntries();
     const callerNeedle = filter.caller?.trim().toLowerCase();
     const targetNeedle = filter.targetHandle?.trim().toLowerCase();
@@ -598,6 +599,7 @@ export class AuditLog {
   }
 
   async verify(): Promise<AuditChainVerificationResult> {
+    await this.flush();
     return verifyAuditChain(this.filePath);
   }
 
@@ -667,6 +669,7 @@ export class AuditLog {
   }
 
   async exportJsonl(): Promise<AuditExportResult> {
+    await this.flush();
     const exportedAt = new Date().toISOString();
     let jsonl = '';
     try {
@@ -686,6 +689,7 @@ export class AuditLog {
   }
 
   async getStats(): Promise<AuditStats> {
+    await this.flush();
     let fileSizeBytes = 0;
     try {
       const stat = await fsPromises.stat(this.filePath);
@@ -711,6 +715,10 @@ export class AuditLog {
       lastHash: verification.lastHash,
       filePath: this.filePath,
     };
+  }
+
+  flush(): Promise<void> {
+    return this.writeQueue;
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {

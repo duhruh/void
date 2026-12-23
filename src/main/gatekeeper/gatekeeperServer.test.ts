@@ -1,0 +1,116 @@
+import * as net from 'net';
+import * as os from 'os';
+import * as path from 'path';
+import { describe, expect, it, vi } from 'vitest';
+import { GatekeeperAuditEvent, GatekeeperServer } from './gatekeeperServer';
+import { PinentryServer } from '../pinentryServer';
+
+function makeTestEndpoint(): string {
+  const rand = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\void-gatekeeper-srv-${rand}`;
+  }
+  return path.join(os.tmpdir(), `void-gatekeeper-${process.geteuid?.() ?? 0}`, `srv-${rand}.sock`);
+}
+
+function sendJson(endpoint: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection(endpoint, () => {
+      sock.write(`${JSON.stringify(payload)}\n`);
+    });
+    let out = '';
+    sock.on('data', (chunk) => {
+      out += chunk.toString('utf-8');
+    });
+    sock.on('end', () => {
+      try {
+        resolve(JSON.parse(out.trim()));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    sock.on('error', reject);
+  });
+}
+
+describe('GatekeeperServer', () => {
+  it('enriches requests with caller attribution, serializes concurrent prompts, and emits audit hook', async () => {
+    const endpoint = makeTestEndpoint();
+    const order: string[] = [];
+    const auditEvents: GatekeeperAuditEvent[] = [];
+
+    const server = new GatekeeperServer({
+      endpoint,
+      verifyPeer: () => ({
+        pid: 777,
+        sid: 'S-1-5-21-USER',
+        verified: true,
+        transport: 'named-pipe',
+      }),
+      expectedIdentity: { checkSid: true, sid: 'S-1-5-21-USER' },
+      resolveCaller: async (peer) => ({
+        ...peer,
+        processName: 'gpg-agent.exe',
+        executablePath: 'C:\\Program Files\\GnuPG\\bin\\gpg-agent.exe',
+      }),
+      onAuditDecision: (evt) => auditEvents.push(evt),
+      onPrompt: async (req) => {
+        order.push(`start:${req.title}`);
+        await new Promise((r) => setTimeout(r, req.title === 'first' ? 30 : 5));
+        order.push(`end:${req.title}`);
+        expect(req.caller).toMatchObject({
+          pid: 777,
+          sid: 'S-1-5-21-USER',
+          verified: true,
+          processName: 'gpg-agent.exe',
+        });
+        return { ok: true, pin: `pin-${req.title}` };
+      },
+    });
+
+    await server.start();
+    try {
+      const [r1, r2] = await Promise.all([
+        sendJson(endpoint, { action: 'getpin', title: 'first', keyInfo: 'KEY1' }),
+        sendJson(endpoint, { action: 'getpin', title: 'second', keyInfo: 'KEY2' }),
+      ]);
+
+      expect(r1).toEqual({ ok: true, pin: 'pin-first' });
+      expect(r2).toEqual({ ok: true, pin: 'pin-second' });
+      expect(order).toEqual(['start:first', 'end:first', 'start:second', 'end:second']);
+      expect(auditEvents).toHaveLength(2);
+      expect(auditEvents[0]).toMatchObject({
+        action: 'getpin',
+        decision: 'approved',
+        keyInfo: 'KEY1',
+        caller: expect.objectContaining({ pid: 777, processName: 'gpg-agent.exe' }),
+      });
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it('triggers onShutdown callback cleanly and keeps PinentryServer adapter compatible', async () => {
+    const endpoint = makeTestEndpoint();
+    const onShutdown = vi.fn();
+    const server = new PinentryServer({
+      endpoint,
+      runtimeFilePath: path.join(os.tmpdir(), 'never-written-pinentry-runtime.json'),
+      onPrompt: async () => ({ ok: true }),
+      onShutdown,
+    });
+
+    await server.start();
+    try {
+      const res = await sendJson(endpoint, { action: 'shutdown' });
+      expect(res).toEqual({ ok: true });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onShutdown).toHaveBeenCalledTimes(1);
+
+      const unknown = await sendJson(endpoint, { action: 'bogus' });
+      expect(unknown).toMatchObject({ ok: false, errorCode: 536871187 });
+    } finally {
+      await server.stop();
+    }
+  });
+});

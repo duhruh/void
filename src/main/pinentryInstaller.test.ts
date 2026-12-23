@@ -4,6 +4,8 @@ import * as path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 import { AppConfig } from './config';
 import {
+  cleanupLegacyPinentryRuntimeFile,
+  getBundledGatekeeperIpcPath,
   getConfiguredPinentry,
   patchGpgAgentConf,
   percentDecodeGpgConf,
@@ -165,6 +167,24 @@ describe('pinentryInstaller helpers', () => {
       expect(cfg.pinentry?.previous_pinentry).toBe('C:\\Old\\pinentry.exe');
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves bundled void-gatekeeper-ipc path and cleans up legacy pinentry-runtime.json', () => {
+    const exeName = process.platform === 'win32' ? 'void-gatekeeper-ipc.exe' : 'void-gatekeeper-ipc';
+    expect(getBundledGatekeeperIpcPath(true, '/app/resources')).toBe(
+      path.join('/app/resources', 'bin', exeName)
+    );
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'void-legacy-rt-'));
+    try {
+      const legacyPath = path.join(tmpDir, 'pinentry-runtime.json');
+      expect(cleanupLegacyPinentryRuntimeFile(legacyPath)).toBe(false);
+      fs.writeFileSync(legacyPath, '{"port":1234,"token":"legacy"}', 'utf-8');
+      expect(cleanupLegacyPinentryRuntimeFile(legacyPath)).toBe(true);
+      expect(fs.existsSync(legacyPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
