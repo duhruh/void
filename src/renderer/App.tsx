@@ -5,6 +5,7 @@ import QuickCreatePopup from './components/QuickCreatePopup';
 import Dashboard from './components/Dashboard';
 import PwgenPopup from './components/PwgenPopup';
 import PinentryPopup from './components/PinentryPopup';
+import GatekeeperPopup from './components/GatekeeperPopup';
 import UpdateSplash from './components/UpdateSplash';
 import { AppConfig } from '../main/config';
 
@@ -15,6 +16,8 @@ export default function App() {
     if (hash.includes('quick-create')) return 'quick-create';
     if (hash.includes('quick-access')) return 'quick-access';
     if (hash.includes('pwgen')) return 'pwgen';
+    if (hash.includes('gatekeeper')) return 'gatekeeper';
+    if (hash.includes('pinentry')) return 'pinentry';
     return 'dashboard';
   });
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -31,6 +34,8 @@ export default function App() {
         setRoute('quick-access');
       } else if (hash.includes('pwgen')) {
         setRoute('pwgen');
+      } else if (hash.includes('gatekeeper')) {
+        setRoute('gatekeeper');
       } else if (hash.includes('pinentry')) {
         setRoute('pinentry');
       } else {
@@ -104,7 +109,14 @@ export default function App() {
   useEffect(() => {
     const body = document.body;
     const html = document.documentElement;
-    if (route === 'quick-access' || route === 'quick-create' || route === 'pwgen' || route === 'pinentry' || route === 'splash') {
+    if (
+      route === 'quick-access' ||
+      route === 'quick-create' ||
+      route === 'pwgen' ||
+      route === 'pinentry' ||
+      route === 'gatekeeper' ||
+      route === 'splash'
+    ) {
       body.style.backgroundColor = 'transparent';
       html.style.backgroundColor = 'transparent';
     } else {
@@ -194,6 +206,8 @@ export default function App() {
         <QuickCreatePopup config={config} />
       ) : route === 'pwgen' ? (
         <PwgenPopup config={config} />
+      ) : route === 'gatekeeper' ? (
+        <GatekeeperPopup config={config} />
       ) : route === 'pinentry' ? (
         <PinentryPopup config={config} />
       ) : (

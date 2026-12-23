@@ -1,6 +1,6 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell, safeStorage } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell, safeStorage, systemPreferences } from 'electron';
 import { execFile } from 'child_process';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import { Readable } from 'stream';
@@ -42,6 +42,18 @@ import {
   getBundledGatekeeperIpcPath,
   cleanupLegacyPinentryRuntimeFile,
 } from './pinentryInstaller';
+import { AgePluginGatekeeperBridge } from './gatekeeper/agePluginBridge';
+import {
+  BiometricGatekeeperBridge,
+  createElectronBiometricProvider,
+} from './gatekeeper/biometricBridge';
+import type {
+  AgentConsentPromptPayload,
+  BiometricPromptPayload,
+  CallerAttribution,
+  GatekeeperPromptRequest,
+  GatekeeperPromptResponse,
+} from './gatekeeper/types';
 import { runSecurityPostureAudit } from './securityPosture';
 import {
   hardenGpgAgentTtl,
@@ -146,7 +158,9 @@ let pendingDashboardAction: DashboardAction | null = null;
 let pwgenWindow: BrowserWindow | null = null;
 let pinentryWindow: BrowserWindow | null = null;
 let gatekeeperServer: GatekeeperServer | null = null;
-let pendingPinentryResolve: ((res: PinentryResponse) => void) | null = null;
+let pendingGatekeeperResolve: ((res: GatekeeperPromptResponse) => void) | null = null;
+let activeGatekeeperRequest: GatekeeperPromptRequest | null = null;
+let activeGatekeeperAbortCleanup: (() => void) | null = null;
 let activePinentryRequest: PinentryRequest | null = null;
 let splashWindow: BrowserWindow | null = null;
 let splashReadyPromise: Promise<void> | null = null;
@@ -180,18 +194,20 @@ function sanitizeIdentityListDefensive(list: string[] | undefined): string[] {
   return cleaned;
 }
 
+const agePluginGatekeeperBridge = new AgePluginGatekeeperBridge({
+  requestPrompt: (req, signal) => showGatekeeperPrompt(req, signal),
+  onDismiss: (promptId) => dismissGatekeeperPrompt(promptId),
+  headless: process.env.VITEST === 'true' || process.env.E2E_TEST === 'true',
+});
+
+const biometricGatekeeperBridge = new BiometricGatekeeperBridge({
+  requestPrompt: (req, signal) => showGatekeeperPrompt(req, signal),
+  onDismiss: (promptId) => dismissGatekeeperPrompt(promptId),
+  osProvider: createElectronBiometricProvider(systemPreferences),
+});
+
 function createAgePromptHandler(): AgePromptHandler {
-  return async (request: AgePromptRequest) => {
-    if (request.kind === 'msg' || request.kind === 'touch') {
-      const prefix = request.plugin ? `[age:${request.plugin}]` : '[age]';
-      console.info(`${prefix} ${request.message}`);
-      return { accepted: true };
-    }
-    throw new Error(
-      `Interactive ${request.kind} prompt from ${request.plugin || 'age plugin'} is not yet handled headless. ` +
-        'Use Void Gatekeeper / a hardware plugin session or configure an identity file via Identities & Keys.'
-    );
-  };
+  return agePluginGatekeeperBridge.createHandler();
 }
 
 const sharedAgeCryptoProvider = new AgeCryptoProvider({
@@ -810,7 +826,8 @@ function updateContentProtection() {
     pwgenWindow.setContentProtection(protect);
   }
   if (pinentryWindow && !pinentryWindow.isDestroyed()) {
-    pinentryWindow.setContentProtection(protect);
+    // Gatekeeper always enforces screen-capture protection unconditionally.
+    pinentryWindow.setContentProtection(true);
   }
 }
 
@@ -1166,16 +1183,73 @@ function createPwgenWindow(useDevServer: boolean) {
   });
 }
 
-const PINENTRY_WINDOW_WIDTH = 460;
-const PINENTRY_DEFAULT_HEIGHT = 360;
-const PINENTRY_MIN_HEIGHT = 180;
-const PINENTRY_MAX_HEIGHT_FALLBACK = 760;
+const GATEKEEPER_WINDOW_WIDTH = 460;
+const GATEKEEPER_DEFAULT_HEIGHT = 360;
+const GATEKEEPER_MIN_HEIGHT = 180;
+const GATEKEEPER_MAX_HEIGHT_FALLBACK = 760;
 
-function createPinentryWindow(useDevServer: boolean) {
+function generateGatekeeperPromptId(prefix: string): string {
+  try {
+    if (typeof randomUUID === 'function') {
+      return `${prefix}-${randomUUID()}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function clearActiveGatekeeperState() {
+  if (activeGatekeeperAbortCleanup) {
+    const cleanup = activeGatekeeperAbortCleanup;
+    activeGatekeeperAbortCleanup = null;
+    cleanup();
+  }
+  activeGatekeeperRequest = null;
+  activePinentryRequest = null;
+}
+
+function resolveActiveGatekeeperPrompt(response: GatekeeperPromptResponse) {
+  const resolve = pendingGatekeeperResolve;
+  const activeId = activeGatekeeperRequest?.id;
+  pendingGatekeeperResolve = null;
+  clearActiveGatekeeperState();
+  if (pinentryWindow && !pinentryWindow.isDestroyed()) {
+    pinentryWindow.hide();
+  }
+  if (resolve) {
+    resolve({
+      ...response,
+      ...(response.id ? {} : activeId ? { id: activeId } : {}),
+    });
+  }
+  resetPinentryIdleTimer();
+}
+
+function dismissGatekeeperPrompt(promptId?: string) {
+  if (pinentryWindow && !pinentryWindow.isDestroyed()) {
+    pinentryWindow.webContents.send('gatekeeper:dismiss', { id: promptId });
+  }
+  if (!activeGatekeeperRequest) {
+    return;
+  }
+  if (promptId && activeGatekeeperRequest.id !== promptId) {
+    return;
+  }
+  resolveActiveGatekeeperPrompt({
+    id: activeGatekeeperRequest.id,
+    ok: false,
+    decision: 'cancelled',
+    errorCode: 83886179,
+    errorMessage: 'Operation cancelled',
+  });
+}
+
+function createGatekeeperWindow(useDevServer: boolean) {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
   pinentryWindow = new BrowserWindow({
-    width: PINENTRY_WINDOW_WIDTH,
-    height: PINENTRY_DEFAULT_HEIGHT,
+    width: GATEKEEPER_WINDOW_WIDTH,
+    height: GATEKEEPER_DEFAULT_HEIGHT,
     frame: false,
     resizable: false,
     minimizable: false,
@@ -1184,7 +1258,7 @@ function createPinentryWindow(useDevServer: boolean) {
     show: false,
     skipTaskbar: false,
     transparent: true,
-    title: 'Void Pinentry',
+    title: 'Void Gatekeeper',
     icon: nativeImage.createFromPath(iconPath),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1196,9 +1270,11 @@ function createPinentryWindow(useDevServer: boolean) {
 
   applyWindowSecurityGuards(pinentryWindow, useDevServer);
   updateContentProtection();
+  // Enforce screen-capture protection unconditionally on Gatekeeper window.
+  pinentryWindow.setContentProtection(true);
 
-  const devServerUrl = 'http://localhost:5173/#/pinentry';
-  const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}#/pinentry`;
+  const devServerUrl = 'http://localhost:5173/#/gatekeeper';
+  const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}#/gatekeeper`;
 
   if (useDevServer && !app.isPackaged) {
     pinentryWindow.loadURL(devServerUrl);
@@ -1207,11 +1283,13 @@ function createPinentryWindow(useDevServer: boolean) {
   }
 
   pinentryWindow.on('close', (e) => {
-    if (pendingPinentryResolve) {
-      const resolve = pendingPinentryResolve;
-      pendingPinentryResolve = null;
-      activePinentryRequest = null;
-      resolve({ ok: false, errorCode: 83886179, errorMessage: 'Operation cancelled' });
+    if (pendingGatekeeperResolve) {
+      resolveActiveGatekeeperPrompt({
+        ok: false,
+        decision: 'cancelled',
+        errorCode: 83886179,
+        errorMessage: 'Operation cancelled',
+      });
     }
     if (!(app as any).isQuitting && !isPinentryOnly && process.env.E2E_TEST !== 'true') {
       e.preventDefault();
@@ -1235,7 +1313,7 @@ function centerWindowOnCursorDisplay(win: BrowserWindow) {
   }
 }
 
-function resizePinentryWindow(height: number) {
+function resizeGatekeeperWindow(height: number) {
   if (!pinentryWindow || pinentryWindow.isDestroyed()) return;
   if (!Number.isFinite(height)) return;
 
@@ -1252,9 +1330,9 @@ function resizePinentryWindow(height: number) {
   }
 
   const maxHeight = workArea
-    ? Math.max(PINENTRY_DEFAULT_HEIGHT, workArea.height - 40)
-    : PINENTRY_MAX_HEIGHT_FALLBACK;
-  const clamped = Math.max(PINENTRY_MIN_HEIGHT, Math.min(maxHeight, Math.round(height)));
+    ? Math.max(GATEKEEPER_DEFAULT_HEIGHT, workArea.height - 40)
+    : GATEKEEPER_MAX_HEIGHT_FALLBACK;
+  const clamped = Math.max(GATEKEEPER_MIN_HEIGHT, Math.min(maxHeight, Math.round(height)));
 
   if (bounds.height !== clamped) {
     let nextY = Math.round(bounds.y - (clamped - bounds.height) / 2);
@@ -1267,14 +1345,27 @@ function resizePinentryWindow(height: number) {
     pinentryWindow.setBounds({
       x: bounds.x,
       y: nextY,
-      width: PINENTRY_WINDOW_WIDTH,
+      width: GATEKEEPER_WINDOW_WIDTH,
       height: clamped,
     });
     pinentryWindow.setResizable(false);
   }
 }
 
-async function showPinentryPrompt(req: PinentryRequest): Promise<PinentryResponse> {
+async function showGatekeeperPrompt(
+  req: GatekeeperPromptRequest,
+  signal?: AbortSignal
+): Promise<GatekeeperPromptResponse> {
+  if (signal?.aborted) {
+    return {
+      id: req.id,
+      ok: false,
+      decision: 'cancelled',
+      errorCode: 83886179,
+      errorMessage: 'Operation cancelled',
+    };
+  }
+
   if (pinentryIdleTimer) {
     clearTimeout(pinentryIdleTimer);
     pinentryIdleTimer = null;
@@ -1282,21 +1373,84 @@ async function showPinentryPrompt(req: PinentryRequest): Promise<PinentryRespons
 
   if (!pinentryWindow || pinentryWindow.isDestroyed()) {
     const useDevServer = await checkDevServer();
-    createPinentryWindow(useDevServer);
+    createGatekeeperWindow(useDevServer);
   }
 
   const win = pinentryWindow!;
-  activePinentryRequest = req;
+  // Ensure screen-capture protection stays enforced on every prompt reveal.
+  win.setContentProtection(true);
 
-  return new Promise<PinentryResponse>((resolve) => {
-    pendingPinentryResolve = resolve;
+  if (pendingGatekeeperResolve) {
+    resolveActiveGatekeeperPrompt({
+      ok: false,
+      decision: 'cancelled',
+      errorCode: 83886179,
+      errorMessage: 'Superseded by a new prompt',
+    });
+  }
+
+  activeGatekeeperRequest = req;
+  activePinentryRequest = req.mode === 'legacy-pin' ? req.payload : null;
+
+  return new Promise<GatekeeperPromptResponse>((resolve) => {
+    pendingGatekeeperResolve = resolve;
+
+    const cleanupFns: Array<() => void> = [];
+    if (signal) {
+      const onAbort = () => {
+        dismissGatekeeperPrompt(req.id);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      cleanupFns.push(() => signal.removeEventListener('abort', onAbort));
+    }
+
+    if (req.timeoutMs && req.timeoutMs > 0) {
+      const timer = setTimeout(() => {
+        if (activeGatekeeperRequest?.id === req.id) {
+          if (!win.isDestroyed()) {
+            win.webContents.send('gatekeeper:dismiss', { id: req.id });
+          }
+          resolveActiveGatekeeperPrompt({
+            id: req.id,
+            ok: false,
+            decision: 'timeout',
+            errorCode: 83886179,
+            errorMessage: 'Prompt timed out',
+          });
+        }
+      }, req.timeoutMs);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+      cleanupFns.push(() => clearTimeout(timer));
+    }
+
+    activeGatekeeperAbortCleanup = () => {
+      for (const fn of cleanupFns) {
+        fn();
+      }
+    };
 
     const deliver = () => {
-      if (win.isDestroyed()) return;
+      if (win.isDestroyed() || activeGatekeeperRequest?.id !== req.id) return;
       centerWindowOnCursorDisplay(win);
-      win.webContents.send('pinentry:prompt', req);
-      win.show();
-      win.focus();
+      win.webContents.send('gatekeeper:prompt', req);
+      if (req.mode === 'legacy-pin') {
+        win.webContents.send('pinentry:prompt', req.payload);
+      }
+
+      // Focus-stealing safeguard: agent-consent cards never hijack active keyboard focus.
+      if (req.mode === 'agent-consent') {
+        if (typeof win.showInactive === 'function') {
+          win.showInactive();
+        } else {
+          win.show();
+        }
+      } else {
+        win.show();
+        win.focus();
+      }
+
       try {
         win.setAlwaysOnTop(true, 'screen-saver');
       } catch {
@@ -1312,13 +1466,33 @@ async function showPinentryPrompt(req: PinentryRequest): Promise<PinentryRespons
   });
 }
 
+async function showLegacyPinentryPrompt(
+  req: PinentryRequest,
+  caller?: CallerAttribution
+): Promise<PinentryResponse> {
+  const { caller: embeddedCaller, ...payload } = req;
+  const resolvedCaller = caller ?? embeddedCaller;
+  const response = await showGatekeeperPrompt({
+    id: generateGatekeeperPromptId('pin'),
+    mode: 'legacy-pin',
+    ...(resolvedCaller ? { caller: resolvedCaller } : {}),
+    payload,
+  });
+  return {
+    ok: response.ok,
+    ...(response.pin !== undefined ? { pin: response.pin } : {}),
+    ...(response.errorCode !== undefined ? { errorCode: response.errorCode } : {}),
+    ...(response.errorMessage !== undefined ? { errorMessage: response.errorMessage } : {}),
+  };
+}
+
 function resetPinentryIdleTimer() {
   if (!isPinentryOnly) return;
   if (pinentryIdleTimer) {
     clearTimeout(pinentryIdleTimer);
   }
   pinentryIdleTimer = setTimeout(() => {
-    if (!pendingPinentryResolve) {
+    if (!pendingGatekeeperResolve) {
       quitApp();
     }
   }, 5 * 60 * 1000);
@@ -1508,7 +1682,7 @@ function buildRendererAccessContext(event?: Electron.IpcMainInvokeEvent): Access
   } else if (win && win === pwgenWindow) {
     caller = 'pwgen';
   } else if (win && win === pinentryWindow) {
-    caller = 'pinentry';
+    caller = 'gatekeeper';
   }
   const frameTrusted = isTrustedRendererFrameUrl(event.senderFrame?.url);
   return {
@@ -1709,20 +1883,17 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('pinentry:resize', async (_, height: number) => {
-    resizePinentryWindow(height);
+    resizeGatekeeperWindow(height);
   });
 
   ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
-    const resolve = pendingPinentryResolve;
-    pendingPinentryResolve = null;
-    activePinentryRequest = null;
-    if (pinentryWindow && !pinentryWindow.isDestroyed()) {
-      pinentryWindow.hide();
-    }
-    if (resolve) {
-      resolve(response);
-    }
-    resetPinentryIdleTimer();
+    resolveActiveGatekeeperPrompt({
+      ok: response.ok,
+      decision: response.ok ? 'approved' : 'cancelled',
+      ...(response.pin !== undefined ? { pin: response.pin } : {}),
+      ...(response.errorCode !== undefined ? { errorCode: response.errorCode } : {}),
+      ...(response.errorMessage !== undefined ? { errorMessage: response.errorMessage } : {}),
+    });
   });
 
   ipcMain.handle('pinentry:status', async () => {
@@ -1732,6 +1903,61 @@ function setupIpcHandlers() {
   ipcMain.handle('pinentry:test', async () => {
     return testPinentry();
   });
+
+  ipcMain.handle('gatekeeper:get-active', async () => {
+    return activeGatekeeperRequest;
+  });
+
+  ipcMain.handle('gatekeeper:resize', async (_, height: number) => {
+    resizeGatekeeperWindow(height);
+  });
+
+  ipcMain.handle('gatekeeper:respond', async (_, response: GatekeeperPromptResponse) => {
+    resolveActiveGatekeeperPrompt(response);
+  });
+
+  ipcMain.handle('gatekeeper:status', async () => {
+    return getPinentryStatus(currentConfig);
+  });
+
+  ipcMain.handle('gatekeeper:test', async () => {
+    return testPinentry();
+  });
+
+  ipcMain.handle(
+    'gatekeeper:request-biometric',
+    async (_, payload: BiometricPromptPayload): Promise<GatekeeperPromptResponse> => {
+      const result = await biometricGatekeeperBridge.verify({
+        reason: payload.reason,
+        title: payload.title,
+        vaultId: payload.vaultId,
+        vaultAlias: payload.vaultAlias,
+        mechanism: payload.mechanism,
+        fallbackAvailable: payload.fallbackAvailable,
+      });
+      return {
+        ok: result.ok,
+        decision: result.decision,
+        ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'gatekeeper:request-agent-consent',
+    async (
+      _,
+      payload: AgentConsentPromptPayload,
+      caller?: CallerAttribution
+    ): Promise<GatekeeperPromptResponse> => {
+      return showGatekeeperPrompt({
+        id: generateGatekeeperPromptId('agent'),
+        mode: 'agent-consent',
+        ...(caller ? { caller } : {}),
+        payload,
+      });
+    }
+  );
 
   ipcMain.handle('security:posture-audit', async () => {
     return runSecurityPostureAudit(currentConfig);
@@ -3139,23 +3365,27 @@ app.whenReady().then(async () => {
   });
 
   if (isPinentryOnly) {
-    createPinentryWindow(useDevServer);
+    createGatekeeperWindow(useDevServer);
     ipcMain.handle('config:load', async () => currentConfig);
     ipcMain.handle('pinentry:get-active', async () => activePinentryRequest);
     ipcMain.handle('pinentry:resize', async (_, height: number) => {
-      resizePinentryWindow(height);
+      resizeGatekeeperWindow(height);
     });
     ipcMain.handle('pinentry:respond', async (_, response: PinentryResponse) => {
-      const resolve = pendingPinentryResolve;
-      pendingPinentryResolve = null;
-      activePinentryRequest = null;
-      if (pinentryWindow && !pinentryWindow.isDestroyed()) {
-        pinentryWindow.hide();
-      }
-      if (resolve) {
-        resolve(response);
-      }
-      resetPinentryIdleTimer();
+      resolveActiveGatekeeperPrompt({
+        ok: response.ok,
+        decision: response.ok ? 'approved' : 'cancelled',
+        ...(response.pin !== undefined ? { pin: response.pin } : {}),
+        ...(response.errorCode !== undefined ? { errorCode: response.errorCode } : {}),
+        ...(response.errorMessage !== undefined ? { errorMessage: response.errorMessage } : {}),
+      });
+    });
+    ipcMain.handle('gatekeeper:get-active', async () => activeGatekeeperRequest);
+    ipcMain.handle('gatekeeper:resize', async (_, height: number) => {
+      resizeGatekeeperWindow(height);
+    });
+    ipcMain.handle('gatekeeper:respond', async (_, response: GatekeeperPromptResponse) => {
+      resolveActiveGatekeeperPrompt(response);
     });
 
     cleanupLegacyPinentryRuntimeFile();
@@ -3163,7 +3393,7 @@ app.whenReady().then(async () => {
     gatekeeperServer = new GatekeeperServer({
       endpoint,
       bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
-      onPrompt: (req) => showPinentryPrompt(req),
+      onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
       onShutdown: () => quitApp(),
     });
     try {
@@ -3196,7 +3426,7 @@ app.whenReady().then(async () => {
   createQuickCreateWindow(useDevServer);
   createDashboardWindow(useDevServer);
   createPwgenWindow(useDevServer);
-  createPinentryWindow(useDevServer);
+  createGatekeeperWindow(useDevServer);
   registerGlobalShortcut();
 
   if (!process.env.VITEST && process.env.E2E_TEST !== 'true') {
@@ -3204,7 +3434,7 @@ app.whenReady().then(async () => {
     gatekeeperServer = new GatekeeperServer({
       endpoint: getGatekeeperEndpointPath(),
       bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
-      onPrompt: (req) => showPinentryPrompt(req),
+      onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
     });
     gatekeeperServer.start().catch((err) => {
       console.error('Failed to start Gatekeeper IPC server:', err);

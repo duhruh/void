@@ -4,6 +4,13 @@ import type { AppConfig, VoidDropRecord } from './config';
 import type { VoidDropConsumeResult } from './voidDropStore';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
+import type {
+  AgentConsentPromptPayload,
+  BiometricPromptPayload,
+  CallerAttribution,
+  GatekeeperPromptRequest,
+  GatekeeperPromptResponse,
+} from './gatekeeper/types';
 import type { SecurityPostureReport } from './securityPosture';
 import type {
   HardenGpgAgentTtlResult,
@@ -404,6 +411,35 @@ contextBridge.exposeInMainWorld('pinentry', {
   respond: (response: PinentryResponse): Promise<void> => ipcRenderer.invoke('pinentry:respond', response),
   getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('pinentry:status'),
   testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('pinentry:test'),
+});
+
+contextBridge.exposeInMainWorld('gatekeeper', {
+  onPrompt: (callback: (req: GatekeeperPromptRequest) => void) => {
+    const listener = (_event: any, req: GatekeeperPromptRequest) => callback(req);
+    ipcRenderer.on('gatekeeper:prompt', listener);
+    return () => {
+      ipcRenderer.removeListener('gatekeeper:prompt', listener);
+    };
+  },
+  onDismiss: (callback: (payload: { id?: string }) => void) => {
+    const listener = (_event: any, payload: { id?: string }) => callback(payload);
+    ipcRenderer.on('gatekeeper:dismiss', listener);
+    return () => {
+      ipcRenderer.removeListener('gatekeeper:dismiss', listener);
+    };
+  },
+  getActivePrompt: (): Promise<GatekeeperPromptRequest | null> => ipcRenderer.invoke('gatekeeper:get-active'),
+  resize: (height: number): Promise<void> => ipcRenderer.invoke('gatekeeper:resize', height),
+  respond: (response: GatekeeperPromptResponse): Promise<void> => ipcRenderer.invoke('gatekeeper:respond', response),
+  getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('gatekeeper:status'),
+  testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('gatekeeper:test'),
+  requestBiometric: (payload: BiometricPromptPayload): Promise<GatekeeperPromptResponse> =>
+    ipcRenderer.invoke('gatekeeper:request-biometric', payload),
+  requestAgentConsent: (
+    payload: AgentConsentPromptPayload,
+    caller?: CallerAttribution
+  ): Promise<GatekeeperPromptResponse> =>
+    ipcRenderer.invoke('gatekeeper:request-agent-consent', payload, caller),
 });
 
 contextBridge.exposeInMainWorld('security', {
