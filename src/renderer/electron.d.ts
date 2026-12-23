@@ -33,6 +33,10 @@ import type {
   AuditStats,
 } from '../main/gatekeeper/auditLog';
 import type {
+  BrokerHttpRequestInput,
+  BrokerHttpResponseResult,
+} from '../main/broker/types';
+import type {
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
@@ -218,6 +222,9 @@ declare global {
       }>;
       rotate(): Promise<AuditRotationResult>;
       getStats(): Promise<AuditStats>;
+    };
+    broker?: {
+      httpRequest(request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult>;
     };
   }
 }

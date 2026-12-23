@@ -131,6 +131,15 @@ import {
   buildGpgCliSuggestions,
   parseGpgKeyInspections,
 } from './core/identityInventory';
+import {
+  executeBrokeredHttpRequest,
+  type BrokerHttpProxyDeps,
+} from './broker/httpProxy';
+import type {
+  BrokerHttpRequestInput,
+  BrokerInjectMode,
+  CanonicalBrokerPolicy,
+} from './broker/types';
 import type {
   AccessContext,
   BrokerPolicy,
@@ -3575,6 +3584,90 @@ function setupIpcHandlers() {
 
   ipcMain.handle('audit:stats', async () => {
     return getAuditLog().getStats();
+  });
+
+  // Scoped HTTP credential proxy IPC handler.
+  // Note: standalone fallback adapter delegating to vaultRegistry, Gatekeeper agent-consent,
+  // and recordAuditEvent. Swap loadPolicy / findLease / grantLease / createScrubber to PR #26's
+  // policyStore, leaseManager, handles, and scrubber during integration.
+  const normalizeLegacyInjectMode = (mode: BrokerPolicy['inject_mode']): BrokerInjectMode => {
+    if (mode === 'raw') return 'raw_break_glass';
+    if (mode === 'env') return 'env';
+    return 'http_header';
+  };
+
+  const toCanonicalPolicy = (policy: BrokerPolicy | undefined): CanonicalBrokerPolicy | null => {
+    if (!policy || policy.brokerable !== true) {
+      return null;
+    }
+    return {
+      ...policy,
+      brokerable: true,
+      allow_raw_read: Boolean(policy.allow_raw_read),
+      allowed_hosts: Array.isArray(policy.allowed_hosts) ? [...policy.allowed_hosts] : [],
+      inject_mode: normalizeLegacyInjectMode(policy.inject_mode),
+      require_touch: Boolean(policy.require_touch),
+      max_lease_seconds: typeof policy.max_lease_seconds === 'number' ? policy.max_lease_seconds : 0,
+    };
+  };
+
+  const defaultBrokerHttpProxyDeps: BrokerHttpProxyDeps = {
+    loadPolicy: async (vaultId, entryId, caller) => {
+      const entry = await vaultRegistry.getEntry(vaultId, entryId, {
+        caller: caller.processName || 'broker-http-proxy',
+        callerPid: caller.pid,
+        purpose: 'broker-policy-lookup',
+      });
+      return toCanonicalPolicy(entry.policy);
+    },
+    resolveSecret: async (vaultId, entryId, caller) => {
+      const entry = await vaultRegistry.getEntry(vaultId, entryId, {
+        caller: caller.processName || 'broker-http-proxy',
+        callerPid: caller.pid,
+        purpose: 'broker-http-request',
+      });
+      return entry.secret;
+    },
+    requestConsent: async (req) => {
+      return showGatekeeperPrompt({
+        id: generateGatekeeperPromptId('broker'),
+        mode: 'agent-consent',
+        caller: req.caller,
+        payload: {
+          targetHandle: req.handle,
+          allowedHosts: req.allowedHosts,
+          injectMode: 'http_header',
+          requestedTtlSeconds: req.requestedTtlSeconds,
+          requireTouch: req.requireTouch,
+          reason: `${req.method} ${req.url}`,
+        },
+      });
+    },
+    recordAudit: (event) => {
+      recordAuditEvent({
+        eventType: event.eventType,
+        decision: event.decision,
+        caller: {
+          id: event.caller.processName || event.caller.executablePath || 'unknown',
+          pid: event.caller.pid,
+          ...(event.caller.executablePath ? { executablePath: event.caller.executablePath } : {}),
+          verified: event.caller.verified,
+        },
+        targetHandle: event.targetHandle,
+        touchVerified: event.touchVerified,
+        ...(event.metadata ? { metadata: event.metadata } : {}),
+      });
+    },
+  };
+
+  ipcMain.handle('broker:http-request', async (_, request: BrokerHttpRequestInput) => {
+    const caller: CallerAttribution = {
+      pid: process.pid,
+      processName: 'void-renderer',
+      verified: true,
+      transport: 'internal',
+    };
+    return executeBrokeredHttpRequest(request, caller, defaultBrokerHttpProxyDeps);
   });
 }
 

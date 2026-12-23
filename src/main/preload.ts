@@ -34,6 +34,10 @@ import type {
   AuditStats,
 } from './gatekeeper/auditLog';
 import type {
+  BrokerHttpRequestInput,
+  BrokerHttpResponseResult,
+} from './broker/types';
+import type {
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
@@ -504,4 +508,9 @@ contextBridge.exposeInMainWorld('audit', {
     ipcRenderer.invoke('audit:rotate'),
   getStats: (): Promise<AuditStats> =>
     ipcRenderer.invoke('audit:stats'),
+});
+
+contextBridge.exposeInMainWorld('broker', {
+  httpRequest: (request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult> =>
+    ipcRenderer.invoke('broker:http-request', request),
 });
