@@ -1,0 +1,1205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Void Documentation</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body.mode-dark {
+      background-color: #08070D;
+      color: #ECE8F6;
+      --bg-header: rgba(8, 7, 13, 0.88);
+      --bg-sidebar: #08070D;
+      --bg-surface: rgba(20, 18, 30, 0.65);
+      --bg-code: #0E0C17;
+      --bg-kbd: rgba(255, 255, 255, 0.07);
+      --border-hair: rgba(255, 255, 255, 0.085);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-main: #F1EEF8;
+      --text-prose: rgba(226, 220, 242, 0.78);
+      --text-muted: rgba(204, 196, 226, 0.52);
+      --accent-line: #B599FF;
+      --accent-bg: rgba(124, 58, 237, 0.13);
+      --accent-fg: #D5C4FF;
+      --aura-top: radial-gradient(65% 100% at 50% 0%, rgba(124, 58, 237, 0.11) 0%, rgba(56, 189, 248, 0.04) 48%, transparent 100%);
+      --note-bg: rgba(56, 189, 248, 0.06);
+      --note-border: rgba(56, 189, 248, 0.34);
+      --warn-bg: rgba(245, 158, 11, 0.06);
+      --warn-border: rgba(251, 146, 60, 0.36);
+    }
+
+    body.mode-light {
+      background-color: #FAF9FD;
+      color: #181426;
+      --bg-header: rgba(250, 249, 253, 0.9);
+      --bg-sidebar: #FAF9FD;
+      --bg-surface: #FFFFFF;
+      --bg-code: #F2EFFA;
+      --bg-kbd: rgba(74, 59, 117, 0.08);
+      --border-hair: rgba(74, 59, 117, 0.13);
+      --border-strong: rgba(74, 59, 117, 0.24);
+      --text-main: #181426;
+      --text-prose: rgba(34, 27, 58, 0.8);
+      --text-muted: rgba(54, 44, 84, 0.55);
+      --accent-line: #6D28D9;
+      --accent-bg: rgba(109, 40, 217, 0.08);
+      --accent-fg: #5B21B6;
+      --aura-top: radial-gradient(65% 100% at 50% 0%, rgba(109, 40, 217, 0.07) 0%, rgba(2, 132, 199, 0.03) 50%, transparent 100%);
+      --note-bg: rgba(2, 132, 199, 0.05);
+      --note-border: rgba(2, 132, 199, 0.34);
+      --warn-bg: rgba(217, 119, 6, 0.05);
+      --warn-border: rgba(217, 119, 6, 0.35);
+    }
+
+    .top-aura { background: var(--aura-top); }
+
+    /* Calm human-first prose rhythm */
+    .doc-prose {
+      font-size: 15px;
+      line-height: 1.82;
+      color: var(--text-prose);
+    }
+    .doc-prose p {
+      margin-top: 1.15rem;
+    }
+    .doc-prose h1 {
+      font-size: 2rem;
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+    .doc-prose h2 {
+      font-size: 1.32rem;
+      line-height: 1.35;
+      letter-spacing: -0.015em;
+      font-weight: 600;
+      color: var(--text-main);
+      margin-top: 3.4rem;
+      padding-bottom: 0.55rem;
+      border-bottom: 1px solid var(--border-hair);
+      scroll-margin-top: 88px;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .heading-anchor {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      color: var(--text-muted);
+      opacity: 0.3;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease;
+    }
+    .doc-prose h2:hover .heading-anchor,
+    .heading-anchor:focus-visible,
+    .heading-anchor:hover {
+      opacity: 1;
+      color: var(--accent-fg);
+      background: var(--accent-bg);
+      outline: none;
+    }
+    .heading-copied {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 1px 7px;
+      border-radius: 9999px;
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+      border: 1px solid var(--accent-line);
+      flex-shrink: 0;
+    }
+    .doc-prose h3 {
+      font-size: 1.02rem;
+      font-weight: 600;
+      color: var(--text-main);
+      margin-top: 2rem;
+    }
+    .doc-prose ul, .doc-prose ol {
+      margin-top: 1rem;
+      padding-left: 1.35rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .doc-prose ul { list-style-type: disc; }
+    .doc-prose ol { list-style-type: decimal; }
+    .doc-prose strong { color: var(--text-main); font-weight: 600; }
+    .doc-prose code:not(pre code) {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.87em;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bg-kbd);
+      color: var(--text-main);
+    }
+
+    .nav-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 6px 12px;
+      border-left: 1.5px solid transparent;
+      font-size: 13.5px;
+      color: var(--text-prose);
+      cursor: pointer;
+      transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+    }
+    .nav-item:hover { color: var(--text-main); }
+    .nav-item.active {
+      color: var(--accent-fg);
+      border-left-color: var(--accent-line);
+      background: var(--accent-bg);
+      border-radius: 0 6px 6px 0;
+      font-weight: 500;
+    }
+
+    .toc-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 4px 0 4px 12px;
+      border-left: 1.5px solid var(--border-hair);
+      font-size: 12.5px;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: color 140ms ease, border-color 140ms ease;
+    }
+    .toc-item:hover { color: var(--text-main); }
+    .toc-item.active {
+      color: var(--accent-fg);
+      border-left-color: var(--accent-line);
+      font-weight: 500;
+    }
+
+    .code-block {
+      margin-top: 1.4rem;
+      background: var(--bg-code);
+      border: 1px solid var(--border-hair);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .callout-note {
+      margin-top: 1.6rem;
+      padding: 1rem 1.25rem;
+      border-left: 3px solid var(--note-border);
+      background: var(--note-bg);
+      border-radius: 0 10px 10px 0;
+      font-size: 14px;
+      line-height: 1.7;
+    }
+
+    .callout-warn {
+      margin-top: 1.6rem;
+      padding: 1rem 1.25rem;
+      border-left: 3px solid var(--warn-border);
+      background: var(--warn-bg);
+      border-radius: 0 10px 10px 0;
+      font-size: 14px;
+      line-height: 1.7;
+    }
+
+    .shot-slot {
+      margin-top: 1.8rem;
+      padding: 1.5rem;
+      border-radius: 14px;
+      background: var(--bg-code);
+      border: 1px dashed var(--border-strong);
+      text-align: center;
+    }
+
+    .guide-link {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 1.1rem 1.25rem;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hair);
+      cursor: pointer;
+      transition: border-color 160ms ease, transform 160ms ease;
+    }
+    .guide-link:hover {
+      border-color: var(--accent-line);
+      transform: translateY(-1px);
+    }
+
+    kbd.keycap {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--bg-kbd);
+      border: 1px solid var(--border-hair);
+      color: var(--text-main);
+      line-height: 1.35;
+    }
+
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+      border: 1px solid var(--accent-line);
+      margin-right: 0.55rem;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body class="mode-dark antialiased min-h-screen transition-colors duration-200">
+  <div class="top-aura fixed top-0 inset-x-0 h-[340px] pointer-events-none z-0"></div>
+
+  <!-- Minimal Sticky Header -->
+  <header
+    class="sticky top-0 z-40 h-14 border-b backdrop-blur-xl"
+    style="background: var(--bg-header); border-color: var(--border-hair);"
+  >
+    <div class="max-w-[1320px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3 shrink-0">
+        <button id="btn-mobile-nav" type="button" class="lg:hidden p-1.5 rounded-md border cursor-pointer" style="border-color: var(--border-hair); color: var(--text-main);" aria-label="Toggle menu">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2 4h12M2 8h12M2 12h12" />
+          </svg>
+        </button>
+
+        <button type="button" data-page="welcome" class="flex items-center gap-2.5 cursor-pointer">
+          <svg viewBox="0 0 202 88" width="60" height="26" class="block">
+            <defs>
+              <linearGradient id="hd-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+                <stop id="hdt-0" offset="0%" stop-color="#7C3AED" />
+                <stop id="hdt-1" offset="28%" stop-color="#B599FF" />
+                <stop id="hdt-2" offset="50%" stop-color="#E0F2FE" />
+                <stop id="hdt-3" offset="72%" stop-color="#38BDF8" />
+                <stop id="hdt-4" offset="100%" stop-color="#3CD3C1" />
+              </linearGradient>
+              <radialGradient id="hd-silver" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                <stop offset="30%" stop-color="#CBD5E1" stop-opacity="0.65" />
+                <stop offset="70%" stop-color="#475569" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <g fill="none" stroke="url(#hd-tide)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+              <path d="M 127.8 24 L 127.8 64" />
+              <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+            </g>
+            <circle cx="89" cy="44" r="20.6" fill="#040309" />
+            <circle cx="89" cy="44" r="16.2" fill="url(#hd-silver)" />
+            <circle cx="89" cy="44" r="22" fill="none" stroke="url(#hd-tide)" stroke-width="4.2" />
+          </svg>
+          <span class="h-4 w-px" style="background: var(--border-hair);"></span>
+          <span class="text-xs font-medium tracking-wide" style="color: var(--text-muted);">Docs</span>
+        </button>
+      </div>
+
+      <!-- Instant Search Trigger -->
+      <button
+        id="btn-search"
+        type="button"
+        class="hidden sm:flex items-center justify-between gap-6 w-full max-w-xs px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
+        style="background: var(--bg-surface); border-color: var(--border-hair); color: var(--text-muted);"
+      >
+        <span class="flex items-center gap-2">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5L14 14" />
+          </svg>
+          Search guides…
+        </span>
+        <kbd class="font-mono text-xs px-1.5 py-0.5 rounded border" style="border-color: var(--border-hair);">Ctrl K</kbd>
+      </button>
+
+      <div class="flex items-center gap-4 text-xs shrink-0">
+        <a href="./index.html" class="opacity-70 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Overview</a>
+        <button id="btn-theme" type="button" class="px-2.5 py-1 rounded-md border cursor-pointer" style="border-color: var(--border-hair); color: var(--text-main);">
+          Light
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Spacious 3-Column Multi-Page Docs Shell -->
+  <div class="relative z-10 max-w-[1320px] mx-auto flex items-start">
+    <!-- Left Sidebar -->
+    <aside
+      id="sidebar"
+      class="hidden lg:block fixed lg:sticky top-14 left-0 z-30 w-64 h-[calc(100vh-3.5rem)] overflow-y-auto px-4 py-10 border-r shrink-0"
+      style="background: var(--bg-sidebar); border-color: var(--border-hair);"
+    >
+      <nav id="sidebar-nav" class="space-y-7" aria-label="Documentation pages"></nav>
+    </aside>
+
+    <!-- Center Focused Reading Column (ONE dedicated page rendered at a time) -->
+    <main class="flex-1 min-w-0 px-6 sm:px-12 pt-12 pb-28">
+      <article class="max-w-[680px] mx-auto">
+        <!-- Breadcrumb -->
+        <div id="breadcrumb" class="text-xs mb-5 flex items-center gap-2" style="color: var(--text-muted);"></div>
+
+        <!-- Active Page Body -->
+        <div id="page-content" class="doc-prose"></div>
+
+        <!-- Prev / Next Page Footer -->
+        <div id="pager" class="mt-20 pt-8 border-t grid grid-cols-1 sm:grid-cols-2 gap-4" style="border-color: var(--border-hair);"></div>
+      </article>
+    </main>
+
+    <!-- Right Dynamic "On This Page" TOC -->
+    <aside class="hidden xl:block sticky top-14 w-56 h-[calc(100vh-3.5rem)] px-4 py-12 shrink-0">
+      <div class="text-xs font-semibold mb-3" style="color: var(--text-main);">On this page</div>
+      <div id="toc-list" class="space-y-0.5"></div>
+    </aside>
+  </div>
+
+  <!-- Ctrl+K Search Modal -->
+  <div id="search-modal" class="hidden fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4" style="background: rgba(4, 3, 9, 0.72); backdrop-filter: blur(8px);">
+    <div class="w-full max-w-lg rounded-2xl border overflow-hidden shadow-2xl" style="background: var(--bg-code); border-color: var(--border-strong);">
+      <div class="flex items-center gap-3 px-4 py-3 border-b" style="border-color: var(--border-hair);">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="color: var(--text-muted);">
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="M10.5 10.5L14 14" />
+        </svg>
+        <input id="search-input" type="text" placeholder="Jump to a guide or section…" class="flex-1 bg-transparent outline-none text-sm" style="color: var(--text-main);" autocomplete="off" />
+        <kbd class="font-mono text-xs px-1.5 py-0.5 rounded border" style="border-color: var(--border-hair); color: var(--text-muted);">Esc</kbd>
+      </div>
+      <div id="search-results" class="max-h-72 overflow-y-auto p-2 space-y-1"></div>
+    </div>
+  </div>
+
+  <script>
+    /* ==================== HELPER TEMPLATES ==================== */
+    function codeBlock(label, id, code) {
+      return `
+        <div class="code-block">
+          <div class="flex items-center justify-between px-4 py-2 border-b text-xs" style="border-color: var(--border-hair); color: var(--text-muted);">
+            <span>${label}</span>
+            <button type="button" class="copy-btn font-mono cursor-pointer hover:opacity-100 opacity-80" data-copy="${id}">Copy</button>
+          </div>
+          <pre id="${id}" class="p-4 text-xs font-mono overflow-x-auto leading-relaxed" style="color: var(--text-main);">${code}</pre>
+        </div>`;
+    }
+
+    function shotSlot(caption, assetPath) {
+      return `
+        <div class="shot-slot">
+          <div class="text-sm font-medium mb-1" style="color: var(--text-main);">${caption}</div>
+          <div class="text-xs font-mono" style="color: var(--text-muted);">Image slot: ${assetPath}</div>
+        </div>`;
+    }
+
+    /* ==================== 8 DEDICATED HUMAN DOCUMENTATION PAGES ==================== */
+    const PAGES = [
+      {
+        id: 'welcome',
+        group: 'Getting Started',
+        title: 'Welcome to Void',
+        summary: 'How Void thinks about secrets, local AI, and protecting you from accidental leaks.',
+        headings: [
+          { id: 'mental-model', text: 'How Void works' },
+          { id: 'core-concepts', text: 'Five core concepts' },
+          { id: 'where-to-start', text: 'Where to go next' },
+        ],
+        html: `
+          <h1>Welcome to Void</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            A calm, practical guide to storing secrets, stopping accidental AI leaks, and letting coding agents use your credentials safely.
+          </p>
+
+          <p>
+            Most password managers were built like digital filing cabinets: you invent folder paths, copy raw API keys into <code>.env</code> files, and hope nothing running on your computer reads them. Void starts from a different assumption: modern developer machines run autonomous coding agents, browser extensions, and AI chats right alongside your personal keys.
+          </p>
+          <p>
+            Void puts a clear boundary around what matters most. You interact with one fast interface to save, search, share, and approve access, while deterministic cryptography and local-only intelligence handle the heavy lifting underneath.
+          </p>
+
+          <h2 id="mental-model">How Void works</h2>
+          <p>
+            Void separates <strong>everyday usability</strong> from <strong>cryptographic enforcement</strong>. When you paste a messy email, search by meaning, or ask a question about an encrypted PDF, a local model helps you organize and understand it in volatile RAM.
+          </p>
+          <p>
+            When it is time to actually decrypt a password, sign a transfer, or inject an API key into an agent request, AI steps completely out of the way. Deterministic code enforces your policy, checks your hardware key or biometric confirmation, and keeps a tamper-evident local audit record.
+          </p>
+
+          <div class="callout-note">
+            <strong>The golden rule:</strong> AI can explain, parse into a draft, warn, or suggest denying. It can never approve access on your behalf, read raw passwords, or generate cryptographic randomness.
+          </div>
+
+          <h2 id="core-concepts">Five core concepts</h2>
+          <p>Everything in Void maps to five simple building blocks regardless of which encryption format you choose:</p>
+          <ul>
+            <li><strong>Vaults:</strong> logical stores backed by <code>Void Native PQ</code> (hidden filenames + post-quantum <code>age</code>), <code>AgeGit</code>, or your existing <code>gopass</code> directory.</li>
+            <li><strong>Entries:</strong> typed records for logins, API credentials, secure notes, keys, and binary/PDF attachments.</li>
+            <li><strong>Identities:</strong> the keys that unlock your vaults: YubiKey (PIV/FIDO2), Windows Hello / Touch ID / TPM 2.0, and offline recovery keys.</li>
+            <li><strong>Intent Bar:</strong> a global floating bar (<code>Ctrl+Shift+P</code>) for instant copy, unstructured paste parsing, natural commands, and local document Q&amp;A.</li>
+            <li><strong>Void Gatekeeper &amp; Broker:</strong> the local consent prompt and zero-exposure proxy that lets AI agents call APIs using opaque <code>void://</code> handles.</li>
+          </ul>
+
+          ${shotSlot('Security Briefing Home & Three-Pane Vault Inspector', 'docs/assets/dashboard.png')}
+
+          <h2 id="where-to-start">Where to go next</h2>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-5">
+            <button type="button" data-page="installation" class="guide-link">
+              <div class="text-sm font-semibold mb-1" style="color: var(--text-main);">First-time setup →</div>
+              <div class="text-xs" style="color: var(--text-muted);">Install Void, create your first vault, and register an unlock identity.</div>
+            </button>
+            <button type="button" data-page="intent-bar" class="guide-link">
+              <div class="text-sm font-semibold mb-1" style="color: var(--text-main);">Daily Intent Bar workflow →</div>
+              <div class="text-xs" style="color: var(--text-muted);">Search in under 50 ms, drop messy secrets, and run slash commands.</div>
+            </button>
+            <button type="button" data-page="privacy-firewall" class="guide-link">
+              <div class="text-sm font-semibold mb-1" style="color: var(--text-main);">Protect outbound pastes →</div>
+              <div class="text-xs" style="color: var(--text-muted);">Stop real passwords or API keys from leaking into AI chats.</div>
+            </button>
+            <button type="button" data-page="agent-broker" class="guide-link">
+              <div class="text-sm font-semibold mb-1" style="color: var(--text-main);">Connect AI coding agents →</div>
+              <div class="text-xs" style="color: var(--text-muted);">Wire up void-mcp and BrokerPolicy rules with zero raw key exposure.</div>
+            </button>
+          </div>
+        `,
+      },
+      {
+        id: 'installation',
+        group: 'Getting Started',
+        title: 'Installation & First Launch',
+        summary: 'Install Void on Windows, macOS, or Linux and complete your initial vault setup.',
+        headings: [
+          { id: 'download-app', text: 'Download for your OS' },
+          { id: 'first-launch', text: 'First launch walkthrough' },
+          { id: 'legacy-gopass', text: 'Using an existing gopass store' },
+          { id: 'updates', text: 'How automatic updates work' },
+        ],
+        html: `
+          <h1>Installation & First Launch</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            Install Void in under a minute on Windows, macOS, or Linux. No external CLI tools are required unless you are mounting a legacy GPG store.
+          </p>
+
+          <h2 id="download-app">Download for your OS</h2>
+          <p>Select your operating system below to see the recommended installer and setup notes.</p>
+
+          <div class="mt-5 rounded-xl border overflow-hidden" style="background: var(--bg-surface); border-color: var(--border-hair);">
+            <div class="flex border-b text-xs font-medium" style="border-color: var(--border-hair);">
+              <button type="button" data-os="win" class="os-tab px-5 py-2.5 cursor-pointer border-b-2">Windows</button>
+              <button type="button" data-os="mac" class="os-tab px-5 py-2.5 cursor-pointer border-b-2">macOS</button>
+              <button type="button" data-os="linux" class="os-tab px-5 py-2.5 cursor-pointer border-b-2">Linux</button>
+            </div>
+            <div id="os-panel" class="p-5 text-sm space-y-3" style="color: var(--text-prose);"></div>
+          </div>
+
+          <h2 id="first-launch">First launch walkthrough</h2>
+          <p>The first time you open Void, a short guided setup walks you through three choices:</p>
+          <ol>
+            <li><strong>Pick or create a vault:</strong> For new setups, choose <strong>Void Native PQ</strong>. It encrypts both your secret contents and every filename using post-quantum <code>age</code>.</li>
+            <li><strong>Add a primary identity and a backup:</strong> Register a hardware key (YubiKey PIV/FIDO2) or platform biometric unlock (Windows Hello / Touch ID). Void strongly encourages creating an offline recovery key so a lost device never locks you out.</li>
+            <li><strong>Choose your AI comfort level:</strong> Local AI starts <strong>disabled</strong> by default. You can enable the on-device Micro-AI later inside <strong>Settings → Intelligence</strong> for semantic search and the Privacy Firewall.</li>
+          </ol>
+
+          <h2 id="legacy-gopass">Using an existing gopass store</h2>
+          <p>
+            If you already use <code>gopass</code> with GPG, Void automatically detects your store at <code>~/.local/share/gopass/stores</code> (or your configured path) and mounts it alongside any new vaults.
+          </p>
+          ${codeBlock('Optional legacy CLI prerequisites', 'inst-legacy', `Windows:  winget install gopasspw.gopass
+macOS:    brew install gopass gnupg
+Linux:    sudo apt install gopass`)}
+
+          <p>
+            When you are ready to leave plaintext filenames and classical RSA/ECC history behind, open <strong>Settings → Vaults → Migrate to Age PQ</strong> to re-encrypt entries cleanly into a fresh post-quantum repository.
+          </p>
+
+          <h2 id="updates">How automatic updates work</h2>
+          <p>
+            Installed builds use <strong>Velopack</strong> to check GitHub Releases on launch, download compact binary delta patches, and swap versions atomically in place. You never have to uninstall older builds or re-run an installer manually.
+          </p>
+        `,
+      },
+      {
+        id: 'intent-bar',
+        group: 'Core Guides',
+        title: 'Using the Intent Bar',
+        summary: 'Instant lookup, unstructured paste parsing, RAM-only document Q&A, and slash commands.',
+        headings: [
+          { id: 'quick-lookup', text: 'Fast keyboard lookup' },
+          { id: 'drop-anything', text: 'Drop anything in to create an entry' },
+          { id: 'semantic-and-qa', text: 'Semantic search & asking PDFs' },
+          { id: 'commands', text: 'Natural-language commands' },
+        ],
+        html: `
+          <h1>Using the Intent Bar</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            The Intent Bar is how you live in Void day to day. Press one shortcut from anywhere to grab a password, file a messy secret, or ask a question against an encrypted document.
+          </p>
+
+          <h2 id="quick-lookup">Fast keyboard lookup</h2>
+          <p>
+            Press <kbd class="keycap">Ctrl+Shift+P</kbd> (<kbd class="keycap">Cmd+Shift+P</kbd> on macOS) from any app. As you type, Void runs deterministic fuzzy matching directly against your decrypted index in <strong>under 50 milliseconds</strong>. Local AI never delays a normal password lookup.
+          </p>
+          <ul>
+            <li>Press <kbd class="keycap">Enter</kbd> (or <kbd class="keycap">Ctrl+C</kbd>) to copy the password and dismiss the bar.</li>
+            <li>Press <kbd class="keycap">Alt+U</kbd> to copy the username or email.</li>
+            <li>Press <kbd class="keycap">Alt+O</kbd> to copy the current 6-digit TOTP code.</li>
+            <li>Press <kbd class="keycap">Alt+E</kbd> to jump straight into editing the entry in the full inspector.</li>
+          </ul>
+          <p>
+            Everything copied from Void carries OS clipboard-history exclusion flags (preventing Windows Clipboard History, macOS pasteboard observers, or screen-recall tools from archiving it) and automatically clears after your configured purge timeout.
+          </p>
+
+          ${shotSlot('Intent Bar & Quick Access overlay', 'docs/assets/quick-access.png')}
+
+          <h2 id="drop-anything">Drop anything in to create an entry</h2>
+          <p>
+            Instead of opening a form and deciding which folder a credential belongs in, copy messy text directly into the Intent Bar (for example an onboarding email, a <code>.env</code> block, a router sticker scan, or a cloud service-account JSON).
+          </p>
+          <p>
+            Void parses the text strictly in volatile RAM and expands the bar into a clean, editable draft card showing the detected entry type, logical path, metadata keys, tags, and any duplicate warnings. Review the fields, press <strong>Approve</strong>, and Void encrypts and syncs it automatically.
+          </p>
+
+          <h2 id="semantic-and-qa">Semantic search & asking PDFs</h2>
+          <p>
+            When fuzzy matching isn't enough (maybe you forgot what you named an entry), type what you remember in plain English, like <em>"austin staging postgres"</em> or <em>"home wifi password"</em>. Void searches encrypted vector embeddings stored in <code>ai-index.age</code>, built exclusively from paths, tags, and note titles (never secret values).
+          </p>
+          <p>
+            For sensitive documents stored inside Void (passports, leases, insurance policies, recovery runbooks), select one or more entries and ask a question right in the drawer. The document is decrypted strictly in RAM for the duration of your question, zero bytes are sent to the cloud, and the context is wiped when you close the bar.
+          </p>
+
+          <h2 id="commands">Natural-language commands</h2>
+          <p>Start a query with <code>/</code> to trigger fast actions directly from the Intent Bar:</p>
+          ${codeBlock('Common Intent Bar commands', 'ib-cmds', `# Generate a 24-char password, save under websites/, copy, and sync
+/new stripe.com dev@acme.com
+
+# Pre-configure a signed 1-hour Void Drop P2P share
+/share aws-staging for 1h signed
+
+# Open a scoped 30-minute broker lease for an AI agent
+/lease openai to cursor 30m
+
+# Show a human-readable summary of today's Gatekeeper activity
+/audit today`)}
+        `,
+      },
+      {
+        id: 'vaults-and-sync',
+        group: 'Core Guides',
+        title: 'Vaults, Encryption & Sync',
+        summary: 'Choose a storage backend, hide filenames with Void Native PQ, and sync with jj or git.',
+        headings: [
+          { id: 'choosing-backend', text: 'Choosing a vault backend' },
+          { id: 'on-disk-layout', text: 'How Void Native PQ hides metadata' },
+          { id: 'identities', text: 'Hardware keys & recovery' },
+          { id: 'vcs-sync', text: 'Syncing with jj or git' },
+        ],
+        html: `
+          <h1>Vaults, Encryption & Sync</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            Void gives you one unified workspace regardless of whether your store uses post-quantum <code>age</code> or legacy GnuPG.
+          </p>
+
+          <h2 id="choosing-backend">Choosing a vault backend</h2>
+          <p>You can mount multiple vaults side by side, for example a new post-quantum personal vault and a legacy team <code>gopass</code> repo:</p>
+          <ul>
+            <li><strong>Void Native PQ (Recommended):</strong> Stores every entry and attachment as an opaque UUID <code>.age</code> file using hybrid post-quantum encryption (<code>ML-KEM-768 + X25519</code>). All human-readable paths live inside an encrypted <code>index.age</code> file so nothing leaks on disk or in Git hosting history.</li>
+            <li><strong>AgeGit:</strong> Uses the same modern <code>age</code> cryptography, but keeps readable folder paths if you prefer inspecting filenames directly from the terminal.</li>
+            <li><strong>Gopass (Legacy):</strong> Full compatibility with existing <code>gopass</code> / OpenPGP stores while you transition at your own pace.</li>
+          </ul>
+
+          <h2 id="on-disk-layout">How Void Native PQ hides metadata</h2>
+          <p>
+            Traditional stores save paths like <code>bank/chase.gpg</code> in plaintext. Any local script, backup tool, or AI agent scanning your home folder can map every bank and cloud account you own without decrypting a single byte.
+          </p>
+          <p>
+            Void Native PQ avoids this completely while staying 100% readable by the standard <code>age</code> / <code>rage</code> CLI, with zero proprietary lock-in:
+          </p>
+          ${codeBlock('Void Native PQ directory structure', 'vn-layout', `<vault-root>/
+├── vault.json            # Public header (format version, crypto suite, recipient tags)
+├── index.age             # Encrypted index mapping UUID → { path, type, tags, policy }
+├── ai-index.age          # Encrypted semantic search vectors (non-secret fields only)
+├── entries/
+│   ├── 0f3a9c12-...age   # Encrypted entry payload
+│   └── 84b1d70e-...age
+└── blobs/
+    └── c2e84a91-...age   # Encrypted binary / PDF attachment (never named by original file)`)}
+
+          <h2 id="identities">Hardware keys & recovery</h2>
+          <p>
+            Manage unlock keys under <strong>Settings → Identities</strong>. Void supports YubiKey (PIV / OpenPGP / FIDO2), platform enclaves (Windows Hello, Touch ID, TPM 2.0), and offline recovery passphrases.
+          </p>
+          <p>
+            Open the built-in <strong>Security Posture Audit</strong> to verify your YubiKey touch policy (<code>UIF = On</code>), check cached PIN TTLs, spot single-key points of failure, and confirm post-quantum recipient readiness.
+          </p>
+
+          <h2 id="vcs-sync">Syncing with jj or git</h2>
+          <p>
+            Void automatically detects whether a vault directory is managed by <strong>Jujutsu (<code>jj</code>)</strong> or <strong>Git (<code>git</code>)</strong>. Turn on <strong>Auto Sync</strong> in Settings to commit, pull, and push cleanly whenever you save an entry, run a migration, or accept a vault cleanup proposal. Because every change is a normal VCS commit, reorganizing folders is always cleanly undoable.
+          </p>
+        `,
+      },
+      {
+        id: 'privacy-firewall',
+        group: 'AI & Security',
+        title: 'Outbound Privacy Firewall',
+        summary: 'Prevent accidentally pasting real passwords or API keys into AI chats, Slack, or wrong websites.',
+        headings: [
+          { id: 'what-it-catches', text: 'What it protects you from' },
+          { id: 'how-matching-works', text: 'How matching works privately' },
+          { id: 'handling-an-alert', text: 'When Void intercepts a paste' },
+          { id: 'allowlists', text: 'Managing trusted domains' },
+        ],
+        html: `
+          <h1>Outbound Privacy Firewall</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            Copying a config snippet to paste into ChatGPT, Claude, Slack, or a GitHub issue shouldn't accidentally leak a production API key.
+          </p>
+
+          <h2 id="what-it-catches">What it protects you from</h2>
+          <p>
+            When enabled under <strong>Settings → Intelligence → Privacy Firewall</strong>, Void watches outbound clipboard pastes for two kinds of accidental exposure:
+          </p>
+          <ul>
+            <li><strong>Known vault secrets:</strong> Any password, token, or API key currently stored in your unlocked vaults, even if it is embedded inside a larger log file, stack trace, or JSON blob.</li>
+            <li><strong>Unstored secret patterns:</strong> Common credentials not yet saved in Void, such as cloud API key prefixes, private SSH key headers, database connection strings, and personal identifiers.</li>
+          </ul>
+
+          <h2 id="how-matching-works">How matching works privately</h2>
+          <p>
+            Void never uploads your clipboard to any server and never writes raw pasted text to disk. Instead, it maintains an <strong>in-RAM keyed HMAC / rolling Bloom fingerprint</strong> of your vault's sensitive strings plus an on-device Micro-AI classifier (&lt;100 MB ONNX) running strictly locally.
+          </p>
+          <p>
+            Only when a match fires on an unapproved destination does Void inspect the foreground app name (or optional browser tab origin) and surface a quiet intercept card.
+          </p>
+
+          <h2 id="handling-an-alert">When Void intercepts a paste</h2>
+          <p>You stay in complete control with three clear options:</p>
+          <ul>
+            <li><strong>Redact:</strong> Replaces the detected secret inline with a clean placeholder like <code>{{VOID_REDACTED_1}}</code> before letting the rest of your text through.</li>
+            <li><strong>Swap for <code>void://</code> handle:</strong> Replaces the raw value with its opaque handle (e.g., <code>void://work/openai-prod</code>) so an AI coding agent can still reference the right credential through Void Broker without seeing the key itself.</li>
+            <li><strong>Allow once:</strong> Permits that single intentional paste and logs the event outcome (never the plaintext secret) in your local hash-chained audit log.</li>
+          </ul>
+
+          <div class="callout-warn">
+            <strong>Audit privacy:</strong> Void's local audit log records only the timestamp, target app/domain, opaque handle, and your choice (<code>redacted</code>, <code>swapped</code>, or <code>allowed</code>). It never stores raw clipboard contents.
+          </div>
+
+          <h2 id="allowlists">Managing trusted domains</h2>
+          <p>
+            If you routinely paste a specific credential into a trusted destination (for example, your company's internal dashboard), click <strong>Always allow on this origin</strong> on the intercept card, or manage rules anytime under <strong>Settings → Privacy Firewall → Allowlist</strong>.
+          </p>
+        `,
+      },
+      {
+        id: 'agent-broker',
+        group: 'AI & Security',
+        title: 'Connecting AI Agents (Broker & MCP)',
+        summary: 'Give Claude, Cursor, Antigravity, or scripts scoped API access without ever exposing raw secrets.',
+        headings: [
+          { id: 'policy-schema', text: '1. Enable brokering on one entry' },
+          { id: 'mcp-setup', text: '2. Connect void-mcp' },
+          { id: 'void-run', text: '3. Run scripts with void run' },
+          { id: 'gatekeeper-prompts', text: '4. Approving requests in Gatekeeper' },
+        ],
+        html: `
+          <h1>Connecting AI Agents (Broker & MCP)</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            The safest API key for an AI agent is one it never sees in its context window, environment variables, or config files.
+          </p>
+
+          <p>
+            Every secret in Void defaults to <strong>deny-all for agents</strong>. When you opt a specific entry in, agents reference only its opaque handle (like <code>void://work/openai</code>), while Void injects the real secret at the TLS egress layer and scrubs any echoed values out of responses before handing them back.
+          </p>
+
+          <h2 id="policy-schema">1. Enable brokering on one entry</h2>
+          <p>
+            Open any API credential in Void and switch to the <strong>Agent Access</strong> tab. Void's Policy Copilot can auto-draft a least-privilege rule from recognized key prefixes (<code>sk-proj-</code>, <code>ghp_</code>, <code>AKIA…</code>), or you can edit the JSON directly:
+          </p>
+          ${codeBlock('Example BrokerPolicy JSON', 'ab-policy', `{
+  "brokerable": true,
+  "allow_raw_read": false,
+  "allowed_hosts": ["api.openai.com"],
+  "inject_mode": "http_header",
+  "header_template": "Authorization: Bearer {{secret}}",
+  "require_touch": true,
+  "max_lease_seconds": 600
+}`)}
+          <ul>
+            <li><strong><code>allow_raw_read: false</code></strong> guarantees the agent can never retrieve the plaintext secret string.</li>
+            <li><strong><code>allowed_hosts</code></strong> strictly pins outbound HTTPS requests. Redirects to unlisted hosts are blocked automatically.</li>
+            <li><strong><code>require_touch: true</code></strong> requires physical YubiKey touch or biometric confirmation before issuing a lease.</li>
+            <li><strong><code>max_lease_seconds</code></strong> automatically expires approval after your chosen window (e.g., 10 minutes).</li>
+          </ul>
+
+          <h2 id="mcp-setup">2. Connect void-mcp</h2>
+          <p>
+            Void ships with <code>void-mcp</code>, a lightweight local MCP server that talks to Void over an OS-authenticated pipe (no open TCP ports and no plaintext bearer token files):
+          </p>
+          ${codeBlock('Add void-mcp to your MCP client config', 'ab-mcp', `{
+  "mcpServers": {
+    "void": {
+      "command": "void-mcp"
+    }
+  }
+}`)}
+          <p>Your agent immediately gains three safe tools without storing a single key in JSON:</p>
+          <ul>
+            <li><code>vault_list_brokerable()</code>: lists only opaque handles and allowed hosts for opted-in entries.</li>
+            <li><code>broker_http_request()</code>: performs an allowlisted HTTPS request with injected auth and scrubbed response bodies.</li>
+            <li><code>broker_exec()</code>: runs an approved subprocess via <code>void run</code> with real-time stdout/stderr secret scrubbing.</li>
+          </ul>
+
+          <h2 id="void-run">3. Run scripts with void run</h2>
+          <p>
+            When running a CLI tool or Python script directly from the terminal, pass handles instead of putting keys into a <code>.env</code> file:
+          </p>
+          ${codeBlock('Ephemeral secret injection', 'ab-run', `void run --secret OPENAI_API_KEY=void://work/openai -- python script.py`)}
+          <p>
+            The resolved secret exists strictly inside the child process's isolated environment. Void scrubs stdout and stderr in real time so accidental <code>print(os.environ)</code> calls never leak your credential.
+          </p>
+
+          <h2 id="gatekeeper-prompts">4. Approving requests in Gatekeeper</h2>
+          <p>
+            Whenever an agent requests a secret without an active lease (or when <code>require_touch</code> is enabled), <strong>Void Gatekeeper</strong> pops up showing the verified caller executable and PID, the target handle, the destination host, and a plain-English risk summary of the action. Choose <strong>Approve Once</strong>, <strong>Approve for TTL</strong>, or <strong>Deny</strong>.
+          </p>
+        `,
+      },
+      {
+        id: 'void-drop',
+        group: 'Sharing & Tools',
+        title: 'Void Drop (P2P Sharing)',
+        summary: 'Stream secrets or binary files directly from volatile RAM to a recipient browser with zero server storage.',
+        headings: [
+          { id: 'creating-drop', text: 'Creating a drop' },
+          { id: 'preflight-redaction', text: 'Pre-flight PII & secret check' },
+          { id: 'verification', text: 'How recipients verify your drop' },
+          { id: 'self-hosting', text: 'Self-hosted signaling' },
+        ],
+        html: `
+          <h1>Void Drop (P2P Sharing)</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            Send a note, API key, or file directly to someone's browser over end-to-end encrypted WebRTC. It is never persisted to chat history, cloud drives, or disk.
+          </p>
+
+          <h2 id="creating-drop">Creating a drop</h2>
+          <p>
+            Open <strong>Void Drop</strong> from the sidebar (or type <code>/share</code> in the Intent Bar), paste text or drop a file, and set your guardrails:
+          </p>
+          <ol>
+            <li><strong>Lifetime (TTL):</strong> Choose how long the link remains active (up to 24 hours).</li>
+            <li><strong>Download limit:</strong> Cap how many times the payload can be streamed (default is <code>1</code> one-time view).</li>
+            <li><strong>Optional recipient encryption:</strong> Lock the drop to a recipient's post-quantum <code>age1pq1...</code> public key so only their identity can open it even after transfer.</li>
+            <li><strong>Sender signing:</strong> Sign the drop with your Ed25519 / SSH-Sig key (optionally backed by your YubiKey) so the recipient knows it came from you.</li>
+          </ol>
+          <p>
+            Active drops live strictly in volatile Main Process RAM. The moment the download limit hits, the TTL expires, or you close/lock Void, every buffer is zeroed out.
+          </p>
+
+          ${shotSlot('Void Drop P2P sharing view', 'docs/assets/void-drop.png')}
+
+          <h2 id="preflight-redaction">Pre-flight PII & secret check</h2>
+          <p>
+            Before streaming a Markdown note or PDF, Void's local AI scans the outgoing payload for accidental oversharing (like an unrelated SSH key, token, or SSN sitting further down in the file) and offers one-click redaction before the link goes live.
+          </p>
+
+          <h2 id="verification">How recipients verify your drop</h2>
+          <p>
+            Recipients open the share link in any modern browser with zero installs required. The browser page verifies the SHA-256 integrity digest and your <strong>Ed25519 signature natively via WebCrypto</strong> before displaying the decrypted content.
+          </p>
+
+          <h2 id="self-hosting">Self-hosted signaling</h2>
+          <p>
+            WebRTC signaling only introduces the two peers and never sees decrypted data. Teams who prefer complete infrastructure isolation can point Void to a self-hosted signaling endpoint under <strong>Settings → Void Drop → Signaling</strong>.
+          </p>
+        `,
+      },
+      {
+        id: 'shortcuts-and-settings',
+        group: 'Reference',
+        title: 'Shortcuts, Pinentry & Settings',
+        summary: 'Complete hotkey reference, clipboard protection, screen-capture shielding, and legacy GPG pinentry.',
+        headings: [
+          { id: 'hotkey-table', text: 'Default keyboard shortcuts' },
+          { id: 'privacy-controls', text: 'Screen-capture & clipboard protection' },
+          { id: 'pinentry-bridge', text: 'Legacy GPG Pinentry bridge' },
+        ],
+        html: `
+          <h1>Shortcuts, Pinentry & Settings</h1>
+          <p class="text-base mt-3" style="color: var(--text-muted);">
+            Customize hotkeys, tune privacy defaults, and manage legacy GnuPG integration from one place.
+          </p>
+
+          <h2 id="hotkey-table">Default keyboard shortcuts</h2>
+          <p>Every shortcut can be remapped interactively using the recorder under <strong>Settings → Keyboard Shortcuts</strong>.</p>
+
+          <div class="mt-5 overflow-x-auto rounded-xl border" style="border-color: var(--border-hair);">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead style="background: var(--bg-code); color: var(--text-muted);">
+                <tr>
+                  <th class="px-4 py-3 font-semibold">Action</th>
+                  <th class="px-4 py-3 font-semibold">Windows / Linux</th>
+                  <th class="px-4 py-3 font-semibold">macOS</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y" style="border-color: var(--border-hair); color: var(--text-prose);">
+                <tr><td class="px-4 py-3">Toggle Intent Bar (Global)</td><td class="px-4 py-3"><kbd class="keycap">Ctrl+Shift+P</kbd></td><td class="px-4 py-3"><kbd class="keycap">Cmd+Shift+P</kbd></td></tr>
+                <tr><td class="px-4 py-3">Password Generator (Global)</td><td class="px-4 py-3"><kbd class="keycap">Ctrl+Shift+G</kbd></td><td class="px-4 py-3"><kbd class="keycap">Cmd+Shift+G</kbd></td></tr>
+                <tr><td class="px-4 py-3">Quick Create Popup</td><td class="px-4 py-3"><kbd class="keycap">Ctrl+N</kbd></td><td class="px-4 py-3"><kbd class="keycap">Cmd+N</kbd></td></tr>
+                <tr><td class="px-4 py-3">Copy Password</td><td class="px-4 py-3"><kbd class="keycap">Ctrl+C</kbd></td><td class="px-4 py-3"><kbd class="keycap">Cmd+C</kbd></td></tr>
+                <tr><td class="px-4 py-3">Copy Username</td><td class="px-4 py-3"><kbd class="keycap">Alt+U</kbd></td><td class="px-4 py-3"><kbd class="keycap">⌥+U</kbd></td></tr>
+                <tr><td class="px-4 py-3">Copy TOTP</td><td class="px-4 py-3"><kbd class="keycap">Alt+O</kbd></td><td class="px-4 py-3"><kbd class="keycap">⌥+O</kbd></td></tr>
+                <tr><td class="px-4 py-3">Edit Selected Entry</td><td class="px-4 py-3"><kbd class="keycap">Alt+E</kbd></td><td class="px-4 py-3"><kbd class="keycap">⌥+E</kbd></td></tr>
+                <tr><td class="px-4 py-3">Instant Create</td><td class="px-4 py-3" colspan="2"><kbd class="keycap">/new domain user</kbd></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2 id="privacy-controls">Screen-capture & clipboard protection</h2>
+          <ul>
+            <li><strong>Content protection:</strong> Void enforces OS-level screen-capture shielding on all sensitive windows and Gatekeeper prompts so video calls, recorders, and screenshots cannot capture visible secrets.</li>
+            <li><strong>Concealed clipboard writes:</strong> Copied secrets set platform history-exclusion markers and auto-purge after your chosen delay.</li>
+            <li><strong>Sleep & lock wipe:</strong> Locking your screen or suspending your computer immediately clears active Intent Bar state and volatile caches.</li>
+          </ul>
+
+          <h2 id="pinentry-bridge">Legacy GPG Pinentry bridge</h2>
+          <p>
+            If you still use <code>gpg</code>, <code>git</code> commit signing, or <code>gopass</code> from the terminal, <code>pinentry-void</code> automatically provisions itself into <code>gpg-agent.conf</code> with <code>gpg-agent --gpgconf-test</code> rollback validation. Prompts route over OS-native authenticated IPC (Named Pipe DACL on Windows; UDS <code>0700</code> + peer PID on macOS/Linux) straight into <strong>Void Gatekeeper</strong>.
+          </p>
+          ${shotSlot('Void Gatekeeper / Pinentry prompt', 'docs/assets/pinentry.png')}
+        `,
+      },
+    ];
+
+    /* ==================== MULTI-PAGE ROUTER & RENDERER ==================== */
+    const GROUPS = ['Getting Started', 'Core Guides', 'AI & Security', 'Sharing & Tools', 'Reference'];
+    const sidebar = document.getElementById('sidebar');
+    const sidebarNav = document.getElementById('sidebar-nav');
+    const breadcrumb = document.getElementById('breadcrumb');
+    const pageContent = document.getElementById('page-content');
+    const tocList = document.getElementById('toc-list');
+    const pager = document.getElementById('pager');
+
+    let currentPageId = 'welcome';
+    let tocObserver = null;
+
+    function buildSidebar() {
+      sidebarNav.innerHTML = GROUPS.map((group) => {
+        const items = PAGES.filter((p) => p.group === group);
+        return `
+          <div>
+            <div class="px-3 mb-2 text-xs font-semibold tracking-wider uppercase" style="color: var(--text-muted);">${group}</div>
+            <div class="space-y-0.5">
+              ${items.map((p) => `<button type="button" data-page="${p.id}" class="nav-item ${p.id === currentPageId ? 'active' : ''}">${p.title}</button>`).join('')}
+            </div>
+          </div>`;
+      }).join('');
+      bindPageTriggers(sidebarNav);
+    }
+
+    function renderOsTabs() {
+      const osPanel = document.getElementById('os-panel');
+      if (!osPanel) return;
+      const content = {
+        win: `
+          <p>Download <strong>Void-win-Setup.exe</strong> from the latest GitHub Release and run it. Void installs per-user into <code>%LocalAppData%\\Void</code> with no UAC administrator prompt.</p>
+          <p>Background global shortcuts, system-tray hiding, and Windows Hello unlock work out of the box.</p>`,
+        mac: `
+          <p>Download <strong>Void-osx-arm64-Setup.pkg</strong> (Apple Silicon) or <strong>Void-osx-x64-Setup.pkg</strong> (Intel) and complete the installer.</p>
+          <p>Touch ID enclave unlock and concealed NSPasteboard clipboard markers are enabled automatically.</p>`,
+        linux: `
+          <p>Download <strong>Void.AppImage</strong>, make it executable, and launch it directly:</p>
+          ${codeBlock('Launch Void AppImage on Linux', 'linux-run', `chmod +x Void.AppImage\n./Void.AppImage`)}`,
+      };
+
+      function pick(os) {
+        osPanel.innerHTML = content[os];
+        bindCopyButtons(osPanel);
+        document.querySelectorAll('.os-tab').forEach((t) => {
+          const active = t.dataset.os === os;
+          t.style.borderBottomColor = active ? 'var(--accent-line)' : 'transparent';
+          t.style.color = active ? 'var(--text-main)' : 'var(--text-muted)';
+        });
+      }
+      document.querySelectorAll('.os-tab').forEach((t) => t.addEventListener('click', () => pick(t.dataset.os)));
+      const ua = navigator.userAgent.toLowerCase();
+      pick(ua.includes('mac') ? 'mac' : ua.includes('linux') ? 'linux' : 'win');
+    }
+
+    function bindCopyButtons(scope = document) {
+      scope.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = document.getElementById(btn.dataset.copy);
+          if (!target) return;
+          try { await navigator.clipboard.writeText(target.textContent); } catch (_) {}
+          const old = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = old; }, 1400);
+        });
+      });
+    }
+
+    function bindPageTriggers(scope = document) {
+      scope.querySelectorAll('[data-page]').forEach((el) => {
+        el.addEventListener('click', () => {
+          renderPage(el.dataset.page, el.dataset.anchor || null);
+          if (window.innerWidth < 1024) sidebar.classList.add('hidden');
+        });
+      });
+    }
+
+    function renderPage(pageId, anchorId = null) {
+      const idx = PAGES.findIndex((p) => p.id === pageId);
+      const page = PAGES[idx >= 0 ? idx : 0];
+      currentPageId = page.id;
+
+      // Update sidebar active state
+      sidebarNav.querySelectorAll('.nav-item').forEach((b) => {
+        b.classList.toggle('active', b.dataset.page === page.id);
+      });
+
+      // Breadcrumb
+      breadcrumb.innerHTML = `<span>${page.group}</span><span style="opacity:0.45;">/</span><span style="color: var(--text-main);">${page.title}</span>`;
+
+      // Main content
+      pageContent.innerHTML = page.html;
+      bindCopyButtons(pageContent);
+      bindPageTriggers(pageContent);
+      if (page.id === 'installation') renderOsTabs();
+
+      // Add clickable deep-link copy anchors to every h2 section header
+      pageContent.querySelectorAll('h2[id]').forEach((h) => {
+        const headingText = h.textContent.trim();
+        const hash = `#${page.id}/${h.id}`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'heading-anchor';
+        btn.title = 'Copy link to section';
+        btn.setAttribute('aria-label', `Copy link to ${headingText}`);
+        btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>`;
+
+        const badge = document.createElement('span');
+        badge.className = 'heading-copied hidden';
+        badge.textContent = 'Copied';
+
+        btn.addEventListener('click', async () => {
+          const base = (window.location.origin && window.location.origin !== 'null')
+            ? `${window.location.origin}${window.location.pathname}`
+            : '';
+          const fullUrl = `${base}${hash}`;
+          try { history.replaceState(null, '', hash); } catch (_) {}
+
+          let copied = false;
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(fullUrl);
+              copied = true;
+            }
+          } catch (_) {}
+          if (!copied) {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = fullUrl;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+            } catch (_) {}
+          }
+
+          h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          badge.classList.remove('hidden');
+          clearTimeout(btn._copyTimer);
+          btn._copyTimer = setTimeout(() => badge.classList.add('hidden'), 1300);
+        });
+
+        h.appendChild(btn);
+        h.appendChild(badge);
+      });
+
+      // Dynamic Right TOC
+      tocList.innerHTML = page.headings.map((h, i) => `
+        <button type="button" data-toc="${h.id}" class="toc-item ${i === 0 ? 'active' : ''}">${h.text}</button>
+      `).join('');
+      tocList.querySelectorAll('.toc-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = document.getElementById(btn.dataset.toc);
+          if (target) target.scrollIntoView({ behavior: 'smooth' });
+        });
+      });
+
+      // Scroll-spy for current page's h2 headings
+      if (tocObserver) tocObserver.disconnect();
+      tocObserver = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (en.isIntersecting) {
+            tocList.querySelectorAll('.toc-item').forEach((b) => {
+              b.classList.toggle('active', b.dataset.toc === en.target.id);
+            });
+          }
+        });
+      }, { rootMargin: '-15% 0px -65% 0px', threshold: 0 });
+      pageContent.querySelectorAll('h2[id]').forEach((h) => tocObserver.observe(h));
+
+      // Prev / Next footer navigation
+      const prev = idx > 0 ? PAGES[idx - 1] : null;
+      const next = idx < PAGES.length - 1 ? PAGES[idx + 1] : null;
+      pager.innerHTML = `
+        <div>
+          ${prev ? `<button type="button" data-page="${prev.id}" class="guide-link">
+            <div class="text-xs mb-1" style="color: var(--text-muted);">← Previous</div>
+            <div class="text-sm font-semibold" style="color: var(--text-main);">${prev.title}</div>
+          </button>` : ''}
+        </div>
+        <div>
+          ${next ? `<button type="button" data-page="${next.id}" class="guide-link text-right">
+            <div class="text-xs mb-1" style="color: var(--text-muted);">Next →</div>
+            <div class="text-sm font-semibold" style="color: var(--text-main);">${next.title}</div>
+          </button>` : ''}
+        </div>`;
+      bindPageTriggers(pager);
+
+      // Jump to anchor or top of page
+      if (anchorId) {
+        setTimeout(() => {
+          const target = document.getElementById(anchorId);
+          if (target) target.scrollIntoView({ behavior: 'smooth' });
+        }, 40);
+      } else {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    }
+
+    buildSidebar();
+    const initialHash = window.location.hash.replace(/^#/, '');
+    if (initialHash) {
+      const [hashPage, hashAnchor] = initialHash.split('/');
+      const validPage = PAGES.some((p) => p.id === hashPage);
+      renderPage(validPage ? hashPage : 'welcome', validPage ? (hashAnchor || null) : null);
+    } else {
+      renderPage('welcome');
+    }
+
+    // Mobile drawer
+    document.getElementById('btn-mobile-nav').addEventListener('click', () => {
+      sidebar.classList.toggle('hidden');
+    });
+
+    // Theme toggle
+    let isDark = true;
+    const btnTheme = document.getElementById('btn-theme');
+    btnTheme.addEventListener('click', () => {
+      isDark = !isDark;
+      document.body.classList.toggle('mode-dark', isDark);
+      document.body.classList.toggle('mode-light', !isDark);
+      btnTheme.textContent = isDark ? 'Light' : 'Dark';
+      const stops = isDark
+        ? ['#7C3AED', '#B599FF', '#E0F2FE', '#38BDF8', '#3CD3C1']
+        : ['#5B21B6', '#7C3AED', '#0284C7', '#0369A1', '#0D9488'];
+      stops.forEach((c, i) => document.getElementById(`hdt-${i}`).setAttribute('stop-color', c));
+    });
+
+    // Ctrl+K Search across all pages AND headings
+    const searchIndex = [];
+    PAGES.forEach((p) => {
+      searchIndex.push({ pageId: p.id, anchor: null, title: p.title, group: p.group, desc: p.summary });
+      p.headings.forEach((h) => {
+        searchIndex.push({ pageId: p.id, anchor: h.id, title: h.text, group: p.title, desc: `Section in ${p.title}` });
+      });
+    });
+
+    const searchModal = document.getElementById('search-modal');
+    const searchInput = document.getElementById('search-input');
+    const searchResults = document.getElementById('search-results');
+
+    function renderSearch(q) {
+      const term = q.trim().toLowerCase();
+      const hits = searchIndex.filter((item) =>
+        !term || item.title.toLowerCase().includes(term) || item.desc.toLowerCase().includes(term) || item.group.toLowerCase().includes(term)
+      ).slice(0, 10);
+
+      if (!hits.length) {
+        searchResults.innerHTML = `<div class="px-3 py-6 text-center text-xs" style="color: var(--text-muted);">No matching guides found.</div>`;
+        return;
+      }
+
+      searchResults.innerHTML = hits.map((h) => `
+        <button type="button" data-hit-page="${h.pageId}" data-hit-anchor="${h.anchor || ''}" class="search-hit w-full text-left px-3 py-2 rounded-lg cursor-pointer" style="color: var(--text-main);">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="font-semibold">${h.title}</span>
+            <span class="font-mono opacity-60">${h.group}</span>
+          </div>
+          <div class="text-xs truncate mt-0.5" style="color: var(--text-muted);">${h.desc}</div>
+        </button>
+      `).join('');
+
+      searchResults.querySelectorAll('.search-hit').forEach((btn) => {
+        btn.addEventListener('mouseenter', () => { btn.style.background = 'var(--accent-bg)'; });
+        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
+        btn.addEventListener('click', () => {
+          closeSearch();
+          renderPage(btn.dataset.hitPage, btn.dataset.hitAnchor || null);
+        });
+      });
+    }
+
+    function openSearch() {
+      searchModal.classList.remove('hidden');
+      searchInput.value = '';
+      renderSearch('');
+      setTimeout(() => searchInput.focus(), 10);
+    }
+    function closeSearch() { searchModal.classList.add('hidden'); }
+
+    document.getElementById('btn-search').addEventListener('click', openSearch);
+    searchInput.addEventListener('input', (e) => renderSearch(e.target.value));
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const first = searchResults.querySelector('.search-hit');
+        if (first) first.click();
+      }
+    });
+    searchModal.addEventListener('click', (e) => { if (e.target === searchModal) closeSearch(); });
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openSearch();
+      } else if (e.key === 'Escape' && !searchModal.classList.contains('hidden')) {
+        closeSearch();
+      }
+    });
+
+    // Subtle header Aurora Tide
+    const hdtStops = [1, 2, 3].map((i) => document.getElementById(`hdt-${i}`));
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!prefersReduced) {
+      let t = 0, last = performance.now();
+      function tick(ts) {
+        t += Math.min(64, ts - last) / 1000;
+        last = ts;
+        const u = 0.5 + 0.34 * Math.sin(t * 1.4);
+        const clamp = (v) => `${(Math.max(0.02, Math.min(0.98, v)) * 100).toFixed(1)}%`;
+        hdtStops[0].setAttribute('offset', clamp(u - 0.22));
+        hdtStops[1].setAttribute('offset', clamp(u));
+        hdtStops[2].setAttribute('offset', clamp(u + 0.22));
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,1191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Void | Your secrets, behind an event horizon.</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    html, body {
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    body.mode-dark {
+      background-color: #08070D;
+      color: #F2EFF9;
+      --surface-glass: rgba(16, 14, 24, 0.56);
+      --border-hair: rgba(255, 255, 255, 0.1);
+      --text-main: #F2EFF9;
+      --text-soft: rgba(226, 220, 242, 0.62);
+      --text-faint: rgba(226, 220, 242, 0.38);
+      --cta-bg: #F2EFF9;
+      --cta-fg: #0B0A10;
+      --dot-inactive: rgba(255, 255, 255, 0.22);
+      --dot-active: #E0F2FE;
+    }
+
+    body.mode-light {
+      background-color: #FAF9FD;
+      color: #171426;
+      --surface-glass: rgba(255, 255, 255, 0.72);
+      --border-hair: rgba(74, 59, 117, 0.15);
+      --text-main: #171426;
+      --text-soft: rgba(34, 27, 58, 0.62);
+      --text-faint: rgba(34, 27, 58, 0.38);
+      --cta-bg: #171426;
+      --cta-fg: #FAF9FD;
+      --dot-inactive: rgba(23, 20, 38, 0.22);
+      --dot-active: #5B21B6;
+    }
+
+    #act-track {
+      will-change: transform;
+    }
+
+    .act-section {
+      height: 100vh;
+      width: 100%;
+    }
+
+    .glass-bar {
+      background: var(--surface-glass);
+      border: 1px solid var(--border-hair);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      transition: border-color 300ms ease, box-shadow 300ms ease, background-color 300ms ease;
+    }
+
+    .glass-bar-alert {
+      border-color: rgba(251, 113, 133, 0.55) !important;
+      box-shadow: 0 0 42px rgba(245, 158, 11, 0.16);
+    }
+
+    .glass-bar-active {
+      border-color: rgba(181, 153, 255, 0.42) !important;
+      box-shadow: 0 0 36px rgba(124, 58, 237, 0.16);
+    }
+
+    .magnetic {
+      transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 180ms ease, opacity 180ms ease;
+      will-change: transform;
+    }
+
+    .act-reveal {
+      opacity: 0;
+      transform: translateY(20px);
+      transition: opacity 760ms cubic-bezier(0.16, 1, 0.3, 1), transform 760ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .act-reveal.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .quiet-link {
+      color: var(--text-soft);
+      text-decoration: underline;
+      text-decoration-color: var(--border-hair);
+      text-underline-offset: 5px;
+      transition: color 180ms ease, text-decoration-color 180ms ease;
+    }
+    .quiet-link:hover {
+      color: var(--text-main);
+      text-decoration-color: var(--text-main);
+    }
+
+    /* Pixel-safe scroll cue (no horizontal translate on animated element!) */
+    @keyframes scroll-cue {
+      0%, 100% { transform: translateY(0); opacity: 0.32; }
+      50%      { transform: translateY(6px); opacity: 0.72; }
+    }
+    .scroll-cue { animation: scroll-cue 2.8s ease-in-out infinite; }
+
+    /* Right-side minimal 6-dot rail */
+    .rail-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--dot-inactive);
+      transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 240ms ease, height 240ms ease;
+    }
+    .rail-dot.active {
+      height: 20px;
+      background: var(--dot-active);
+    }
+
+    @keyframes mp-grav {
+      0%   { transform: scale(1.42); opacity: 0; }
+      28%  { opacity: 0.78; }
+      82%  { opacity: 0.55; }
+      100% { transform: scale(0.92); opacity: 0; }
+    }
+    @keyframes mp-mist {
+      0%, 100% { transform: scale(0.94); }
+      50%      { transform: scale(1.05); }
+    }
+    @keyframes mp-lock-exhale {
+      0%   { transform: scale(0.94); opacity: 0.85; }
+      100% { transform: scale(1.42); opacity: 0; }
+    }
+    @keyframes mp-lock-comp {
+      0%   { transform: scale(1); }
+      35%  { transform: scale(0.91); }
+      70%  { transform: scale(1.03); }
+      100% { transform: scale(1); }
+    }
+
+    .anim-grav { transform-origin: 64px 64px; animation: mp-grav 2s cubic-bezier(0.35, 0, 0.7, 1) infinite; }
+    .anim-grav-2 { animation-delay: -0.66s; }
+    .anim-grav-3 { animation-delay: -1.33s; }
+    .anim-mist { transform-origin: 64px 64px; animation: mp-mist 3.8s ease-in-out infinite; }
+    .anim-lock-exhale { transform-origin: 64px 64px; animation: mp-lock-exhale 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    .anim-lock-comp { transform-origin: 64px 64px; animation: mp-lock-comp 0.78s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+
+    .broker-exhale {
+      transform-origin: 280px 64px;
+      opacity: 0;
+    }
+    .broker-exhale.fire {
+      animation: broker-pulse-wave 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes broker-pulse-wave {
+      0%   { transform: scale(0.94); opacity: 0.85; }
+      100% { transform: scale(1.52); opacity: 0; }
+    }
+
+    .broker-core-wrap {
+      transform-origin: 280px 64px;
+    }
+    .broker-core-wrap.fire {
+      animation: broker-comp 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+    }
+    @keyframes broker-comp {
+      0%   { transform: scale(1); }
+      35%  { transform: scale(0.92); }
+      70%  { transform: scale(1.04); }
+      100% { transform: scale(1); }
+    }
+
+    .disk-line {
+      transition: opacity 280ms ease, transform 280ms ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .scroll-cue, .anim-grav, .anim-mist, .anim-lock-exhale, .anim-lock-comp,
+      .broker-exhale.fire, .broker-core-wrap.fire {
+        animation: none !important;
+      }
+      .act-reveal { opacity: 1 !important; transform: none !important; }
+      .magnetic { transform: none !important; }
+    }
+  </style>
+</head>
+<body class="mode-dark antialiased relative transition-colors duration-300">
+  <!-- Living 60fps Spacetime Gravity Canvas -->
+  <canvas id="gravity-canvas" class="fixed inset-0 w-full h-full pointer-events-none z-0"></canvas>
+
+  <!-- Minimal Floating Top Bar -->
+  <header class="fixed top-0 left-0 right-0 z-40 px-6 sm:px-10 h-16 flex items-center justify-between">
+    <button type="button" data-goto="0" class="block opacity-90 hover:opacity-100 transition-opacity cursor-pointer" aria-label="Void home">
+      <svg viewBox="0 0 202 88" width="66" height="29" class="block">
+        <defs>
+          <linearGradient id="hdr-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+            <stop id="hdr-t0" offset="0%" stop-color="#7C3AED" />
+            <stop id="hdr-t1" offset="28%" stop-color="#B599FF" />
+            <stop id="hdr-t2" offset="50%" stop-color="#E0F2FE" />
+            <stop id="hdr-t3" offset="72%" stop-color="#38BDF8" />
+            <stop id="hdr-t4" offset="100%" stop-color="#3CD3C1" />
+          </linearGradient>
+          <radialGradient id="hdr-silver" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+            <stop offset="30%" stop-color="#CBD5E1" stop-opacity="0.65" />
+            <stop offset="70%" stop-color="#475569" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+          </radialGradient>
+        </defs>
+        <g fill="none" stroke="url(#hdr-tide)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+          <path d="M 127.8 24 L 127.8 64" />
+          <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+        </g>
+        <circle cx="89" cy="44" r="20.6" fill="#040309" />
+        <circle cx="89" cy="44" r="16.2" fill="url(#hdr-silver)" />
+        <circle cx="89" cy="44" r="22" fill="none" stroke="url(#hdr-tide)" stroke-width="4.2" />
+      </svg>
+    </button>
+
+    <div class="flex items-center gap-6 text-xs">
+      <a href="./docs.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Docs</a>
+      <button type="button" data-goto="5" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Download</button>
+      <button type="button" id="btn-theme" class="opacity-70 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Light</button>
+    </div>
+  </header>
+
+  <!-- Whisper-subtle vertical Act navigation rail -->
+  <nav aria-label="Section progress" class="fixed right-4 sm:right-6 top-1/2 -translate-y-1/2 z-40 flex flex-col items-center gap-2.5">
+    <button type="button" data-goto="0" class="rail-btn p-1 cursor-pointer" aria-label="Act 1: Arrival"><span class="rail-dot active block"></span></button>
+    <button type="button" data-goto="1" class="rail-btn p-1 cursor-pointer" aria-label="Act 2: Intent"><span class="rail-dot block"></span></button>
+    <button type="button" data-goto="2" class="rail-btn p-1 cursor-pointer" aria-label="Act 3: Firewall"><span class="rail-dot block"></span></button>
+    <button type="button" data-goto="3" class="rail-btn p-1 cursor-pointer" aria-label="Act 4: Broker"><span class="rail-dot block"></span></button>
+    <button type="button" data-goto="4" class="rail-btn p-1 cursor-pointer" aria-label="Act 5: Encrypted Index"><span class="rail-dot block"></span></button>
+    <button type="button" data-goto="5" class="rail-btn p-1 cursor-pointer" aria-label="Act 6: Horizon"><span class="rail-dot block"></span></button>
+  </nav>
+
+  <!-- Silky One-Act Smooth Glide Viewport -->
+  <main id="act-viewport" class="relative z-10 h-screen w-full overflow-hidden">
+    <div id="act-track">
+      <!-- ==================== ACT 1: THE ARRIVAL ==================== -->
+      <section id="act-1" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
+        <svg viewBox="0 0 202 88" class="w-[228px] sm:w-[276px] h-auto block" role="img" aria-label="Void">
+          <defs>
+            <linearGradient id="a1-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+              <stop id="a1-t0" offset="0%" stop-color="#7C3AED" />
+              <stop id="a1-t1" offset="28%" stop-color="#B599FF" />
+              <stop id="a1-t2" offset="50%" stop-color="#E0F2FE" />
+              <stop id="a1-t3" offset="72%" stop-color="#38BDF8" />
+              <stop id="a1-t4" offset="100%" stop-color="#3CD3C1" />
+            </linearGradient>
+            <radialGradient id="a1-silver" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+              <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.7" />
+              <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+            </radialGradient>
+            <radialGradient id="a1-halo" cx="50%" cy="50%" r="50%">
+              <stop id="a1-h0" offset="0%" stop-color="#7C3AED" stop-opacity="0.28" />
+              <stop id="a1-h1" offset="58%" stop-color="#38BDF8" stop-opacity="0.1" />
+              <stop offset="100%" stop-color="#08070D" stop-opacity="0" />
+            </radialGradient>
+            <filter id="a1-glow" x="-25%" y="-35%" width="150%" height="170%">
+              <feGaussianBlur stdDeviation="2.4" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+
+          <circle cx="89" cy="44" r="34" fill="url(#a1-halo)" />
+          <g fill="none" stroke="url(#a1-tide)" stroke-width="4.9" stroke-linecap="round" stroke-linejoin="round" filter="url(#a1-glow)">
+            <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+            <path d="M 127.8 24 L 127.8 64" />
+            <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+          </g>
+          <circle cx="89" cy="44" r="20.6" fill="#040309" />
+          <circle cx="89" cy="44" r="16.2" fill="url(#a1-silver)" />
+          <circle cx="89" cy="44" r="22" fill="none" stroke="url(#a1-tide)" stroke-width="3.6" filter="url(#a1-glow)" />
+        </svg>
+
+        <p class="mt-11 text-xl sm:text-2xl font-light tracking-tight max-w-md leading-snug" style="color: var(--text-soft);">
+          Your secrets, behind an event horizon.
+        </p>
+
+        <div class="mt-10 flex items-center gap-6">
+          <button
+            id="hero-dl"
+            type="button"
+            data-goto="5"
+            class="magnetic px-6 py-2.5 rounded-full text-sm font-medium cursor-pointer"
+            style="background: var(--cta-bg); color: var(--cta-fg);"
+          >
+            Download Void
+          </button>
+          <button type="button" data-goto="1" class="text-sm quiet-link cursor-pointer">Explore →</button>
+        </div>
+
+        <!-- Pixel-exact centered Scroll cue (outer flex wrapper decoupled from translateY animation!) -->
+        <div class="absolute bottom-8 inset-x-0 flex justify-center pointer-events-none">
+          <div class="flex flex-col items-center gap-2 scroll-cue">
+            <span class="text-xs tracking-[0.14em] pl-[0.14em] uppercase" style="color: var(--text-faint);">Scroll</span>
+            <div class="w-px h-6" style="background: var(--text-faint);"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== ACT 2: INTENT ==================== -->
+      <section id="act-2" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
+        <div class="act-reveal w-full max-w-xl flex flex-col items-center">
+          <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight">
+            Drop anything in.<br />Ask anything out.
+          </h2>
+          <p class="mt-5 text-sm sm:text-base font-light max-w-md" style="color: var(--text-soft);">
+            Local intelligence structures your vault in volatile RAM. No folders. No forms.
+          </p>
+
+          <div id="a2-bar" class="glass-bar rounded-2xl w-full mt-14 px-4 py-3.5 text-left">
+            <div class="flex items-center gap-3.5">
+              <div id="a2-orb" class="w-7 h-7 shrink-0 flex items-center justify-center"></div>
+              <input
+                id="a2-input"
+                type="text"
+                placeholder="Paste a .env, an email, or ask a question…"
+                class="flex-1 bg-transparent outline-none text-sm min-w-0"
+                style="color: var(--text-main);"
+                autocomplete="off"
+              />
+              <span class="hidden sm:inline text-xs font-mono shrink-0" style="color: var(--text-faint);">⌘⇧P</span>
+            </div>
+            <div id="a2-out" class="hidden mt-4 pt-4 border-t text-xs space-y-2.5" style="border-color: var(--border-hair);"></div>
+          </div>
+
+          <div class="mt-6 flex items-center gap-6 text-xs">
+            <button id="a2-try-env" type="button" class="quiet-link cursor-pointer">Try pasting a .env</button>
+            <span style="color: var(--text-faint);">·</span>
+            <button id="a2-try-pdf" type="button" class="quiet-link cursor-pointer">Try asking a PDF</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== ACT 3: PRIVACY FIREWALL ==================== -->
+      <section id="act-3" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
+        <div class="act-reveal w-full max-w-lg flex flex-col items-center">
+          <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight">
+            Stop leaks before they leave.
+          </h2>
+          <p class="mt-5 text-sm sm:text-base font-light max-w-md" style="color: var(--text-soft);">
+            If a password or API key is about to land in an AI chat, Void catches it first.
+          </p>
+
+          <div id="a3-bar" class="glass-bar rounded-2xl w-full mt-14 px-4 py-3.5 text-left">
+            <div class="flex items-center justify-between gap-3">
+              <span id="a3-text" class="text-sm truncate" style="color: var(--text-faint);">Message ChatGPT…</span>
+              <button
+                id="a3-trigger"
+                type="button"
+                class="text-xs font-medium px-3 py-1.5 rounded-full shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+                style="background: var(--cta-bg); color: var(--cta-fg);"
+              >
+                Simulate paste
+              </button>
+            </div>
+
+            <div id="a3-intercept" class="hidden mt-4 pt-4 border-t text-xs flex flex-wrap items-center justify-between gap-3" style="border-color: var(--border-hair);">
+              <span style="color: #FB923C;">Vault key detected · openai-prod</span>
+              <div class="flex items-center gap-4">
+                <button id="a3-redact" type="button" class="font-medium cursor-pointer" style="color: var(--text-main);">Redact</button>
+                <button id="a3-allow" type="button" class="quiet-link cursor-pointer">Allow once</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== ACT 4: ZERO-EXPOSURE BROKER ==================== -->
+      <section id="act-4" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
+        <div class="act-reveal w-full max-w-2xl flex flex-col items-center">
+          <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight">
+            Agents use your keys<br />without seeing them.
+          </h2>
+          <p class="mt-5 text-sm sm:text-base font-light max-w-md" style="color: var(--text-soft);">
+            Reference opaque <span class="font-mono text-xs">void://</span> handles. Void injects auth at egress and scrubs every response.
+          </p>
+
+          <div class="w-full mt-16">
+            <svg viewBox="0 0 560 128" class="w-full h-auto block" role="img" aria-label="Zero-exposure agent broker light beam">
+              <defs>
+                <linearGradient id="a4-rail" x1="60" y1="64" x2="500" y2="64" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#B599FF" stop-opacity="0.2" />
+                  <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.65" />
+                  <stop offset="100%" stop-color="#3CD3C1" stop-opacity="0.2" />
+                </linearGradient>
+                <linearGradient id="a4-ring" x1="244" y1="28" x2="316" y2="100" gradientUnits="userSpaceOnUse">
+                  <stop id="a4-r0" offset="0%" stop-color="#7C3AED" />
+                  <stop id="a4-r1" offset="50%" stop-color="#B599FF" />
+                  <stop id="a4-r2" offset="100%" stop-color="#3CD3C1" />
+                </linearGradient>
+                <radialGradient id="a4-silver" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                  <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.7" />
+                  <stop offset="58%" stop-color="#64748B" stop-opacity="0.34" />
+                  <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                </radialGradient>
+                <filter id="a4-glow" x="-40%" y="-40%" width="180%" height="180%">
+                  <feGaussianBlur stdDeviation="3" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+
+              <line x1="88" y1="64" x2="472" y2="64" stroke="url(#a4-rail)" stroke-width="1.5" />
+              <text x="52" y="60" text-anchor="middle" fill="currentColor" font-size="13" font-weight="500">AI Agent</text>
+              <text x="52" y="79" text-anchor="middle" fill="#B599FF" font-size="12" font-family="ui-monospace, monospace" opacity="0.8">void://stripe</text>
+              <text x="508" y="60" text-anchor="middle" fill="currentColor" font-size="13" font-weight="500">Stripe API</text>
+              <text x="508" y="79" text-anchor="middle" fill="#3CD3C1" font-size="12" font-family="ui-monospace, monospace" opacity="0.8">HTTPS</text>
+
+              <circle id="a4-photon" cx="104" cy="64" r="4.5" fill="#E0F2FE" opacity="0" filter="url(#a4-glow)" />
+              <circle id="a4-exhale" class="broker-exhale" cx="280" cy="64" r="36" fill="none" stroke="#B599FF" stroke-width="2" />
+              <g id="a4-core" class="broker-core-wrap">
+                <circle cx="280" cy="64" r="33" fill="#040309" />
+                <circle cx="280" cy="64" r="24.5" fill="url(#a4-silver)" />
+                <circle cx="280" cy="64" r="34.5" fill="none" stroke="url(#a4-ring)" stroke-width="3.6" filter="url(#a4-glow)" />
+              </g>
+            </svg>
+          </div>
+
+          <button id="a4-send" type="button" class="mt-8 quiet-link text-sm cursor-pointer">Send request</button>
+          <p id="a4-caption" class="mt-4 text-xs h-4" style="color: var(--text-faint);"></p>
+        </div>
+      </section>
+
+      <!-- ==================== ACT 5: INVISIBLE ON DISK ==================== -->
+      <section id="act-5" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
+        <div class="act-reveal w-full max-w-md flex flex-col items-center">
+          <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight">
+            Invisible on disk.
+          </h2>
+          <p class="mt-5 text-sm sm:text-base font-light max-w-sm" style="color: var(--text-soft);">
+            Encrypted filenames. Post-quantum age blobs. Nothing for local scanners to read.
+          </p>
+
+          <div class="mt-12 inline-flex p-1 rounded-full glass-bar text-xs">
+            <button id="a5-legacy" type="button" class="px-4 py-1.5 rounded-full font-medium cursor-pointer transition-all" style="background: var(--cta-bg); color: var(--cta-fg);">
+              Plaintext Store
+            </button>
+            <button id="a5-native" type="button" class="px-4 py-1.5 rounded-full font-medium cursor-pointer transition-all" style="color: var(--text-soft);">
+              Void Native PQ
+            </button>
+          </div>
+
+          <div id="a5-list" class="mt-10 pl-5 border-l text-left font-mono text-xs sm:text-sm space-y-2.5 w-full max-w-[300px]" style="border-color: var(--border-hair);"></div>
+
+          <p id="a5-note" class="mt-6 text-xs" style="color: var(--text-faint);">
+            Every service name is visible on disk.
+          </p>
+        </div>
+      </section>
+
+      <!-- ==================== ACT 6: GIGANTIC EVENT HORIZON EXIT ==================== -->
+      <section id="act-6" class="act-section px-6 flex flex-col items-center justify-center text-center relative overflow-hidden">
+        <!-- Gigantic slowly-rotating black hole dome with gravitational lensing -->
+        <canvas id="horizon-canvas" class="absolute bottom-0 inset-x-0 w-full h-[46vh] min-h-[260px] max-h-[460px] pointer-events-none z-0"></canvas>
+
+        <!-- Content suspended calmly above the horizon -->
+        <div class="act-reveal relative z-10 flex flex-col items-center pb-40 sm:pb-48">
+          <h2 class="text-3xl sm:text-5xl font-semibold tracking-tight leading-tight">
+            Step into the void.
+          </h2>
+
+          <a
+            id="final-dl"
+            href="#act-6"
+            class="magnetic mt-9 px-8 py-3 rounded-full text-sm font-medium"
+            style="background: var(--cta-bg); color: var(--cta-fg);"
+          >
+            Download for Windows
+          </a>
+
+          <div class="mt-6 flex items-center gap-4 text-xs" style="color: var(--text-soft);">
+            <button type="button" data-os="mac" class="os-pick hover:opacity-100 opacity-70 cursor-pointer">macOS</button>
+            <span style="color: var(--text-faint);">·</span>
+            <button type="button" data-os="win" class="os-pick hover:opacity-100 opacity-70 cursor-pointer">Windows</button>
+            <span style="color: var(--text-faint);">·</span>
+            <button type="button" data-os="linux" class="os-pick hover:opacity-100 opacity-70 cursor-pointer">Linux</button>
+          </div>
+        </div>
+
+        <!-- Subtle footer line hovering inside the pitch-black singularity dome -->
+        <div class="absolute bottom-6 inset-x-0 z-10 text-xs flex flex-wrap justify-center gap-x-4 gap-y-1 px-6" style="color: rgba(226, 220, 242, 0.5);">
+          <span>v1.4 Today</span>
+          <span>·</span>
+          <span>v2 Post-Quantum</span>
+          <span>·</span>
+          <span>v3 AI-Native</span>
+          <span>·</span>
+          <a href="./docs.html" class="hover:underline">Documentation</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let isDark = true;
+    let firewallAlert = false;
+
+    /* ==================== SILKY ONE-ACT SMOOTH GLIDE (ZERO RESISTANCE / ZERO OVERSHOOT) ==================== */
+    const TOTAL_ACTS = 6;
+    const track = document.getElementById('act-track');
+    const railDots = document.querySelectorAll('.rail-dot');
+    const actReveals = document.querySelectorAll('.act-reveal');
+
+    let currentAct = 0;
+    let accumDelta = 0;
+    let lastWheelAt = 0;
+    let lockUntil = 0;
+    let prevAbsDelta = 0;
+    let horizonRise = 0;
+
+    function updateActiveState() {
+      railDots.forEach((d, idx) => d.classList.toggle('active', idx === currentAct));
+      actReveals.forEach((el) => {
+        const sec = el.closest('.act-section');
+        if (sec && sec.id === `act-${currentAct + 1}`) {
+          el.classList.add('visible');
+        }
+      });
+      if (currentAct !== 2 && firewallAlert) {
+        firewallAlert = false;
+      }
+    }
+
+    function goToAct(idx) {
+      const next = Math.max(0, Math.min(TOTAL_ACTS - 1, idx));
+      accumDelta = 0;
+      if (next === currentAct) return;
+      currentAct = next;
+      lockUntil = performance.now() + (prefersReduced ? 120 : 880);
+      track.style.transition = prefersReduced ? 'none' : 'transform 920ms cubic-bezier(0.16, 1, 0.3, 1)';
+      track.style.transform = `translate3d(0, ${-currentAct * 100}vh, 0)`;
+      updateActiveState();
+    }
+
+    window.addEventListener('wheel', (e) => {
+      if (e.target.closest('input, textarea')) return;
+      e.preventDefault();
+      const now = performance.now();
+      const absDelta = Math.abs(e.deltaY);
+      const dt = now - lastWheelAt;
+      lastWheelAt = now;
+
+      // Smart trackpad inertia guard: ignore decaying residual wheel tail from the same flick
+      const isInertiaTail = now < lockUntil || (dt < 120 && absDelta <= prevAbsDelta * 1.15 && absDelta < 40 && now < lockUntil + 260);
+      prevAbsDelta = absDelta;
+      if (isInertiaTail) return;
+
+      if (dt > 180) accumDelta = 0;
+      accumDelta += e.deltaY;
+
+      if (absDelta >= 8 || Math.abs(accumDelta) >= 24) {
+        goToAct(currentAct + (e.deltaY > 0 ? 1 : -1));
+      }
+    }, { passive: false });
+
+    // Touch swipe (single crisp Act transition)
+    let touchStartY = null;
+    window.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+    window.addEventListener('touchend', (e) => {
+      if (touchStartY === null || e.changedTouches.length === 0) return;
+      const dy = touchStartY - e.changedTouches[0].clientY;
+      touchStartY = null;
+      if (Math.abs(dy) > 35 && performance.now() >= lockUntil) {
+        goToAct(currentAct + (dy > 0 ? 1 : -1));
+      }
+    }, { passive: true });
+
+    // Keyboard navigation
+    window.addEventListener('keydown', (e) => {
+      if (e.target.closest('input, textarea')) return;
+      if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') {
+        e.preventDefault();
+        goToAct(currentAct + 1);
+      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        goToAct(currentAct - 1);
+      }
+    });
+
+    document.querySelectorAll('[data-goto]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        goToAct(Number(el.dataset.goto));
+      });
+    });
+
+    // Init at Act 1
+    track.style.transform = 'translate3d(0, 0, 0)';
+    updateActiveState();
+
+    /* ==================== THEME TOGGLE ==================== */
+    const btnTheme = document.getElementById('btn-theme');
+    btnTheme.addEventListener('click', () => {
+      isDark = !isDark;
+      document.body.classList.toggle('mode-dark', isDark);
+      document.body.classList.toggle('mode-light', !isDark);
+      btnTheme.textContent = isDark ? 'Light' : 'Dark';
+
+      const stops = isDark
+        ? ['#7C3AED', '#B599FF', '#E0F2FE', '#38BDF8', '#3CD3C1']
+        : ['#5B21B6', '#7C3AED', '#0284C7', '#0369A1', '#0D9488'];
+      ['a1-t', 'hdr-t'].forEach((p) => stops.forEach((c, i) => {
+        document.getElementById(`${p}${i}`).setAttribute('stop-color', c);
+      }));
+      document.getElementById('a1-h0').setAttribute('stop-opacity', isDark ? '0.28' : '0.12');
+      document.getElementById('a1-h1').setAttribute('stop-opacity', isDark ? '0.1' : '0.04');
+      document.getElementById('a4-r0').setAttribute('stop-color', isDark ? '#7C3AED' : '#5B21B6');
+      document.getElementById('a4-r2').setAttribute('stop-color', isDark ? '#3CD3C1' : '#0D9488');
+    });
+
+    /* ==================== 60FPS SPACETIME GRAVITY CANVAS ==================== */
+    const canvas = document.getElementById('gravity-canvas');
+    const ctx = canvas.getContext('2d');
+    let cw = 0, ch = 0, dpr = 1;
+    const pointer = { tx: -9999, ty: -9999, x: -9999, y: -9999, active: false, alpha: 0 };
+    const particles = [];
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cw = window.innerWidth;
+      ch = window.innerHeight;
+      canvas.width = cw * dpr;
+      canvas.height = ch * dpr;
+      canvas.style.width = `${cw}px`;
+      canvas.style.height = `${ch}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    for (let i = 0; i < 46; i++) {
+      particles.push({
+        x: Math.random() * 1600,
+        y: Math.random() * 1000,
+        vx: (Math.random() - 0.5) * 0.22,
+        vy: (Math.random() - 0.5) * 0.22,
+        r: 1 + Math.random() * 1.35,
+        hue: i % 3,
+      });
+    }
+
+    function clearPointer() {
+      pointer.active = false;
+    }
+
+    window.addEventListener('pointermove', (e) => {
+      if (pointer.alpha < 0.02) {
+        pointer.x = e.clientX;
+        pointer.y = e.clientY;
+      }
+      pointer.tx = e.clientX;
+      pointer.ty = e.clientY;
+      pointer.active = true;
+    }, { passive: true });
+    document.documentElement.addEventListener('mouseleave', clearPointer);
+    document.addEventListener('pointerleave', clearPointer);
+    window.addEventListener('mouseout', (e) => {
+      if (!e.relatedTarget && !e.toElement) clearPointer();
+    });
+    window.addEventListener('blur', clearPointer);
+    window.addEventListener('resize', () => {
+      resize();
+      resizeHorizon();
+    });
+    resize();
+
+    function drawGravity() {
+      ctx.clearRect(0, 0, cw, ch);
+      if (pointer.active) {
+        pointer.alpha += (1 - pointer.alpha) * 0.14;
+        pointer.x += (pointer.tx - pointer.x) * 0.1;
+        pointer.y += (pointer.ty - pointer.y) * 0.1;
+      } else {
+        pointer.alpha *= 0.84;
+        if (pointer.alpha < 0.005) pointer.alpha = 0;
+      }
+
+      const spacing = 46;
+      const radius = 235;
+      const maxWarp = 18 * pointer.alpha;
+
+      if (pointer.alpha > 0.005 && pointer.x > -200) {
+        const g = ctx.createRadialGradient(pointer.x, pointer.y, 0, pointer.x, pointer.y, 350);
+        if (firewallAlert) {
+          g.addColorStop(0, isDark ? `rgba(245, 158, 11, ${(0.16 * pointer.alpha).toFixed(3)})` : `rgba(245, 158, 11, ${(0.1 * pointer.alpha).toFixed(3)})`);
+          g.addColorStop(0.45, isDark ? `rgba(251, 113, 133, ${(0.08 * pointer.alpha).toFixed(3)})` : `rgba(225, 29, 72, ${(0.04 * pointer.alpha).toFixed(3)})`);
+          g.addColorStop(1, 'transparent');
+        } else {
+          g.addColorStop(0, isDark ? `rgba(124, 58, 237, ${(0.15 * pointer.alpha).toFixed(3)})` : `rgba(109, 40, 217, ${(0.08 * pointer.alpha).toFixed(3)})`);
+          g.addColorStop(0.45, isDark ? `rgba(56, 189, 248, ${(0.08 * pointer.alpha).toFixed(3)})` : `rgba(2, 132, 199, ${(0.04 * pointer.alpha).toFixed(3)})`);
+          g.addColorStop(1, 'transparent');
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, cw, ch);
+      }
+
+      for (let gx = 20; gx < cw + spacing; gx += spacing) {
+        for (let gy = 20; gy < ch + spacing; gy += spacing) {
+          let x = gx, y = gy, inf = 0;
+          if (!prefersReduced && pointer.alpha > 0.005 && pointer.x > -500) {
+            const dx = pointer.x - gx;
+            const dy = pointer.y - gy;
+            const d = Math.hypot(dx, dy);
+            if (d < radius && d > 1) {
+              inf = 1 - d / radius;
+              const pull = inf * inf * maxWarp;
+              x += (dx / d) * pull;
+              y += (dy / d) * pull;
+            }
+          }
+          const glowInf = inf * pointer.alpha;
+          if (glowInf > 0.04) {
+            ctx.fillStyle = firewallAlert
+              ? (isDark ? `rgba(251,146,60,${(0.065 + glowInf * 0.735).toFixed(2)})` : `rgba(217,119,6,${(0.11 + glowInf * 0.53).toFixed(2)})`)
+              : (isDark ? `rgba(110,200,255,${(0.065 + glowInf * 0.655).toFixed(2)})` : `rgba(91,33,182,${(0.11 + glowInf * 0.46).toFixed(2)})`);
+            ctx.beginPath();
+            ctx.arc(x, y, 1.1 + glowInf * 1.1, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = isDark ? 'rgba(255,255,255,0.065)' : 'rgba(74,59,117,0.11)';
+            ctx.fillRect(x - 0.7, y - 0.7, 1.4, 1.4);
+          }
+        }
+      }
+
+      for (const p of particles) {
+        if (!prefersReduced) {
+          p.x += p.vx;
+          p.y += p.vy;
+          // Subtle downward gravity pull toward the giant black hole in Act 6!
+          if (currentAct === 5) {
+            const bx = cw * 0.5;
+            const by = ch * 1.12;
+            const dx = bx - p.x;
+            const dy = by - p.y;
+            const d = Math.max(80, Math.hypot(dx, dy));
+            p.x += (dx / d) * 0.34;
+            p.y += (dy / d) * 0.38;
+            if (p.y > ch + 20) {
+              p.y = -12;
+              p.x = Math.random() * cw;
+            }
+          }
+          if (p.x < 0) p.x += cw;
+          if (p.x > cw) p.x -= cw;
+          if (p.y < 0) p.y += ch;
+          if (p.y > ch) p.y -= ch;
+          if (pointer.alpha > 0.005) {
+            const dx = pointer.x - p.x;
+            const dy = pointer.y - p.y;
+            const d = Math.hypot(dx, dy);
+            if (d < 220 && d > 16) {
+              const f = (1 - d / 220) * 0.4 * pointer.alpha;
+              p.x += (dx / d) * f;
+              p.y += (dy / d) * f;
+            }
+          }
+        }
+        const a = isDark ? 0.34 : 0.22;
+        ctx.fillStyle = firewallAlert
+          ? `rgba(251,113,133,${a})`
+          : p.hue === 0 ? `rgba(181,153,255,${a})`
+          : p.hue === 1 ? `rgba(56,189,248,${a})`
+          : `rgba(60,211,193,${a})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    /* ==================== GIGANTIC ROTATING BLACK HOLE HORIZON (ACT 6) ==================== */
+    const hCanvas = document.getElementById('horizon-canvas');
+    const hCtx = hCanvas.getContext('2d');
+    let hw = 0, hh = 0;
+
+    const horizonDust = [];
+    for (let i = 0; i < 64; i++) {
+      horizonDust.push({
+        angle: Math.PI + (Math.random() - 0.5) * 1.45 - Math.PI / 2,
+        rOff: 8 + Math.random() * 90,
+        speed: 0.05 + Math.random() * 0.13,
+        size: 0.9 + Math.random() * 1.6,
+        alpha: 0.25 + Math.random() * 0.65,
+        hue: i % 3,
+      });
+    }
+
+    function resizeHorizon() {
+      const rect = hCanvas.getBoundingClientRect();
+      hw = Math.max(320, rect.width || window.innerWidth);
+      hh = Math.max(260, rect.height || window.innerHeight * 0.46);
+      const d = Math.min(window.devicePixelRatio || 1, 2);
+      hCanvas.width = hw * d;
+      hCanvas.height = hh * d;
+      hCtx.setTransform(d, 0, 0, d, 0, 0);
+    }
+    resizeHorizon();
+
+    function drawGiantHorizon(timeSec) {
+      hCtx.clearRect(0, 0, hw, hh);
+
+      // Smooth damped rising emergence when arriving at Act 6
+      const targetRise = currentAct === 5 ? 1 : 0;
+      horizonRise += (targetRise - horizonRise) * (prefersReduced ? 1 : 0.06);
+      const easedRise = 1 - Math.pow(1 - Math.max(0, Math.min(1, horizonRise)), 3);
+      const cyOffset = (1 - easedRise) * 140;
+
+      const cx = hw * 0.5;
+      const R = Math.max(hw * 0.52, 430);
+      const cy = hh + R - Math.min(hh * 0.52, 175) + cyOffset; // rises smoothly out of bottom edge
+
+      // 1. Broad outer gravitational lensing bloom
+      hCtx.save();
+      hCtx.globalAlpha = 0.15 + 0.85 * easedRise;
+      const outerBloom = hCtx.createRadialGradient(cx, cy, R * 0.92, cx, cy, R + 175);
+      if (isDark) {
+        outerBloom.addColorStop(0, 'rgba(56, 189, 248, 0.32)');
+        outerBloom.addColorStop(0.28, 'rgba(124, 58, 237, 0.22)');
+        outerBloom.addColorStop(0.62, 'rgba(60, 211, 193, 0.06)');
+        outerBloom.addColorStop(1, 'rgba(8, 7, 13, 0)');
+      } else {
+        outerBloom.addColorStop(0, 'rgba(2, 132, 199, 0.24)');
+        outerBloom.addColorStop(0.32, 'rgba(91, 33, 182, 0.14)');
+        outerBloom.addColorStop(0.68, 'rgba(13, 148, 136, 0.04)');
+        outerBloom.addColorStop(1, 'rgba(250, 249, 253, 0)');
+      }
+      hCtx.fillStyle = outerBloom;
+      hCtx.beginPath();
+      hCtx.arc(cx, cy, R + 175, Math.PI, Math.PI * 2);
+      hCtx.lineTo(hw, hh);
+      hCtx.lineTo(0, hh);
+      hCtx.closePath();
+      hCtx.fill();
+      hCtx.restore();
+
+      // 2. Slowly rotating relativistic plasma lensing arcs behind/above the rim
+      hCtx.save();
+      hCtx.translate(cx, cy);
+      hCtx.rotate(timeSec * 0.11);
+
+      const arcs = [
+        { rad: R + 14, width: 10, start: -2.6, span: 1.9, col: isDark ? 'rgba(124, 58, 237, 0.28)' : 'rgba(91, 33, 182, 0.22)' },
+        { rad: R + 10, width: 5,  start: -0.9, span: 1.6, col: isDark ? 'rgba(56, 189, 248, 0.36)' : 'rgba(2, 132, 199, 0.26)' },
+        { rad: R + 24, width: 14, start: 0.7,  span: 2.1, col: isDark ? 'rgba(60, 211, 193, 0.18)' : 'rgba(13, 148, 136, 0.16)' },
+        { rad: R + 32, width: 6,  start: 2.9,  span: 1.7, col: isDark ? 'rgba(181, 153, 255, 0.2)' : 'rgba(109, 40, 217, 0.16)' },
+        { rad: R + 7,  width: 3.5, start: -1.8, span: 0.9, col: isDark ? 'rgba(240, 253, 250, 0.45)' : 'rgba(56, 189, 248, 0.4)' },
+        { rad: R + 7,  width: 3.5, start: 1.35, span: 0.9, col: isDark ? 'rgba(240, 253, 250, 0.4)' : 'rgba(109, 40, 217, 0.32)' },
+      ];
+      hCtx.lineCap = 'round';
+      for (const a of arcs) {
+        hCtx.strokeStyle = a.col;
+        hCtx.lineWidth = a.width;
+        hCtx.beginPath();
+        hCtx.arc(0, 0, a.rad, a.start, a.start + a.span);
+        hCtx.stroke();
+      }
+      hCtx.restore();
+
+      // 3. Orbiting bent-light photon dust hugging the curvature
+      for (const d of horizonDust) {
+        const ang = -Math.PI * 0.5 + ((d.angle + timeSec * d.speed) % (Math.PI * 0.9) - Math.PI * 0.45) * 1.45;
+        const dist = R + d.rOff + Math.sin(timeSec * 0.7 + d.rOff) * 5;
+        const px = cx + Math.cos(ang) * dist;
+        const py = cy + Math.sin(ang) * dist;
+        if (py > -10 && py < hh + 10) {
+          hCtx.fillStyle = d.hue === 0
+            ? `rgba(224,242,254,${(d.alpha * (isDark ? 0.75 : 0.45)).toFixed(2)})`
+            : d.hue === 1
+            ? `rgba(181,153,255,${(d.alpha * (isDark ? 0.7 : 0.45)).toFixed(2)})`
+            : `rgba(60,211,193,${(d.alpha * (isDark ? 0.68 : 0.42)).toFixed(2)})`;
+          hCtx.beginPath();
+          hCtx.arc(px, py, d.size, 0, Math.PI * 2);
+          hCtx.fill();
+        }
+      }
+
+      // 4. Delicate outer gravitational distortion hairline
+      hCtx.strokeStyle = isDark ? 'rgba(181, 153, 255, 0.16)' : 'rgba(91, 33, 182, 0.14)';
+      hCtx.lineWidth = 1;
+      hCtx.beginPath();
+      hCtx.arc(cx, cy, R + 44, Math.PI * 1.15, Math.PI * 1.85);
+      hCtx.stroke();
+
+      // 5. Pitch-black obsidian singularity dome (with faint Silver Core Mist inner caustic)
+      const domeGrad = hCtx.createRadialGradient(cx, cy, R * 0.88, cx, cy, R);
+      domeGrad.addColorStop(0, '#020105');
+      domeGrad.addColorStop(0.76, '#030208');
+      domeGrad.addColorStop(0.94, '#110C26');
+      domeGrad.addColorStop(1, isDark ? '#2D1E5E' : '#1E1642');
+      hCtx.fillStyle = domeGrad;
+      hCtx.beginPath();
+      hCtx.arc(cx, cy, R, 0, Math.PI * 2);
+      hCtx.fill();
+
+      // 6. Blazing spectral Photon Rim with gentle ping-ponging specular wave
+      const waveShift = Math.sin(timeSec * 0.85) * hw * 0.22;
+      const rimGrad = hCtx.createLinearGradient(cx - R * 0.65 + waveShift, cy - R, cx + R * 0.65 + waveShift, cy - R + 80);
+      if (isDark) {
+        rimGrad.addColorStop(0, 'rgba(124, 58, 237, 0.35)');
+        rimGrad.addColorStop(0.32, '#B599FF');
+        rimGrad.addColorStop(0.5, '#F0FDFA');
+        rimGrad.addColorStop(0.68, '#38BDF8');
+        rimGrad.addColorStop(1, 'rgba(60, 211, 193, 0.3)');
+      } else {
+        rimGrad.addColorStop(0, 'rgba(91, 33, 182, 0.38)');
+        rimGrad.addColorStop(0.34, '#7C3AED');
+        rimGrad.addColorStop(0.5, '#E0F2FE');
+        rimGrad.addColorStop(0.68, '#0284C7');
+        rimGrad.addColorStop(1, 'rgba(13, 148, 136, 0.35)');
+      }
+      hCtx.save();
+      hCtx.shadowColor = isDark ? 'rgba(56, 189, 248, 0.72)' : 'rgba(109, 40, 217, 0.45)';
+      hCtx.shadowBlur = 18;
+      hCtx.strokeStyle = rimGrad;
+      hCtx.lineWidth = 3.2;
+      hCtx.beginPath();
+      hCtx.arc(cx, cy, R, Math.PI * 1.12, Math.PI * 1.88);
+      hCtx.stroke();
+      hCtx.restore();
+    }
+
+    /* ==================== MAGNETIC BUTTONS ==================== */
+    if (!prefersReduced) {
+      document.querySelectorAll('.magnetic').forEach((btn) => {
+        btn.addEventListener('pointermove', (e) => {
+          const r = btn.getBoundingClientRect();
+          const dx = e.clientX - (r.left + r.width / 2);
+          const dy = e.clientY - (r.top + r.height / 2);
+          btn.style.transform = `translate(${(dx * 0.14).toFixed(1)}px, ${(dy * 0.18).toFixed(1)}px)`;
+        });
+        btn.addEventListener('pointerleave', () => {
+          btn.style.transform = 'translate(0px, 0px)';
+        });
+      });
+    }
+
+    /* ==================== ACT 2: INTENT BAR ==================== */
+    const a2Bar = document.getElementById('a2-bar');
+    const a2Orb = document.getElementById('a2-orb');
+    const a2Input = document.getElementById('a2-input');
+    const a2Out = document.getElementById('a2-out');
+    let streamTimer = null;
+
+    function orbSvg(kind, uid) {
+      const defs = `
+        <defs>
+          <radialGradient id="${uid}-m" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+            <stop offset="32%" stop-color="#94A3B8" stop-opacity="0.58" />
+            <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="${uid}-g" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#7C3AED" />
+            <stop offset="50%" stop-color="#38BDF8" />
+            <stop offset="100%" stop-color="#3CD3C1" />
+          </linearGradient>
+        </defs>`;
+      if (kind === 'pull') {
+        return `<svg viewBox="0 0 128 128" width="28" height="28">${defs}
+          <circle class="anim-grav" cx="64" cy="64" r="42" fill="none" stroke="url(#${uid}-g)" stroke-width="5" />
+          <circle class="anim-grav anim-grav-2" cx="64" cy="64" r="42" fill="none" stroke="url(#${uid}-g)" stroke-width="5" />
+          <circle cx="64" cy="64" r="36" fill="#040309" stroke="url(#${uid}-g)" stroke-width="6" />
+          <circle class="anim-mist" cx="64" cy="64" r="26" fill="url(#${uid}-m)" />
+        </svg>`;
+      }
+      if (kind === 'lock') {
+        return `<svg viewBox="0 0 128 128" width="28" height="28">${defs}
+          <circle class="anim-lock-exhale" cx="64" cy="64" r="42" fill="none" stroke="#B599FF" stroke-width="5" />
+          <g class="anim-lock-comp">
+            <circle cx="64" cy="64" r="40" fill="#040309" stroke="url(#${uid}-g)" stroke-width="7" />
+            <circle cx="64" cy="64" r="30" fill="url(#${uid}-m)" />
+          </g>
+        </svg>`;
+      }
+      return `<svg viewBox="0 0 128 128" width="28" height="28">${defs}
+        <circle cx="64" cy="64" r="40" fill="#040309" />
+        <circle class="anim-mist" cx="64" cy="64" r="30" fill="url(#${uid}-m)" />
+        <circle cx="64" cy="64" r="42" fill="none" stroke="url(#${uid}-g)" stroke-width="7.5" />
+      </svg>`;
+    }
+
+    let orbSeq = 0;
+    function setA2Orb(kind) { a2Orb.innerHTML = orbSvg(kind, `a2o-${++orbSeq}`); }
+    setA2Orb('idle');
+
+    document.getElementById('a2-try-env').addEventListener('click', () => {
+      clearInterval(streamTimer);
+      a2Input.value = 'STRIPE_SECRET_KEY=sk_live_…  OPENAI_API_KEY=sk-proj-…';
+      a2Bar.classList.add('glass-bar-active');
+      setA2Orb('pull');
+      a2Out.classList.remove('hidden');
+      a2Out.innerHTML = `<div style="color: var(--text-faint);">Structuring in volatile RAM…</div>`;
+      setTimeout(() => {
+        setA2Orb('idle');
+        a2Out.innerHTML = `
+          <div class="font-mono space-y-1.5" style="color: var(--text-soft);">
+            <div class="flex justify-between"><span>STRIPE_SECRET_KEY</span><span class="text-cyan-300">void://acme/stripe</span></div>
+            <div class="flex justify-between"><span>OPENAI_API_KEY</span><span class="text-cyan-300">void://acme/openai</span></div>
+            <div class="flex justify-between"><span>DATABASE_URL</span><span class="text-cyan-300">void://acme/db</span></div>
+          </div>
+          <div class="pt-2 flex justify-end">
+            <button id="a2-save" type="button" class="font-medium cursor-pointer" style="color: var(--text-main);">Save to vault →</button>
+          </div>`;
+        document.getElementById('a2-save').addEventListener('click', () => {
+          setA2Orb('lock');
+          a2Bar.classList.remove('glass-bar-active');
+          a2Out.innerHTML = `<div style="color: var(--text-soft);">Saved and synced · 0 bytes sent to cloud.</div>`;
+        });
+      }, 780);
+    });
+
+    document.getElementById('a2-try-pdf').addEventListener('click', () => {
+      clearInterval(streamTimer);
+      a2Input.value = 'When does my passport expire?';
+      a2Bar.classList.add('glass-bar-active');
+      setA2Orb('idle');
+      a2Out.classList.remove('hidden');
+      const sentence = 'US Passport expires Oct 14, 2029. Decrypted in volatile RAM, never sent to the cloud.';
+      const words = sentence.split(' ');
+      a2Out.innerHTML = `<div id="a2-stream" class="text-sm font-light" style="color: var(--text-main);"></div>`;
+      const el = document.getElementById('a2-stream');
+      if (prefersReduced) { el.textContent = sentence; return; }
+      let i = 0;
+      streamTimer = setInterval(() => {
+        if (i < words.length) el.textContent += (i === 0 ? '' : ' ') + words[i++];
+        else {
+          clearInterval(streamTimer);
+          a2Bar.classList.remove('glass-bar-active');
+        }
+      }, 48);
+    });
+
+    /* ==================== ACT 3: PRIVACY FIREWALL ==================== */
+    const a3Bar = document.getElementById('a3-bar');
+    const a3Text = document.getElementById('a3-text');
+    const a3Trigger = document.getElementById('a3-trigger');
+    const a3Intercept = document.getElementById('a3-intercept');
+
+    a3Trigger.addEventListener('click', () => {
+      firewallAlert = true;
+      a3Bar.classList.add('glass-bar-alert');
+      a3Text.textContent = 'Debug this with key sk-proj-9kLm•••';
+      a3Text.style.color = 'var(--text-main)';
+      a3Intercept.classList.remove('hidden');
+      a3Trigger.classList.add('hidden');
+    });
+
+    function resolveFirewall(msg, nextText) {
+      firewallAlert = false;
+      a3Bar.classList.remove('glass-bar-alert');
+      a3Text.textContent = nextText;
+      a3Text.style.color = 'var(--text-soft)';
+      a3Intercept.classList.add('hidden');
+      a3Trigger.classList.remove('hidden');
+      a3Trigger.textContent = msg;
+      setTimeout(() => { a3Trigger.textContent = 'Simulate paste'; }, 2400);
+    }
+
+    document.getElementById('a3-redact').addEventListener('click', () => resolveFirewall('Redacted', 'Debug this with key {{VOID_REDACTED_1}}'));
+    document.getElementById('a3-allow').addEventListener('click', () => resolveFirewall('Logged', 'Allowed once · recorded in local audit log'));
+
+    /* ==================== ACT 4: ZERO-EXPOSURE BROKER ==================== */
+    const a4Send = document.getElementById('a4-send');
+    const a4Photon = document.getElementById('a4-photon');
+    const a4Exhale = document.getElementById('a4-exhale');
+    const a4Core = document.getElementById('a4-core');
+    const a4Caption = document.getElementById('a4-caption');
+    let a4Busy = false;
+
+    function animatePhoton(fromX, toX, dur, cb) {
+      const start = performance.now();
+      a4Photon.setAttribute('opacity', '1');
+      function step(ts) {
+        const p = Math.min(1, (ts - start) / dur);
+        const eased = 0.5 - 0.5 * Math.cos(Math.PI * p);
+        a4Photon.setAttribute('cx', (fromX + (toX - fromX) * eased).toFixed(1));
+        if (p < 1) requestAnimationFrame(step);
+        else cb();
+      }
+      requestAnimationFrame(step);
+    }
+
+    a4Send.addEventListener('click', () => {
+      if (a4Busy) return;
+      a4Busy = true;
+      a4Caption.textContent = 'Sending opaque handle…';
+      a4Exhale.classList.remove('fire');
+      a4Core.classList.remove('fire');
+      animatePhoton(104, 280, 480, () => {
+        void a4Exhale.offsetWidth;
+        a4Exhale.classList.add('fire');
+        a4Core.classList.add('fire');
+        a4Caption.textContent = 'Injecting auth in RAM…';
+        setTimeout(() => {
+          animatePhoton(280, 456, 460, () => {
+            a4Caption.textContent = 'Scrubbing response…';
+            animatePhoton(456, 104, 620, () => {
+              a4Photon.setAttribute('opacity', '0');
+              a4Caption.textContent = '200 OK · 0 bytes of secret ever reached the agent.';
+              a4Busy = false;
+            });
+          });
+        }, 320);
+      });
+    });
+
+    /* ==================== ACT 5: INVISIBLE ON DISK ==================== */
+    const a5Legacy = document.getElementById('a5-legacy');
+    const a5Native = document.getElementById('a5-native');
+    const a5List = document.getElementById('a5-list');
+    const a5Note = document.getElementById('a5-note');
+
+    function setDiskView(mode) {
+      const legacy = mode === 'legacy';
+      a5Legacy.style.background = legacy ? 'var(--cta-bg)' : 'transparent';
+      a5Legacy.style.color = legacy ? 'var(--cta-fg)' : 'var(--text-soft)';
+      a5Native.style.background = !legacy ? 'var(--cta-bg)' : 'transparent';
+      a5Native.style.color = !legacy ? 'var(--cta-fg)' : 'var(--text-soft)';
+
+      a5List.style.opacity = '0';
+      setTimeout(() => {
+        a5List.innerHTML = legacy
+          ? `<div class="disk-line" style="color: #FBBF24;">bank/chase-checking.gpg</div>
+             <div class="disk-line" style="color: #FBBF24;">taxes/2026-irs-return.gpg</div>
+             <div class="disk-line" style="color: #FBBF24;">work/prod-postgres.gpg</div>
+             <div class="disk-line" style="color: #FBBF24;">crypto/ledger-recovery.gpg</div>`
+          : `<div class="disk-line" style="color: var(--text-soft);">vault.json</div>
+             <div class="disk-line text-cyan-300">index.age</div>
+             <div class="disk-line text-violet-300">entries/0f3a9c12.age</div>
+             <div class="disk-line text-violet-300">blobs/c2e84a91.age</div>`;
+        a5List.style.opacity = '1';
+      }, 140);
+
+      a5Note.textContent = legacy ? 'Every service name is visible on disk.' : 'Zero filename leak. Pure post-quantum age.';
+    }
+    a5List.style.transition = 'opacity 180ms ease';
+    a5Legacy.addEventListener('click', () => setDiskView('legacy'));
+    a5Native.addEventListener('click', () => setDiskView('native'));
+    setDiskView('legacy');
+
+    /* ==================== OS DETECTION ==================== */
+    const osLabels = { win: 'Download for Windows', mac: 'Download for macOS', linux: 'Download for Linux' };
+    function setOs(os) {
+      document.getElementById('hero-dl').textContent = osLabels[os];
+      document.getElementById('final-dl').textContent = osLabels[os];
+      document.querySelectorAll('.os-pick').forEach((b) => {
+        b.style.color = b.dataset.os === os ? 'var(--text-main)' : 'var(--text-faint)';
+      });
+    }
+    document.querySelectorAll('.os-pick').forEach((b) => b.addEventListener('click', () => setOs(b.dataset.os)));
+    const ua = navigator.userAgent.toLowerCase();
+    setOs(ua.includes('mac') ? 'mac' : ua.includes('linux') ? 'linux' : 'win');
+
+    /* ==================== 60FPS SHARED LOOP ==================== */
+    const a1Stops = [1, 2, 3].map((i) => document.getElementById(`a1-t${i}`));
+    const hdrStops = [1, 2, 3].map((i) => document.getElementById(`hdr-t${i}`));
+    function clamp01(v) { return Math.max(0.02, Math.min(0.98, v)); }
+
+    let t = 0;
+    let lastTs = performance.now();
+    function frame(ts) {
+      const dt = Math.min(64, ts - lastTs);
+      lastTs = ts;
+      if (!prefersReduced) t += dt / 1000;
+
+      const u = 0.5 + 0.36 * Math.sin(t * 1.9);
+      const offs = [clamp01(u - 0.22), clamp01(u), clamp01(u + 0.22)].map((x) => `${(x * 100).toFixed(1)}%`);
+      offs.forEach((off, i) => {
+        a1Stops[i].setAttribute('offset', off);
+        hdrStops[i].setAttribute('offset', off);
+      });
+
+      drawGravity();
+      drawGiantHorizon(t);
+      if (!prefersReduced) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
