@@ -665,25 +665,30 @@ describe('Dashboard Component', () => {
       return <Dashboard config={cfg} setConfig={setCfg} />;
     }
 
-    await act(async () => {
-      render(<StatefulDashboard initialConfig={mockConfig} />);
-    });
-
-    expect(screen.queryByRole('button', { name: 'Developer' })).not.toBeInTheDocument();
-
-    const logo = screen.getByAltText('Logo');
-    for (let i = 0; i < 10; i++) {
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
       await act(async () => {
-        fireEvent.click(logo);
+        render(<StatefulDashboard initialConfig={mockConfig} />);
       });
-    }
 
-    expect(screen.getByRole('button', { name: 'Developer' })).toBeInTheDocument();
-    expect(window.config.saveConfig).toHaveBeenCalledWith(
-      expect.objectContaining({
-        developer: expect.objectContaining({ enabled: true }),
-      })
-    );
+      expect(screen.queryByRole('button', { name: 'Developer' })).not.toBeInTheDocument();
+
+      const logo = screen.getByAltText('Logo');
+      for (let i = 0; i < 10; i++) {
+        await act(async () => {
+          fireEvent.click(logo);
+        });
+      }
+
+      expect(screen.getByRole('button', { name: 'Developer' })).toBeInTheDocument();
+      expect(window.config.saveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          developer: expect.objectContaining({ enabled: true }),
+        })
+      );
+    } finally {
+      dateNowSpy.mockRestore();
+    }
   });
 
   it('disables Ctrl+N Quick Create shortcut while on Settings or Developer view', async () => {
