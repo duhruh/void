@@ -9,6 +9,7 @@
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:renderer",
     "build:pinentry": "node scripts/build-pinentry.js",
+    "generate:icons": "node scripts/generate-icons.js",
     "start": "electron . --post-update",
     "test": "vitest run",
     "test:watch": "vitest",
