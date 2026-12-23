@@ -79,10 +79,29 @@ export class FileTokenStore {
   }
 
   /**
-   * Read the file associated with an active opaque token into base64,
-   * re-validating regular-file status and size limits, and zeroizing the buffer afterward.
+   * Read the file associated with an active opaque token into a Buffer (caller must zeroize).
+   * Main-process-only helper to avoid unnecessary base64 string copies for streaming uploads.
    */
-  readBase64(token: string): string {
+  readBuffer(token: string, maxBytesOverride?: number): Buffer {
+    const entry = this.getValidatedEntry(token, maxBytesOverride);
+    const buffer = fs.readFileSync(entry.filePath);
+    const limit = maxBytesOverride ?? this.maxFileSizeBytes;
+    if (buffer.length > limit) {
+      buffer.fill(0);
+      throw new Error(`Selected file exceeds maximum allowed size (${limit} bytes).`);
+    }
+    return buffer;
+  }
+
+  /**
+   * Resolve the underlying filesystem path for an active opaque token.
+   * Main-process-only helper; NEVER forward the returned path directly to the renderer.
+   */
+  resolvePath(token: string): string {
+    return this.getValidatedEntry(token).filePath;
+  }
+
+  private getValidatedEntry(token: string, maxBytesOverride?: number): StoredFileEntry {
     if (typeof token !== 'string' || !token) {
       throw new Error('Invalid or expired file token.');
     }
@@ -99,20 +118,23 @@ export class FileTokenStore {
     if (!stats.isFile()) {
       throw new Error('Referenced path is no longer a regular file.');
     }
-    if (stats.size > this.maxFileSizeBytes) {
+    const limit = maxBytesOverride ?? this.maxFileSizeBytes;
+    if (stats.size > limit) {
       throw new Error(
-        `Selected file exceeds maximum allowed size (${this.maxFileSizeBytes} bytes).`
+        `Selected file exceeds maximum allowed size (${limit} bytes).`
       );
     }
+    return entry;
+  }
 
+  /**
+   * Read the file associated with an active opaque token into base64,
+   * re-validating regular-file status and size limits, and zeroizing the buffer afterward.
+   */
+  readBase64(token: string): string {
     let buffer: Buffer | null = null;
     try {
-      buffer = fs.readFileSync(entry.filePath);
-      if (buffer.length > this.maxFileSizeBytes) {
-        throw new Error(
-          `Selected file exceeds maximum allowed size (${this.maxFileSizeBytes} bytes).`
-        );
-      }
+      buffer = this.readBuffer(token);
       return buffer.toString('base64');
     } finally {
       if (buffer) {

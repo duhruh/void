@@ -77,8 +77,43 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const instantDuplicate =
     activeCommand?.kind === 'instant-create' && secrets.includes(activeCommand.path);
 
+  const defaultVaultIdRef = useRef<string | null>(null);
+  const defaultVaultKindRef = useRef<'gopass' | 'age-git' | 'void-native' | null>(null);
+
+  const resolveDefaultVault = async () => {
+    if (!window.vault?.listVaults) {
+      defaultVaultIdRef.current = null;
+      defaultVaultKindRef.current = null;
+      return null;
+    }
+    try {
+      const list = await window.vault.listVaults();
+      const target = list.find((v) => v.isDefault) || list[0] || null;
+      defaultVaultIdRef.current = target?.id ?? null;
+      defaultVaultKindRef.current = target?.kind ?? null;
+      return target;
+    } catch {
+      defaultVaultIdRef.current = null;
+      defaultVaultKindRef.current = null;
+      return null;
+    }
+  };
+
   // Load secret paths on startup
   const fetchSecrets = async () => {
+    const defaultVault = await resolveDefaultVault();
+    if (defaultVault && defaultVault.kind !== 'gopass' && window.vault?.listEntries) {
+      try {
+        const entries = await window.vault.listEntries(defaultVault.id);
+        const paths = entries.map((e) => e.path || e.id);
+        setSecrets(paths);
+        setFiltered(paths.slice(0, 50));
+        return;
+      } catch (err) {
+        console.error('Failed to load secrets from default vault in QuickAccess:', err);
+        return;
+      }
+    }
     if (window.gopass) {
       try {
         const paths = await window.gopass.listSecrets();
@@ -198,11 +233,12 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       return;
     }
 
-    if (isCreatingInstant || !window.gopass || !window.windowControl) return;
+    const pwgenFn = window.vault?.pwgen ?? window.gopass?.pwgen;
+    if (isCreatingInstant || !pwgenFn || !window.windowControl) return;
     setIsCreatingInstant(true);
     setCommandError('');
     try {
-      const rawGenerated = await window.gopass.pwgen(
+      const rawGenerated = await pwgenFn(
         buildPwgenArgs({
           length: DEFAULT_PASSWORD_LENGTH,
           useSymbols: false,
@@ -210,12 +246,35 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         })
       );
       const generatedPwd = extractGeneratedPassword(rawGenerated, false);
-      await window.gopass.quickCreateSecret(
-        cmd.path,
-        generatedPwd,
-        { username: cmd.username, url: cmd.url },
-        ''
-      );
+      const activeVaultId = defaultVaultIdRef.current;
+      const activeVaultKind = defaultVaultKindRef.current;
+      if (
+        activeVaultId &&
+        activeVaultKind &&
+        activeVaultKind !== 'gopass' &&
+        window.vault?.putEntry
+      ) {
+        await window.vault.putEntry(activeVaultId, {
+          id: cmd.path,
+          path: cmd.path,
+          type: 'login',
+          tags: [],
+          updatedAt: Date.now(),
+          brokerable: false,
+          secret: generatedPwd,
+          metadata: { username: cmd.username, url: cmd.url },
+          body: '',
+        });
+      } else if (window.gopass) {
+        await window.gopass.quickCreateSecret(
+          cmd.path,
+          generatedPwd,
+          { username: cmd.username, url: cmd.url },
+          ''
+        );
+      } else {
+        throw new Error('No vault write API available.');
+      }
       if (window.clipboard) {
         await window.clipboard.writeText(generatedPwd, true);
       } else if (navigator.clipboard?.writeText) {
@@ -235,7 +294,13 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     if (!window.vault?.copyField && !window.gopass) return;
     try {
       if (window.vault?.copyField) {
-        await window.vault.copyField(path, type);
+        const activeVaultId = defaultVaultIdRef.current;
+        const activeVaultKind = defaultVaultKindRef.current;
+        if (activeVaultId && activeVaultKind && activeVaultKind !== 'gopass') {
+          await window.vault.copyField(path, type, activeVaultId);
+        } else {
+          await window.vault.copyField(path, type);
+        }
       } else if (window.gopass) {
         const data = await window.gopass.showSecret(path);
         let textToCopy = '';

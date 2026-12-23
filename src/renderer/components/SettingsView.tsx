@@ -44,6 +44,7 @@ export interface SettingsViewProps {
   onCheckForUpdates: () => void;
   saveState: 'idle' | 'saving' | 'saved';
   initialCategory?: SettingsCategory;
+  onUpgradeToAgePq?: () => void;
 }
 
 const CATEGORIES: Array<{
@@ -113,6 +114,7 @@ export default function SettingsView({
   onCheckForUpdates,
   saveState,
   initialCategory = 'appearance',
+  onUpgradeToAgePq,
 }: SettingsViewProps) {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
@@ -881,7 +883,7 @@ export default function SettingsView({
 
           {category === 'security' && (
             <>
-              <SecurityPostureCard open={true} />
+              <SecurityPostureCard open={true} onUpgradeToAgePq={onUpgradeToAgePq} />
 
               <Box sx={CARD_SX}>
                 <Box>

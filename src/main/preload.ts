@@ -10,10 +10,21 @@ import type { FileTokenInfo } from './fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import type { SecretField } from './clipboardSecurity';
 import type {
+  CreateVaultOptions,
+  IdentityInventory,
+  MigrationPreflightIpcRequest,
+  MigrationPreflightSummary,
+  MigrationProgress,
+  MigrationRunIpcRequest,
+  MigrationRunIpcResponse,
+  MountVaultOptions,
+  PolicyEscalationSummary,
   RecipientInfo,
+  RotateRecipientsResult,
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VcsCapabilities,
 } from './core/types';
 
 const warnedDeprecations = new Set<string>();
@@ -264,8 +275,10 @@ contextBridge.exposeInMainWorld('windowControl', {
 });
 
 contextBridge.exposeInMainWorld('vault', {
-  copyField: (secretPath: string, field: SecretField): Promise<{ ok: boolean; copied: boolean }> =>
-    ipcRenderer.invoke('vault:copy-field', secretPath, field),
+  copyField: (secretPath: string, field: SecretField, vaultId?: string): Promise<{ ok: boolean; copied: boolean }> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('vault:copy-field', secretPath, field, vaultId)
+      : ipcRenderer.invoke('vault:copy-field', secretPath, field),
   listVaults: (): Promise<VaultDescriptor[]> => ipcRenderer.invoke('vault:list-vaults'),
   listEntries: (vaultId?: string): Promise<VaultEntrySummary[]> =>
     vaultId !== undefined
@@ -283,7 +296,49 @@ contextBridge.exposeInMainWorld('vault', {
       : ipcRenderer.invoke('vault:sync'),
   getRecipients: (vaultId: string): Promise<RecipientInfo[]> =>
     ipcRenderer.invoke('vault:recipients', vaultId),
+  readBinary: (vaultId: string, id: string): Promise<string> =>
+    ipcRenderer.invoke('vault:binary:read', vaultId, id),
+  writeBinary: (vaultId: string, id: string, fileToken: string): Promise<void> =>
+    ipcRenderer.invoke('vault:binary:write', vaultId, id, fileToken),
+  exportBinary: (vaultId: string, id: string, filename: string): Promise<void> =>
+    ipcRenderer.invoke('vault:binary:export', vaultId, id, filename),
+  setIdentityFile: (vaultId: string, fileToken: string): Promise<VaultDescriptor> =>
+    ipcRenderer.invoke('vault:set-identity-file', vaultId, fileToken),
   pwgen: (argsStr: string): Promise<string> => ipcRenderer.invoke('vault:pwgen', argsStr),
+  getVcsCapabilities: (): Promise<VcsCapabilities> => ipcRenderer.invoke('vault:vcs-capabilities'),
+  createVault: (options: CreateVaultOptions): Promise<VaultDescriptor> =>
+    ipcRenderer.invoke('vault:create', options),
+  mountVault: (options: MountVaultOptions): Promise<VaultDescriptor> =>
+    ipcRenderer.invoke('vault:mount', options),
+  unmountVault: (vaultId: string): Promise<boolean> =>
+    ipcRenderer.invoke('vault:unmount', vaultId),
+  setDefaultVault: (vaultId: string): Promise<void> =>
+    ipcRenderer.invoke('vault:set-default', vaultId),
+  listIdentities: (): Promise<IdentityInventory> => ipcRenderer.invoke('vault:identities'),
+  addRecipient: (vaultId: string, recipient: string): Promise<RecipientInfo[]> =>
+    ipcRenderer.invoke('vault:add-recipient', vaultId, recipient),
+  removeRecipient: (vaultId: string, recipientId: string): Promise<RecipientInfo[]> =>
+    ipcRenderer.invoke('vault:remove-recipient', vaultId, recipientId),
+  rotateRecipients: (vaultId: string): Promise<RotateRecipientsResult> =>
+    ipcRenderer.invoke('vault:rotate-recipients', vaultId),
+  runMigrationPreflight: (req: MigrationPreflightIpcRequest): Promise<MigrationPreflightSummary> =>
+    ipcRenderer.invoke('vault:migration-preflight', req),
+  runMigration: (req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse> =>
+    ipcRenderer.invoke('vault:migration-run', req),
+  cancelMigration: (): Promise<boolean> => ipcRenderer.invoke('vault:migration-cancel'),
+  onMigrationProgress: (callback: (progress: MigrationProgress) => void) => {
+    const listener = (_event: any, progress: MigrationProgress) => callback(progress);
+    ipcRenderer.on('vault:migration-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('vault:migration-progress', listener);
+    };
+  },
+  getPendingPolicyEscalations: (vaultId: string): Promise<PolicyEscalationSummary[]> =>
+    ipcRenderer.invoke('vault:policy-escalations', vaultId),
+  approvePolicyEscalation: (vaultId: string, uuid: string): Promise<void> =>
+    ipcRenderer.invoke('vault:approve-policy-escalation', vaultId, uuid),
+  rejectPolicyEscalation: (vaultId: string, uuid: string): Promise<void> =>
+    ipcRenderer.invoke('vault:reject-policy-escalation', vaultId, uuid),
 });
 
 contextBridge.exposeInMainWorld('clipboard', {

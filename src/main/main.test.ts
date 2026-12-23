@@ -849,4 +849,182 @@ describe('Main Process Entry', () => {
     const updatedVaults = await handlers.get('vault:list-vaults')!({});
     expect(updatedVaults.map((v: any) => v.id)).toEqual(['work-vault']);
   });
+
+  it('blocks gopass write handlers when matching gopass vault is marked readOnly after migration', async () => {
+    const baseCfg = loadConfig();
+    vi.mocked(loadConfig).mockReturnValueOnce({
+      ...baseCfg,
+      vaults: [
+        {
+          id: 'default',
+          alias: 'root',
+          kind: 'gopass',
+          path: '',
+          isDefault: true,
+          readOnly: true,
+          legacyStoreAlias: 'root',
+        },
+      ],
+    });
+    const { handlers } = await bootMainAndGetHandlers();
+
+    await expect(
+      handlers.get('gopass:insert')!({}, 'sites/example', 'pw', {}, '')
+    ).rejects.toThrow(/read-only/i);
+    await expect(
+      handlers.get('gopass:quick-create')!({}, 'sites/example', 'pw', {}, '')
+    ).rejects.toThrow(/read-only/i);
+    await expect(
+      handlers.get('gopass:delete')!({}, 'sites/example')
+    ).rejects.toThrow(/read-only/i);
+    await expect(
+      handlers.get('gopass:binary:import')!({}, 'files/doc.pdf', '/tmp/doc.pdf')
+    ).rejects.toThrow(/read-only/i);
+  });
+
+  it('preserves authoritative vaults[] during config:save when Settings omits or sends stale vaults', async () => {
+    const baseCfg = loadConfig();
+    vi.mocked(loadConfig).mockReturnValueOnce({
+      ...baseCfg,
+      vaults: [
+        {
+          id: 'personal-pq',
+          alias: 'personal-pq',
+          kind: 'void-native',
+          path: '/tmp/personal-pq',
+          isDefault: true,
+          vcs: 'git',
+          needsRotation: true,
+        },
+      ],
+    });
+    const { handlers } = await bootMainAndGetHandlers();
+
+    await handlers.get('config:save')!({}, {
+      ...baseCfg,
+      vaults: [],
+    });
+
+    const loaded = await handlers.get('config:load')!({});
+    expect(loaded.vaults).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'personal-pq',
+          kind: 'void-native',
+          needsRotation: true,
+        }),
+      ])
+    );
+  });
+
+  it('routes vault:copy-field through vaultRegistry when a vault is registered', async () => {
+    vi.mocked(migrateLegacyGopassConfig).mockReturnValueOnce([
+      {
+        id: 'default',
+        alias: 'root',
+        kind: 'gopass',
+        path: '',
+        isDefault: true,
+        legacyStoreAlias: 'root',
+      },
+    ]);
+    vi.mocked(showSecret).mockResolvedValueOnce({
+      password: 'registry-routed-secret',
+      metadata: { username: 'bob@example.com' },
+      rawBody: '',
+    });
+
+    const { handlers } = await bootMainAndGetHandlers();
+    const res = await handlers.get('vault:copy-field')!({}, 'mail/bob', 'username', 'default');
+    expect(res).toEqual({ ok: true, copied: true });
+    expect(showSecret).toHaveBeenCalledWith('mail/bob');
+    expect(clipboard.writeText).toHaveBeenCalledWith('bob@example.com');
+  });
+
+  it('rejects unapproved directories and OS roots in vault:create and vault:migration-preflight', async () => {
+    vi.mocked(migrateLegacyGopassConfig).mockReturnValueOnce([
+      {
+        id: 'default',
+        alias: 'root',
+        kind: 'gopass',
+        path: '',
+        isDefault: true,
+        legacyStoreAlias: 'root',
+      },
+    ]);
+    const { handlers } = await bootMainAndGetHandlers();
+
+    await expect(
+      handlers.get('vault:create')!({}, {
+        alias: 'unapproved',
+        kind: 'void-native',
+        path: process.platform === 'win32' ? 'C:\\Windows\\System32' : '/etc/void',
+        recipients: ['age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'],
+      })
+    ).rejects.toThrow(/OS root|system directory|Browse dialog/i);
+
+    await expect(
+      handlers.get('vault:migration-preflight')!({}, {
+        sourceVaultId: 'default',
+        targetPath: process.platform === 'win32' ? 'C:\\some-unapproved-dir' : '/tmp/some-unapproved-dir',
+        recipients: ['age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'],
+      })
+    ).rejects.toThrow(/Browse dialog|OS root|system directory/i);
+  });
+
+  it('deduplicates recipients and blocks invalid recipient lines in vault:migration-preflight', async () => {
+    const approvedDir = process.platform === 'win32' ? 'C:\\Users\\test\\void-pq-target' : '/home/test/void-pq-target';
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [approvedDir],
+    } as any);
+    vi.mocked(migrateLegacyGopassConfig).mockReturnValueOnce([
+      {
+        id: 'default',
+        alias: 'root',
+        kind: 'gopass',
+        path: '',
+        isDefault: true,
+        legacyStoreAlias: 'root',
+      },
+    ]);
+    const { handlers } = await bootMainAndGetHandlers();
+
+    const winMock = { id: 1 };
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(winMock as any);
+    await handlers.get('win:select-directory')!({ sender: {} });
+
+    const singleKey = 'age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p';
+    const preflight = await handlers.get('vault:migration-preflight')!({}, {
+      sourceVaultId: 'default',
+      targetPath: approvedDir,
+      recipients: [singleKey, singleKey, 'not-a-valid-age-recipient'],
+    });
+
+    expect(preflight.ok).toBe(false);
+    expect(preflight.recipientCount).toBe(1);
+    expect(preflight.hasBackupRecipient).toBe(false);
+    expect(preflight.checks.some((c: any) => c.id === 'invalid-recipients' && c.severity === 'fail')).toBe(true);
+  });
+
+  it('requires at least one valid age recipient when creating a void-native vault', async () => {
+    const approvedDir = process.platform === 'win32' ? 'C:\\Users\\test\\void-empty-rec' : '/home/test/void-empty-rec';
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [approvedDir],
+    } as any);
+    const { handlers } = await bootMainAndGetHandlers();
+
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce({ id: 1 } as any);
+    await handlers.get('win:select-directory')!({ sender: {} });
+
+    await expect(
+      handlers.get('vault:create')!({}, {
+        alias: 'no-rec',
+        kind: 'void-native',
+        path: approvedDir,
+        recipients: [],
+      })
+    ).rejects.toThrow(/At least one valid age recipient/i);
+  });
 });

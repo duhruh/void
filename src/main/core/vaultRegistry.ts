@@ -18,6 +18,8 @@ export interface VaultRegisterOptions {
   readOnly?: boolean;
   vcs?: VcsKind;
   path?: string;
+  needsRotation?: boolean;
+  identityFileNames?: string[];
 }
 
 interface RegisteredVault {
@@ -26,6 +28,8 @@ interface RegisteredVault {
   readOnly: boolean;
   vcs?: VcsKind;
   path?: string;
+  needsRotation?: boolean;
+  identityFileNames?: string[];
 }
 
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
@@ -135,6 +139,8 @@ export class VaultRegistry {
       readOnly: Boolean(options.readOnly),
       vcs: options.vcs,
       path: options.path,
+      ...(options.needsRotation !== undefined ? { needsRotation: Boolean(options.needsRotation) } : {}),
+      ...(options.identityFileNames !== undefined ? { identityFileNames: [...options.identityFileNames] } : {}),
     });
     if (options.isDefault || this.defaultVaultId === null) {
       this.defaultVaultId = backend.id;
@@ -200,6 +206,8 @@ export class VaultRegistry {
         isDefault: id === this.defaultVaultId,
         ...(record.vcs !== undefined ? { vcs: record.vcs } : {}),
         ...(record.path !== undefined ? { path: record.path } : {}),
+        ...(record.needsRotation !== undefined ? { needsRotation: record.needsRotation } : {}),
+        ...(record.identityFileNames !== undefined ? { identityFileNames: [...record.identityFileNames] } : {}),
       });
     }
     return descriptors;

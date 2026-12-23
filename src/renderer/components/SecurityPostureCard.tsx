@@ -22,6 +22,7 @@ import type {
 
 interface SecurityPostureCardProps {
   open: boolean;
+  onUpgradeToAgePq?: () => void;
 }
 
 const OVERALL_META: Record<
@@ -56,7 +57,7 @@ function renderSeverityIcon(severity: PostureSeverity) {
   }
 }
 
-export default function SecurityPostureCard({ open }: SecurityPostureCardProps) {
+export default function SecurityPostureCard({ open, onUpgradeToAgePq }: SecurityPostureCardProps) {
   const [report, setReport] = useState<SecurityPostureReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -248,6 +249,22 @@ export default function SecurityPostureCard({ open }: SecurityPostureCardProps) 
                     {item.remediationHint}
                   </Typography>
                 )}
+
+                {item.id === 'crypto-algorithms' &&
+                  item.statusLabel === 'Classical' &&
+                  onUpgradeToAgePq && (
+                    <Box sx={{ mt: 0.5 }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="primary"
+                        onClick={onUpgradeToAgePq}
+                        sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      >
+                        Upgrade to Age PQ
+                      </Button>
+                    </Box>
+                  )}
               </Box>
             );
           })}

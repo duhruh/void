@@ -128,6 +128,8 @@ export interface VaultDescriptor {
   isDefault?: boolean;
   vcs?: VcsKind;
   path?: string;
+  needsRotation?: boolean;
+  identityFileNames?: string[];
 }
 
 export interface VaultEntrySummary {
@@ -198,4 +200,192 @@ export interface ParsedVaultHandle {
   vaultId: string;
   entryPath: string;
   raw: string;
+}
+
+export interface AgePluginSummary {
+  name: string;
+  binary: string;
+  available: boolean;
+  version?: string;
+  recipientPrefix: string;
+  setupGuide: string;
+  platformSupported: boolean;
+  pqCaveat?: string;
+}
+
+export interface VcsCapabilities {
+  jjInstalled: boolean;
+  defaultVcs: VcsKind;
+  ageAvailable: boolean;
+  ageBinary?: string;
+  ageVersion?: string;
+  ageSupportsPQ: boolean;
+  gopassAvailable: boolean;
+  gpgAvailable: boolean;
+  plugins: AgePluginSummary[];
+}
+
+export interface CreateVaultOptions {
+  alias: string;
+  kind: VaultKind;
+  path: string;
+  vcs?: VcsKind;
+  recipients?: string[];
+}
+
+export interface MountVaultOptions {
+  alias: string;
+  kind: VaultKind;
+  path: string;
+  readOnly?: boolean;
+  vcs?: VcsKind;
+}
+
+export interface CliCommandSuggestion {
+  label: string;
+  command: string;
+}
+
+export interface TouchPolicySummary {
+  dec: string;
+  sig: string;
+  aut: string;
+  detected: boolean;
+  ykmanAvailable?: boolean;
+}
+
+export interface GpgKeyInspection {
+  keyId: string;
+  uid: string;
+  algorithm: string;
+  expiration?: string;
+  expired?: boolean;
+  validity?: string;
+  status?: 'valid' | 'expired' | 'revoked' | 'disabled' | 'invalid';
+  encryptionSubkeyAlgorithm?: string;
+  encryptionSubkeyExpiration?: string;
+  encryptionSubkeyExpired?: boolean;
+  touchPolicy?: TouchPolicySummary;
+  recipientCount?: number | null;
+  cliCommands: CliCommandSuggestion[];
+}
+
+export interface IdentityInventory {
+  age: {
+    available: boolean;
+    binary?: string;
+    version?: string;
+    supportsPQ: boolean;
+    identities: IdentityRef[];
+    plugins: AgePluginSummary[];
+    checks: CryptoHealthCheck[];
+    yubikeyPqCaveat: string;
+  };
+  gpg: {
+    available: boolean;
+    version?: string;
+    recipientCount: number | null;
+    touchPolicy?: TouchPolicySummary;
+    keys: GpgKeyInspection[];
+    cliCommands: CliCommandSuggestion[];
+  };
+}
+
+export interface RotateRecipientsResult {
+  ok: boolean;
+  rotatedEntries: number;
+  binaryEntries: number;
+  recipients: RecipientInfo[];
+}
+
+export interface PolicyEscalationSummary {
+  uuid: string;
+  path: string;
+  previousPolicy?: BrokerPolicy;
+  proposedPolicy: BrokerPolicy;
+  reasons: string[];
+  detectedAt: number;
+}
+
+export interface MigrationPreflightCheck {
+  id: string;
+  severity: 'pass' | 'warn' | 'fail' | 'info';
+  message: string;
+  detail?: string;
+}
+
+export interface MigrationPreflightSummary {
+  ok: boolean;
+  sourceEntryCount: number;
+  sourceBinaryCount: number;
+  recipientCount: number;
+  hasBackupRecipient: boolean;
+  hasPqRecipient: boolean;
+  targetPathEmpty: boolean;
+  recommendFreshRepo: boolean;
+  hndlExplanation: string;
+  checks: MigrationPreflightCheck[];
+  warnings: string[];
+  blockers: string[];
+}
+
+export interface MigrationProgress {
+  total: number;
+  completed: number;
+  currentPath: string;
+  failed: number;
+  binaryEntries: number;
+  status: 'preflight' | 'migrating' | 'verifying' | 'completed' | 'cancelled' | 'failed';
+}
+
+export interface MigrationMismatch {
+  id: string;
+  path: string;
+  sourceHash: string;
+  targetHash: string;
+  reason: string;
+}
+
+export interface MigrationEntryError {
+  id: string;
+  path: string;
+  message: string;
+}
+
+export interface MigrationResult {
+  ok: boolean;
+  totalEntries: number;
+  migratedEntries: number;
+  binaryEntries: number;
+  verifiedParity: boolean;
+  mismatches: MigrationMismatch[];
+  cancelled: boolean;
+  sourceDigest: string;
+  targetDigest: string;
+  errors: MigrationEntryError[];
+}
+
+export interface MigrationPreflightIpcRequest {
+  sourceVaultId: string;
+  targetPath: string;
+  targetKind?: 'void-native' | 'age-git';
+  vcs?: VcsKind;
+  recipients: string[];
+  hasBackupRecipientConfirmed?: boolean;
+  inPlaceRequested?: boolean;
+}
+
+export interface MigrationRunIpcRequest {
+  sourceVaultId: string;
+  targetAlias: string;
+  targetPath: string;
+  targetKind: 'void-native' | 'age-git';
+  vcs?: VcsKind;
+  recipients: string[];
+  hasBackupRecipientConfirmed?: boolean;
+}
+
+export interface MigrationRunIpcResponse {
+  result: MigrationResult;
+  targetVault?: VaultDescriptor;
 }
