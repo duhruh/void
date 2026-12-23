@@ -721,6 +721,11 @@
       </div>
       <div class="features-grid">
         <div class="feature-card">
+          <div class="feature-icon">🤖</div>
+          <h3>Agent Credential Broker</h3>
+          <p>Grant AI coding agents least-privilege credential access via opaque <code>void://</code> handles, scoped HTTPS injection, <code>void-run</code>, and a zero-dependency <code>void-mcp</code> stdio server—with default-deny policies, in-memory leases, and streaming secret scrubbing.</p>
+        </div>
+        <div class="feature-card">
           <div class="feature-icon">🔐</div>
           <h3>Void Pinentry</h3>
           <p>Bundled zero-dependency Go Assuan shim that replaces dated OS GPG prompts for <code>gopass</code>, <code>git</code>, and <code>gpg</code> with a matching glassmorphic popup, auto-launch, and smart fallback.</p>
@@ -901,6 +906,17 @@
           </div>
         </div>
 
+        <!-- Agent Broker Policy Card -->
+        <div class="showcase-item large">
+          <div class="screenshot-preview">
+            <img src="assets/broker-policy.png" alt="Void Agent Broker Policy Editor" class="showcase-img">
+          </div>
+          <div class="showcase-details">
+            <h3>Agent Broker Policy &amp; Scoped Proxy</h3>
+            <p>Configure default-deny policies per secret with exact or wildcard host allowlists, header/query/env injection modes, Gatekeeper touch requirements, and bounded in-memory leases. Pair with <code>void-run</code> and <code>void-mcp</code> so AI agents never receive plaintext secrets. <a href="https://github.com/duhruh/void/blob/main/docs/agent-broker.md">Read the Agent Broker docs →</a></p>
+          </div>
+        </div>
+
       </div>
     </div>
   </section>
@@ -1002,6 +1018,9 @@
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Configuring Git Auto-Sync</h4>
         <p>If your gopass store is paired with a remote Git repository (e.g. GitHub or self-hosted GitLab), toggle <strong>Auto Git Sync on changes</strong> inside <strong>File > Settings</strong>. Void will trigger git commits, pushes, and pulls automatically after insertions or deletions.</p>
 
+        <h4 style="margin-bottom: 12px; margin-top: 24px;">Agent Credential Broker (<code>void-run</code> &amp; <code>void-mcp</code>)</h4>
+        <p>Enable brokering on individual secrets directly from the Dashboard inspector, then run commands with <code>void-run --secret API_KEY=void://vault/entry -- &lt;cmd&gt;</code> or register <code>void-mcp</code> in your MCP client. Requests flow exclusively over Void's authenticated Gatekeeper IPC with host allowlisting, redirect verification, and multi-encoding secret scrubbing. See the <a href="https://github.com/duhruh/void/blob/main/docs/agent-broker.md">Agent Broker documentation</a> for setup examples.</p>
+
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Gatekeeper &amp; Pinentry</h4>
         <p>Void automatically provisions <code>pinentry-void</code> and <code>void-gatekeeper-ipc</code> over OS-native authenticated IPC (Windows Named Pipes with current-user SID DACLs and Unix Domain Sockets with peer UID verification) and configures <code>gpg-agent.conf</code> with rollback validation. Review all access events anytime in the Dashboard <strong>Activity Log</strong> view. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for bridge architecture and fallback details.</p>
 
@@ -1068,6 +1087,7 @@
       <p style="font-size: 0.8rem; color: var(--color-outline); margin-bottom: 24px;">Void is not affiliated with the official gopass development team, but wraps its secure CLI output.</p>
       <div class="footer-links">
         <a href="https://github.com/duhruh/void">GitHub Repository</a>
+        <a href="https://github.com/duhruh/void/blob/main/docs/agent-broker.md">Agent Broker</a>
         <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry</a>
         <a href="https://github.com/gopasspw/gopass">gopass Project</a>
         <a href="#features">Features</a>

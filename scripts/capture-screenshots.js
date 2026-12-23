@@ -282,6 +282,45 @@ async function capture() {
         encrypt: () => Promise.resolve('-----BEGIN PGP MESSAGE-----\nMOCK\n-----END PGP MESSAGE-----'),
       };
 
+      window.broker = {
+        getPolicy: (handle) => {
+          if (handle && handle.includes('aws-prod')) {
+            return Promise.resolve({
+              brokerable: true,
+              allow_raw_read: false,
+              allowed_hosts: ['api.openai.com', '*.github.com'],
+              inject_mode: 'http_header',
+              header_template: 'Authorization: Bearer {{secret}}',
+              require_touch: true,
+              max_lease_seconds: 600,
+            });
+          }
+          return Promise.resolve({
+            brokerable: false,
+            allow_raw_read: false,
+            allowed_hosts: [],
+            inject_mode: 'http_header',
+            require_touch: true,
+            max_lease_seconds: 600,
+          });
+        },
+        setPolicy: (_handle, policy) => Promise.resolve(policy),
+        deletePolicy: () => Promise.resolve(true),
+        listBrokerable: () => Promise.resolve([]),
+        listLeases: () => Promise.resolve([]),
+        revokeLease: () => Promise.resolve(true),
+        revokeAllLeases: () => Promise.resolve(0),
+        httpRequest: () => Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          body: '{}',
+          scrubbedCount: 0,
+          destinationHost: 'api.openai.com',
+        }),
+      };
+
       window.audit = {
         query: () => Promise.resolve([
           {
@@ -475,8 +514,8 @@ async function capture() {
     });
   };
 
-  // 1-3b. Dashboard, Void Drop, Activity Log & Pinentry Settings
-  if (shouldCapture('dashboard') || shouldCapture('void-drop') || shouldCapture('audit-log') || shouldCapture('pinentry-settings')) {
+  // 1-3b. Dashboard, Broker Policy, Void Drop, Activity Log & Pinentry Settings
+  if (shouldCapture('dashboard') || shouldCapture('broker-policy') || shouldCapture('void-drop') || shouldCapture('audit-log') || shouldCapture('pinentry-settings')) {
     const dashCtx = await createContext({ width: 1180, height: 740 });
     const page = await dashCtx.newPage();
     page.on('console', msg => console.log('DASHBOARD PAGE LOG:', msg.text()));
@@ -504,6 +543,38 @@ async function capture() {
       await assertNoSeasonalEffects(page, 'dashboard.png');
       await page.screenshot({ path: path.join(docsAssetsDir, 'dashboard.png') });
       console.log('Captured dashboard.png');
+    }
+
+    if (shouldCapture('broker-policy')) {
+      try {
+        const workFolder = page.locator('.nav-tree-item >> text="work"');
+        await workFolder.click();
+        await page.waitForTimeout(300);
+
+        const infraFolder = page.locator('.nav-tree-item >> text="infra"');
+        await infraFolder.click();
+        await page.waitForTimeout(300);
+
+        const awsItem = page.locator('text="aws-prod"');
+        await awsItem.click();
+        await page.waitForTimeout(400);
+
+        const editor = page.locator('[data-testid="broker-policy-editor"]');
+        await editor.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(300);
+
+        const editorToggle = editor.locator('[role="button"]').first();
+        await editorToggle.click();
+        await page.waitForTimeout(600);
+
+        await editor.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(300);
+      } catch (err) {
+        console.error('Error capturing broker-policy.png:', err);
+      }
+      await assertNoSeasonalEffects(page, 'broker-policy.png');
+      await page.screenshot({ path: path.join(docsAssetsDir, 'broker-policy.png') });
+      console.log('Captured broker-policy.png');
     }
 
     if (shouldCapture('void-drop')) {
@@ -792,7 +863,7 @@ async function capture() {
     await mockApis(pageSplash, {
       updateStatus: {
         phase: 'downloading',
-        currentVersion: '1.3.1',
+        currentVersion: '1.7.0',
         targetVersion: pkgVersion,
         progress: 68,
         message: `Downloading Void v${pkgVersion}...`,
