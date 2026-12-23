@@ -1,4 +1,4 @@
-# RFC 0001: Void v2 — Post-AI Security Evolution & Crypto-Agnostic Secrets Architecture
+# RFC 0001: Void v2: Post-AI Security Evolution & Crypto-Agnostic Secrets Architecture
 
 - **Status:** Draft / Proposed
 - **Target Release:** Void v2.x
@@ -9,7 +9,7 @@
 
 ## 1. Executive Summary & Vision ("JJ for Personal Encryption & Secrets")
 
-Void v1 was built as a Material Design 3 desktop wrapper around the `gopass` CLI and GnuPG (`gpg`). While that foundation works well in a classic single-tenant developer environment, **two shifts make a v2 architecture necessary**:
+Void v1 was built as a desktop GUI wrapper around the `gopass` CLI and GnuPG (`gpg`). While that foundation works well in a classic single-tenant developer environment, **two shifts make a v2 architecture necessary**:
 
 1. **AI broke the trusted-`localhost` assumption.** Autonomous coding agents, CLI assistants, browser agents, and local MCP servers now execute under the user's own OS account, sharing access to filesystems, environment variables, clipboards, and cached `gpg-agent` / hardware-token sessions.
 2. **Cryptography is moving past legacy GnuPG.** The OpenPGP ecosystem split between IETF RFC 9580 (and post-quantum RFC 9980) and GnuPG's LibrePGP fork, while modern tools (`age`, `age-plugin-yubikey`, `age-plugin-fido2-hmac`, `age-plugin-tpm`, `age-plugin-se`) offer dramatically simpler, auditable, hybrid post-quantum (`ML-KEM-768 + X25519`) encryption.
@@ -53,7 +53,7 @@ A direct audit of the current Void v1 codebase identified six high-priority secu
 | **P0** | **Unsanitized Markdown → XSS in privileged Electron renderer** | `src/renderer/components/Dashboard.tsx` (`marked.parse` passed directly to `dangerouslySetInnerHTML`, ~line 1883) | A malicious note or secret imported into the vault can execute arbitrary JS in the Dashboard renderer, which exposes privileged preload IPCs (`window.gopass`, `window.gpg`, `window.clipboard`). |
 | **P0** | **Arbitrary local file read IPC (`gpg:read-file-base64`)** | `src/main/main.ts` (`ipcMain.handle('gpg:read-file-base64', ...)`, ~line 1085) | Reads any filesystem path as base64 with no allowlist or user-picker token, amplifying any renderer compromise into full user-file exfiltration. |
 | **P0** | **Plaintext binary attachments written to `%TEMP%`** | `src/main/main.ts` (`gopass:binary:read`, ~lines 755–774) | Uses `gopass fscopy <secret> <tempFile>` to write decrypted binary secrets to disk before reading and unlinking them; leaves plaintext recoverable on SSDs/backups or if Void crashes mid-read. |
-| **P1** | **Plaintext Void Drop payloads persisted in `config.json`** | `src/main/config.ts` (`void_drops`, line 79), `src/renderer/components/Dashboard.tsx` (~lines 722–737), `src/renderer/components/VoidDrop.tsx` (~lines 145–150) | Unconsumed drops store plaintext `text`, `aesKeyHex`, `url`, and `preparedGpgPayload` in `%APPDATA%\Void\config.json` on disk—defeating the "volatile RAM only" guarantee and exposing secrets to any local reader. |
+| **P1** | **Plaintext Void Drop payloads persisted in `config.json`** | `src/main/config.ts` (`void_drops`, line 79), `src/renderer/components/Dashboard.tsx` (~lines 722–737), `src/renderer/components/VoidDrop.tsx` (~lines 145–150) | Unconsumed drops store plaintext `text`, `aesKeyHex`, `url`, and `preparedGpgPayload` in `%APPDATA%\Void\config.json` on disk, defeating the "volatile RAM only" guarantee and exposing secrets to any local reader. |
 | **P1** | **Loopback TCP + token file IPC for Pinentry** | `src/main/pinentryServer.ts` (~line 105) | `mode: 0o600` is effectively a no-op on Windows; any local process running under the user account can read `pinentry.runtime.json`, grab the bearer token, and connect to `127.0.0.1:<port>` to spoof PIN prompts or probe status. |
 | **P1** | **Unflagged OS clipboard writes** | `src/main/main.ts` (`clipboard:write`, ~line 801) | Calls plain `clipboard.writeText(text)` without OS exclusion markers (`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory` on Windows; `org.nspasteboard.ConcealedType` on macOS), leaking copied secrets into OS clipboard history and recall tools. |
 
@@ -63,7 +63,7 @@ A direct audit of the current Void v1 codebase identified six high-priority secu
 
 | Action | Feature / Area | Notes |
 |---|---|---|
-| **Keep** | Material Design 3 UI & dynamic themes | Core UX identity remains unchanged. |
+| **Keep** | Clean desktop UI & dynamic themes | Core UX identity remains unchanged. |
 | **Keep** | Quick Access overlay (`Ctrl+Shift+P`) | Keeps instant fuzzy search/copy workflow, routed through `window.vault`. |
 | **Keep** | Password Generator overlay (`Ctrl+Shift+G`) | Upgraded to built-in CSPRNG backend. |
 | **Keep** | Three-Pane Dashboard & Velopack delta updates | Preserved; gains Vaults, Identities, Audit Log, and Broker Policy views. |
@@ -326,9 +326,9 @@ Agents reference only opaque handles: `void://<vault>/<entry-path>`.
 
 ### 6.3 `void-mcp` Server
 Ships as a lightweight local MCP server communicating with Void over the authenticated Gatekeeper/Broker OS pipe, exposing:
-- `vault_list_brokerable()` — returns opaque handles and allowed hosts only (never paths marked private).
-- `broker_http_request({ handle, method, url, headers, body })` — executes an allowed request with injected auth and scrubbed response.
-- `broker_exec({ secrets, command, args, cwd })` — runs a policy-approved subprocess via `void run`.
+- `vault_list_brokerable()`: returns opaque handles and allowed hosts only (never paths marked private).
+- `broker_http_request({ handle, method, url, headers, body })`: executes an allowed request with injected auth and scrubbed response.
+- `broker_exec({ secrets, command, args, cwd })`: runs a policy-approved subprocess via `void run`.
 
 Users configure zero raw API keys in `.env` files or `mcp_config.json`.
 
@@ -339,7 +339,7 @@ Users configure zero raw API keys in `.env` files or `mcp_config.json`.
 A common misconception is that adopting `age` breaks checksums or digests. Let's separate the three cryptographic properties clearly:
 
 1. **Integrity / Checksums:** `age` does **not** break checksums or digests. Void Drop *already* computes WebCrypto `SHA-256` (`sha256Hex` in `src/renderer/utils/voidDropCrypto.ts`) and encrypts with `AES-256-GCM`; `age` itself provides ChaCha20-Poly1305 AEAD and a header HMAC.
-2. **Recipient Encryption:** `age` excels here—supporting tiny one-line recipients and hybrid post-quantum keys (`age1pq1...`).
+2. **Recipient Encryption:** `age` excels here, supporting tiny one-line recipients and hybrid post-quantum keys (`age1pq1...`).
 3. **Sender Authenticity (Digital Signatures):** **This is the one feature `age` intentionally omits.** Void Drop v2 decouples signing from encryption so it stays completely independent of GPG.
 
 ### 7.1 Void Drop Envelope v3 (Four Decoupled Layers)
@@ -383,33 +383,33 @@ This RFC is tracked across 5 GitHub Milestones and 19 issues on [`duhruh/void`](
 
 <!-- ROADMAP_LINKS_START -->
 ### [M1: Security Hardening & Threat Surface Lockdown](https://github.com/duhruh/void/milestone/1)
-1. [#13](https://github.com/duhruh/void/issues/13) — `[Hardening] Sanitize Markdown rendering, enforce strict CSP, and enable Electron sandbox`
-2. [#14](https://github.com/duhruh/void/issues/14) — `[Hardening] Eliminate plaintext binary temp files and arbitrary file-read IPC`
-3. [#15](https://github.com/duhruh/void/issues/15) — `[Hardening] Enforce RAM-only Void Drop persistence and zeroize active drop payloads`
-4. [#16](https://github.com/duhruh/void/issues/16) — `[Hardening] Concealed OS clipboard flags, screen-lock auto-purge, and main-process secret copy`
-5. [#17](https://github.com/duhruh/void/issues/17) — `[Hardening] Built-in YubiKey & GPG security posture audit in Settings`
+1. [#13](https://github.com/duhruh/void/issues/13): `[Hardening] Sanitize Markdown rendering, enforce strict CSP, and enable Electron sandbox`
+2. [#14](https://github.com/duhruh/void/issues/14): `[Hardening] Eliminate plaintext binary temp files and arbitrary file-read IPC`
+3. [#15](https://github.com/duhruh/void/issues/15): `[Hardening] Enforce RAM-only Void Drop persistence and zeroize active drop payloads`
+4. [#16](https://github.com/duhruh/void/issues/16): `[Hardening] Concealed OS clipboard flags, screen-lock auto-purge, and main-process secret copy`
+5. [#17](https://github.com/duhruh/void/issues/17): `[Hardening] Built-in YubiKey & GPG security posture audit in Settings`
 
 ### [M2: Crypto-Agnostic Vault Abstraction](https://github.com/duhruh/void/milestone/2)
-6. [#18](https://github.com/duhruh/void/issues/18) — `[Architecture] Define VaultBackend, CryptoProvider, and VcsSyncAdapter core abstractions`
-7. [#19](https://github.com/duhruh/void/issues/19) — `[Architecture] Implement GopassBackend adapter, Git/JJ sync adapter, and built-in CSPRNG pwgen`
-8. [#20](https://github.com/duhruh/void/issues/20) — `[Crypto] Implement native AgeGitBackend with hybrid Post-Quantum (ML-KEM-768+X25519) and hardware plugins`
-9. [#21](https://github.com/duhruh/void/issues/21) — `[Crypto] Implement VoidNativeBackend with encrypted filename and metadata index`
-10. [#22](https://github.com/duhruh/void/issues/22) — `[UX] Multi-vault mounting, Identity Manager, and guided GPG to Age PQ migration wizard`
+6. [#18](https://github.com/duhruh/void/issues/18): `[Architecture] Define VaultBackend, CryptoProvider, and VcsSyncAdapter core abstractions`
+7. [#19](https://github.com/duhruh/void/issues/19): `[Architecture] Implement GopassBackend adapter, Git/JJ sync adapter, and built-in CSPRNG pwgen`
+8. [#20](https://github.com/duhruh/void/issues/20): `[Crypto] Implement native AgeGitBackend with hybrid Post-Quantum (ML-KEM-768+X25519) and hardware plugins`
+9. [#21](https://github.com/duhruh/void/issues/21): `[Crypto] Implement VoidNativeBackend with encrypted filename and metadata index`
+10. [#22](https://github.com/duhruh/void/issues/22): `[UX] Multi-vault mounting, Identity Manager, and guided GPG to Age PQ migration wizard`
 
 ### [M3: Void Gatekeeper (Consent & Audit Engine)](https://github.com/duhruh/void/milestone/3)
-11. [#23](https://github.com/duhruh/void/issues/23) — `[Gatekeeper] Replace loopback TCP + token file IPC with OS-native authenticated IPC and peer PID inspection`
-12. [#24](https://github.com/duhruh/void/issues/24) — `[Gatekeeper] Evolve PinentryPopup into unified Void Gatekeeper UI (PIN, Touch, Biometrics, Consent)`
-13. [#25](https://github.com/duhruh/void/issues/25) — `[Gatekeeper] Add tamper-evident local secret access audit log and Dashboard activity view`
+11. [#23](https://github.com/duhruh/void/issues/23): `[Gatekeeper] Replace loopback TCP + token file IPC with OS-native authenticated IPC and peer PID inspection`
+12. [#24](https://github.com/duhruh/void/issues/24): `[Gatekeeper] Evolve PinentryPopup into unified Void Gatekeeper UI (PIN, Touch, Biometrics, Consent)`
+13. [#25](https://github.com/duhruh/void/issues/25): `[Gatekeeper] Add tamper-evident local secret access audit log and Dashboard activity view`
 
 ### [M4: Post-AI Agent Credential Broker](https://github.com/duhruh/void/milestone/4)
-14. [#26](https://github.com/duhruh/void/issues/26) — `[Agent Broker] Secret broker policy schema, opaque void:// handles, and lease manager`
-15. [#27](https://github.com/duhruh/void/issues/27) — `[Agent Broker] Scoped HTTP credential proxy with host allowlisting and response secret scrubbing`
-16. [#28](https://github.com/duhruh/void/issues/28) — `[Agent Broker] Ephemeral subprocess runner (void run) and void-mcp server for AI coding agents`
+14. [#26](https://github.com/duhruh/void/issues/26): `[Agent Broker] Secret broker policy schema, opaque void:// handles, and lease manager`
+15. [#27](https://github.com/duhruh/void/issues/27): `[Agent Broker] Scoped HTTP credential proxy with host allowlisting and response secret scrubbing`
+16. [#28](https://github.com/duhruh/void/issues/28): `[Agent Broker] Ephemeral subprocess runner (void run) and void-mcp server for AI coding agents`
 
 ### [M5: Void Drop v2 (Crypto-Agnostic & PQ-Ready)](https://github.com/duhruh/void/milestone/5)
-17. [#29](https://github.com/duhruh/void/issues/29) — `[Void Drop] Decouple integrity, recipient encryption, and signing into Void Drop Envelope v3`
-18. [#30](https://github.com/duhruh/void/issues/30) — `[Void Drop] Add browser-verifiable Ed25519 / SSH-Sig sender signatures (with ML-DSA upgrade path)`
-19. [#31](https://github.com/duhruh/void/issues/31) — `[Void Drop] Self-hostable signaling and ephemeral Drop-to-Sandbox handoff`
+17. [#29](https://github.com/duhruh/void/issues/29): `[Void Drop] Decouple integrity, recipient encryption, and signing into Void Drop Envelope v3`
+18. [#30](https://github.com/duhruh/void/issues/30): `[Void Drop] Add browser-verifiable Ed25519 / SSH-Sig sender signatures (with ML-DSA upgrade path)`
+19. [#31](https://github.com/duhruh/void/issues/31): `[Void Drop] Self-hostable signaling and ephemeral Drop-to-Sandbox handoff`
 <!-- ROADMAP_LINKS_END -->
 
 ---
