@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { app, BrowserWindow, globalShortcut, ipcMain, Tray, session, shell, clipboard, powerMonitor, dialog } from 'electron';
-import { loadConfig } from './config';
+import { loadConfig, migrateLegacyGopassConfig } from './config';
 import { showSecret, executeGopassBinary } from './gopass';
 
 const mockSpawn = vi.hoisted(() => vi.fn());
@@ -52,6 +52,7 @@ vi.mock('./config', () => {
     })),
     saveConfig: vi.fn(),
     sanitizeVoidDropsForDisk: vi.fn((drops?: any[]) => drops || []),
+    migrateLegacyGopassConfig: vi.fn(() => []),
   };
 });
 
@@ -764,5 +765,88 @@ describe('Main Process Entry', () => {
     } finally {
       getEntrySpy.mockRestore();
     }
+  });
+
+  it('registers default GopassBackend from migrateLegacyGopassConfig and uses built-in CSPRNG pwgen', async () => {
+    vi.mocked(migrateLegacyGopassConfig).mockReturnValueOnce([
+      {
+        id: 'default',
+        alias: 'root',
+        kind: 'gopass',
+        path: '',
+        isDefault: true,
+        autoSyncOnWrite: true,
+        legacyExecutablePath: 'gopass',
+        legacyStoreAlias: 'root',
+      },
+    ]);
+
+    const { handlers } = await bootMainAndGetHandlers();
+    const vaults = await handlers.get('vault:list-vaults')!({});
+    expect(vaults).toHaveLength(1);
+    expect(vaults[0]).toMatchObject({
+      id: 'default',
+      alias: 'root',
+      kind: 'gopass',
+      isDefault: true,
+      supportsEncryptedIndex: false,
+      supportsNativePQ: false,
+    });
+
+    const pw1 = await handlers.get('gopass:pwgen')!({}, '-1 --symbols 24 1');
+    const pw2 = await handlers.get('vault:pwgen')!({}, '-1 --xkcd 4 1');
+    expect(pw1).toHaveLength(24);
+    expect(pw1).toMatch(/[^a-zA-Z0-9]/);
+    expect(pw2.split('-')).toHaveLength(4);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it('treats legacyStoreAlias="all" as unscoped root and resyncs vaultRegistry on config:save', async () => {
+    vi.mocked(migrateLegacyGopassConfig).mockReturnValueOnce([
+      {
+        id: 'all-vault',
+        alias: 'all',
+        kind: 'gopass',
+        path: '',
+        isDefault: true,
+        autoSyncOnWrite: true,
+        legacyExecutablePath: 'gopass',
+        legacyStoreAlias: 'all',
+      },
+    ]);
+    vi.mocked(showSecret).mockResolvedValueOnce({
+      password: 'pw',
+      metadata: {},
+      rawBody: '',
+    });
+
+    const { handlers } = await bootMainAndGetHandlers();
+    // With legacyStoreAlias='all', storePrefix must NOT be 'all'
+    await handlers.get('vault:get')!({}, 'all-vault', 'sites/example');
+    expect(showSecret).toHaveBeenCalledWith('sites/example');
+
+    // Saving config with changed default_store re-syncs vaultRegistry
+    vi.mocked(migrateLegacyGopassConfig).mockReturnValueOnce([
+      {
+        id: 'work-vault',
+        alias: 'work',
+        kind: 'gopass',
+        path: '',
+        isDefault: true,
+        autoSyncOnWrite: true,
+        legacyExecutablePath: 'gopass',
+        legacyStoreAlias: 'work',
+      },
+    ]);
+    const baseCfg = loadConfig();
+    await handlers.get('config:save')!({}, {
+      ...baseCfg,
+      gopass_core: {
+        ...baseCfg.gopass_core,
+        default_store: 'work',
+      },
+    });
+    const updatedVaults = await handlers.get('vault:list-vaults')!({});
+    expect(updatedVaults.map((v: any) => v.id)).toEqual(['work-vault']);
   });
 });

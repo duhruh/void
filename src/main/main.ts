@@ -17,7 +17,14 @@ import {
 // Must run before any other Electron startup logic so Velopack can intercept install/update hooks.
 initVelopackApp();
 
-import { loadConfig, saveConfig, sanitizeVoidDropsForDisk, AppConfig, VoidDropRecord } from './config';
+import {
+  loadConfig,
+  saveConfig,
+  sanitizeVoidDropsForDisk,
+  migrateLegacyGopassConfig,
+  AppConfig,
+  VoidDropRecord,
+} from './config';
 import { FileTokenStore } from './fileTokenStore';
 import { VoidDropRamStore } from './voidDropStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
@@ -36,7 +43,6 @@ import {
   deleteSecret,
   syncSecrets,
   setGopassPath,
-  generatePassword,
   executeGopassBinary,
   listMounts,
   addMount,
@@ -44,6 +50,10 @@ import {
 } from './gopass';
 import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
 import { VaultRegistry } from './core/vaultRegistry';
+import { generatePasswordFromArgs } from './core/pwgen';
+import { GopassBackend } from './backends/gopassBackend';
+import { OpenPgpCryptoProvider } from './crypto/openpgpCryptoProvider';
+import { OpenPgpSigningProvider } from './crypto/openpgpSigningProvider';
 import type { AccessContext, VaultEntry } from './core/types';
 
 // Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
@@ -78,6 +88,45 @@ const fileTokenStore = new FileTokenStore();
 const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const voidDropRamStore = new VoidDropRamStore();
 const vaultRegistry = new VaultRegistry();
+const openPgpCryptoProvider = new OpenPgpCryptoProvider();
+const openPgpSigningProvider = new OpenPgpSigningProvider();
+
+function registerConfiguredVaults(config: AppConfig, options: { reset?: boolean } = {}) {
+  if (!config || typeof migrateLegacyGopassConfig !== 'function') {
+    return;
+  }
+  if (options.reset) {
+    for (const existing of vaultRegistry.listVaults()) {
+      if (existing.kind === 'gopass') {
+        vaultRegistry.unregister(existing.id);
+      }
+    }
+  }
+  const vaultConfigs = migrateLegacyGopassConfig(config);
+  for (const vc of vaultConfigs) {
+    if (vc.kind !== 'gopass' || vaultRegistry.has(vc.id)) {
+      continue;
+    }
+    const storePrefix =
+      vc.legacyStoreAlias && vc.legacyStoreAlias !== 'root' && vc.legacyStoreAlias !== 'all'
+        ? vc.legacyStoreAlias
+        : undefined;
+    vaultRegistry.register(
+      new GopassBackend({
+        id: vc.id,
+        storePath: vc.path || undefined,
+        storePrefix,
+      }),
+      {
+        alias: vc.alias,
+        isDefault: vc.isDefault,
+        readOnly: vc.readOnly,
+        vcs: vc.vcs,
+        path: vc.path || undefined,
+      }
+    );
+  }
+}
 
 function broadcastVoidDropsChanged() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
@@ -967,6 +1016,8 @@ function setupIpcHandlers() {
   ipcMain.handle('config:save', async (_, config: AppConfig) => {
     const prevPinentryEnabled = currentConfig?.pinentry?.enabled;
     const prevPinentryLaunch = currentConfig?.pinentry?.launch_when_closed;
+    const prevDefaultStore = currentConfig?.gopass_core?.default_store;
+    const prevExecutablePath = currentConfig?.gopass_core?.executable_path;
     const sanitizedConfig: AppConfig = {
       ...config,
       void_drops: sanitizeVoidDropsForDisk(config.void_drops),
@@ -976,6 +1027,12 @@ function setupIpcHandlers() {
       setGopassPath(sanitizedConfig.gopass_core.executable_path);
     }
     saveConfig(sanitizedConfig);
+    if (
+      prevDefaultStore !== sanitizedConfig.gopass_core?.default_store ||
+      prevExecutablePath !== sanitizedConfig.gopass_core?.executable_path
+    ) {
+      registerConfiguredVaults(sanitizedConfig, { reset: true });
+    }
     voidDropRamStore.setStrictRamOnly(!!sanitizedConfig.void_drop_security?.strict_ram_only);
     registerGlobalShortcut();
     updateAppIcons();
@@ -1148,8 +1205,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gopass:pwgen', async (_, argsStr: string) => {
-    const args = argsStr.split(/\s+/).filter(Boolean);
-    return generatePassword(args);
+    return generatePasswordFromArgs(argsStr || '');
   });
 
   ipcMain.handle('win:hide-pwgen', async () => {
@@ -1287,8 +1343,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('vault:pwgen', async (_, argsStr?: string) => {
     assertOptionalString(argsStr, 'argsStr');
-    const args = (argsStr ?? '').split(/\s+/).filter(Boolean);
-    return generatePassword(args);
+    return generatePasswordFromArgs(argsStr || '');
   });
 
   ipcMain.handle('gopass:version', async () => {
@@ -1343,224 +1398,23 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gpg:list-keys', async () => {
-    return new Promise((resolve) => {
-      const { exec } = require('child_process');
-      exec('gpg --list-keys --with-colons', (err: any, stdout: string, stderr: string) => {
-        if (err) {
-          console.error('Failed to run gpg --list-keys:', err, stderr);
-          resolve([]);
-          return;
-        }
-
-        const keys: Array<{ keyId: string; uid: string }> = [];
-        const seenKeys = new Set<string>();
-        let currentKeyId = '';
-
-        const lines = stdout.split('\n');
-        for (const line of lines) {
-          const parts = line.split(':');
-          const type = parts[0];
-          if (type === 'pub') {
-            currentKeyId = parts[4] || '';
-          } else if (type === 'uid' && currentKeyId) {
-            const uid = parts[9] || '';
-            if (uid && !seenKeys.has(currentKeyId)) {
-              seenKeys.add(currentKeyId);
-              keys.push({ keyId: currentKeyId, uid });
-            }
-          }
-        }
-        resolve(keys);
-      });
-    });
+    return openPgpCryptoProvider.listPublicKeys();
   });
 
   ipcMain.handle('gpg:check', async () => {
-    const { execFile } = require('child_process');
-    const runGpg = (args: string[]): Promise<{ stdout: string; stderr: string; err: any }> =>
-      new Promise((resolve) => {
-        execFile('gpg', args, { timeout: 10000 }, (err: any, stdout: string, stderr: string) => {
-          resolve({ stdout: stdout || '', stderr: stderr || '', err });
-        });
-      });
-
-    const versionRes = await runGpg(['--version']);
-    if (versionRes.err) {
-      return {
-        available: false,
-        secretKeyCount: 0,
-        publicKeyCount: 0,
-        error: versionRes.err.message || 'GPG binary not found or failed to execute.',
-      };
-    }
-
-    const firstLine = versionRes.stdout.split(/\r?\n/)[0]?.trim() || '';
-    const pubRes = await runGpg(['--list-keys', '--with-colons']);
-    const secRes = await runGpg(['--list-secret-keys', '--with-colons']);
-
-    const countKeys = (output: string, prefix: string): number =>
-      output
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith(`${prefix}:`)).length;
-
-    return {
-      available: true,
-      version: firstLine,
-      publicKeyCount: pubRes.err ? 0 : countKeys(pubRes.stdout, 'pub'),
-      secretKeyCount: secRes.err ? 0 : countKeys(secRes.stdout, 'sec'),
-    };
+    return openPgpCryptoProvider.checkGpg();
   });
 
   ipcMain.handle('gpg:sign', async (_, payload: string) => {
-    return new Promise<string>((resolve, reject) => {
-      const { spawn } = require('child_process');
-      const child = spawn('gpg', ['--clearsign', '--yes']);
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { child.kill(); } catch {}
-          reject(new Error('GPG operation timed out. Check if pinentry or your hardware key is waiting for confirmation.'));
-        }
-      }, 45000);
-
-      let stdout = '';
-      let stderr = '';
-
-      child.stdout.on('data', (data: any) => {
-        stdout += data.toString();
-      });
-
-      child.stderr.on('data', (data: any) => {
-        stderr += data.toString();
-      });
-
-      child.on('error', (err: any) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`GPG signing failed to start: ${err.message || String(err)}`));
-        }
-      });
-
-      child.on('close', (code: number) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (code === 0) {
-          resolve(stdout);
-        } else {
-          reject(new Error(`GPG signing failed (exit code ${code}): ${stderr.trim()}`));
-        }
-      });
-
-      child.stdin.write(payload);
-      child.stdin.end();
-    });
+    return openPgpSigningProvider.clearsign(payload);
   });
 
   ipcMain.handle('gpg:sign-detached', async (_, payloadBase64: string) => {
-    return new Promise<string>((resolve, reject) => {
-      const { spawn } = require('child_process');
-      const child = spawn('gpg', ['--detach-sign', '--armor', '--yes']);
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { child.kill(); } catch {}
-          reject(new Error('GPG operation timed out. Check if pinentry or your hardware key is waiting for confirmation.'));
-        }
-      }, 45000);
-
-      let stdout = '';
-      let stderr = '';
-
-      child.stdout.on('data', (data: any) => {
-        stdout += data.toString();
-      });
-
-      child.stderr.on('data', (data: any) => {
-        stderr += data.toString();
-      });
-
-      child.on('error', (err: any) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`GPG detached signing failed to start: ${err.message || String(err)}`));
-        }
-      });
-
-      child.on('close', (code: number) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (code === 0) {
-          resolve(stdout);
-        } else {
-          reject(new Error(`GPG detached signing failed (exit code ${code}): ${stderr.trim()}`));
-        }
-      });
-
-      child.stdin.write(Buffer.from(payloadBase64, 'base64'));
-      child.stdin.end();
-    });
+    return openPgpSigningProvider.signDetachedBase64(payloadBase64);
   });
 
   ipcMain.handle('gpg:encrypt', async (_, payloadBase64: string, recipientKeyId: string) => {
-    return new Promise<string>((resolve, reject) => {
-      const { spawn } = require('child_process');
-      const child = spawn('gpg', [
-        '--encrypt',
-        '--armor',
-        '--recipient', recipientKeyId,
-        '--trust-model', 'always',
-        '--batch',
-        '--no-tty',
-        '--yes'
-      ]);
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { child.kill(); } catch {}
-          reject(new Error('GPG operation timed out. Check if pinentry or your hardware key is waiting for confirmation.'));
-        }
-      }, 45000);
-
-      let stdout = '';
-      let stderr = '';
-
-      child.stdout.on('data', (data: any) => {
-        stdout += data.toString();
-      });
-
-      child.stderr.on('data', (data: any) => {
-        stderr += data.toString();
-      });
-
-      child.on('error', (err: any) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`GPG encryption failed to start: ${err.message || String(err)}`));
-        }
-      });
-
-      child.on('close', (code: number) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (code === 0) {
-          resolve(stdout);
-        } else {
-          reject(new Error(`GPG encryption failed (exit code ${code}): ${stderr.trim()}`));
-        }
-      });
-
-      child.stdin.write(Buffer.from(payloadBase64, 'base64'));
-      child.stdin.end();
-    });
+    return openPgpCryptoProvider.encryptBase64(payloadBase64, recipientKeyId);
   });
 
   ipcMain.handle('file-token:select', async (event) => {
@@ -1643,6 +1497,7 @@ app.whenReady().then(async () => {
   if (currentConfig.gopass_core.executable_path) {
     setGopassPath(currentConfig.gopass_core.executable_path);
   }
+  registerConfiguredVaults(currentConfig);
   applyLoginSettings(currentConfig);
 
   const showSplash = process.env.E2E_TEST !== 'true' && process.env.VITEST !== 'true';
