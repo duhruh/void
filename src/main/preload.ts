@@ -1,7 +1,12 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { SecretData } from './gopass';
 import type { AppConfig, VoidDropRecord } from './config';
-import type { VoidDropConsumeResult } from './voidDropStore';
+import type {
+  VoidDropConsumeResult,
+  VoidDropEncryptRecipientRequest,
+  VoidDropEncryptRecipientResult,
+  VoidDropSignOpenPgpRequest,
+} from './voidDropStore';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
 import type {
@@ -43,6 +48,7 @@ import type {
 import type {
   BrokerPolicy,
   CreateVaultOptions,
+  DetachedSignature,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
   IdentityFileInspectionResult,
@@ -483,6 +489,12 @@ contextBridge.exposeInMainWorld('voidDrop', {
   clear: (): Promise<number> => ipcRenderer.invoke('void-drop:clear'),
   getFileBytesBase64: (sessionId: string): Promise<string | null> =>
     ipcRenderer.invoke('void-drop:get-file-bytes', sessionId),
+  encryptForRecipient: (
+    request: VoidDropEncryptRecipientRequest
+  ): Promise<VoidDropEncryptRecipientResult> =>
+    ipcRenderer.invoke('voidDrop:encrypt-recipient', request),
+  signOpenPgp: (request: VoidDropSignOpenPgpRequest): Promise<DetachedSignature> =>
+    ipcRenderer.invoke('voidDrop:sign-openpgp', request),
   onChanged: (callback: (drops: VoidDropRecord[]) => void) => {
     const listener = (_event: any, drops: VoidDropRecord[]) => callback(drops);
     ipcRenderer.on('void-drop:changed', listener);

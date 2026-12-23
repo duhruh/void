@@ -195,7 +195,20 @@ describe('VoidDropManager', () => {
 
     const header = JSON.parse(dc.sent[0] as string);
     expect(header.type).toBe('header');
+    expect(header.envelopeVersion).toBe(3);
     expect(header.isAesEncrypted).toBe(true);
+    expect(header.memorySafety).toEqual({
+      ramOnlySender: true,
+      zeroizedAfterSend: true,
+    });
+    expect(header.integrity).toMatchObject({
+      algorithm: 'sha256',
+      ciphertextDigest: header.sha256,
+      plaintextDigest: await sha256Hex(new TextEncoder().encode('Hello Void Drop!')),
+      aead: 'aes-256-gcm',
+    });
+    expect(header.recipientEncryption).toEqual({ mode: 'none', isPostQuantum: false });
+    expect(header.senderSignature).toEqual({ algorithm: 'none' });
     const eof = JSON.parse(dc.sent[dc.sent.length - 1] as string);
     expect(eof.type).toBe('eof');
     expect(eof.sha256).toBe(header.sha256);
@@ -433,5 +446,29 @@ describe('VoidDropManager', () => {
     manager.destroy();
     expect(bytes2.every((b) => b === 0)).toBe(true);
     expect(manager.getCachedFileBytes(drop2.sessionId)).toBeUndefined();
+  });
+
+  it('clears preparedEncryptedPayload and senderSignature when stopping a drop with deleteRemote=true', async () => {
+    const signaling = makeMockSignaling();
+    const manager = new VoidDropManager({
+      signaling,
+      callbacks: { onDropUpdate: vi.fn(), onDropDelivered: vi.fn() },
+      heartbeatIntervalMs: 60000,
+    });
+
+    const drop = makeDrop({
+      envelopeVersion: 3,
+      recipientEncryptionMode: 'age-pq',
+      preparedEncryptedPayload: 'BASE64_CIPHERTEXT',
+      signatureAlgorithm: 'openpgp',
+      senderSignature: { algorithm: 'openpgp', signature: 'SIG' },
+    });
+    await manager.hostDrop(drop);
+    await manager.stopDrop(drop.sessionId, true);
+
+    expect(drop.preparedEncryptedPayload).toBeUndefined();
+    expect(drop.senderSignature).toBeUndefined();
+    expect(drop.aesKeyHex).toBeUndefined();
+    expect(drop.text).toBeUndefined();
   });
 });

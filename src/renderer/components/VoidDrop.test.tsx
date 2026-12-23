@@ -85,6 +85,18 @@ describe('VoidDrop Component', () => {
       remove: vi.fn().mockResolvedValue(true),
       clear: vi.fn().mockResolvedValue(0),
       getFileBytesBase64: vi.fn().mockResolvedValue(null),
+      encryptForRecipient: vi.fn().mockResolvedValue({
+        mode: 'age',
+        ciphertextBase64: btoa('mock-age-ciphertext'),
+        isPostQuantum: false,
+        extension: '.age',
+      }),
+      signOpenPgp: vi.fn().mockResolvedValue({
+        algorithm: 'openpgp',
+        signature: '-----BEGIN PGP SIGNATURE-----\nTEST\n-----END PGP SIGNATURE-----',
+        armored: true,
+        createdAt: 1700000000000,
+      }),
       onChanged: vi.fn().mockReturnValue(vi.fn()),
     };
   });
@@ -163,7 +175,7 @@ describe('VoidDrop Component', () => {
     });
   });
 
-  it('creates a GPG-signed text drop cleanly and calls signDetached once', async () => {
+  it('creates an OpenPGP-signed text drop cleanly via window.voidDrop.signOpenPgp without direct window.gpg calls', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -174,14 +186,16 @@ describe('VoidDrop Component', () => {
     const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
     fireEvent.change(textarea, { target: { value: 'hello signed void drop' } });
 
-    const signSwitch = screen.getByRole('checkbox', { name: /Sign payload with GPG key/i });
+    const signSwitch = screen.getByRole('checkbox', { name: /Sign payload with OpenPGP key/i });
     fireEvent.click(signSwitch);
 
     const generateBtn = screen.getByRole('button', { name: /Generate & Copy Link/i });
     fireEvent.click(generateBtn);
 
     await waitFor(() => {
-      expect(window.gpg.signDetached).toHaveBeenCalledTimes(1);
+      expect(window.voidDrop?.signOpenPgp).toHaveBeenCalledTimes(1);
+      expect(window.gpg.signDetached).not.toHaveBeenCalled();
+      expect(window.gpg.encrypt).not.toHaveBeenCalled();
       expect(window.clipboard.writeText).toHaveBeenCalledWith(
         expect.stringContaining('https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.')
       );
@@ -193,10 +207,13 @@ describe('VoidDrop Component', () => {
     // Secret payload must go to RAM-only window.voidDrop.upsert, NEVER to window.config.saveConfig
     expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
+        envelopeVersion: 3,
         text: 'hello signed void drop',
         aesKeyHex: expect.any(String),
         url: expect.stringContaining('https://duhruh.me/void/drop.html#'),
         signature: expect.stringContaining('PGP SIGNATURE'),
+        signatureAlgorithm: 'openpgp',
+        senderSignature: expect.objectContaining({ algorithm: 'openpgp' }),
       }),
       undefined
     );
@@ -208,10 +225,113 @@ describe('VoidDrop Component', () => {
         expect(savedDrop).not.toHaveProperty('aesKeyHex');
         expect(savedDrop).not.toHaveProperty('url');
         expect(savedDrop).not.toHaveProperty('preparedGpgPayload');
+        expect(savedDrop).not.toHaveProperty('preparedEncryptedPayload');
         expect(savedDrop).not.toHaveProperty('signature');
+        expect(savedDrop).not.toHaveProperty('senderSignature');
         expect(savedDrop).not.toHaveProperty('filePath');
       }
     }
+  });
+
+  it('supports age1pq1 post-quantum recipient encryption with PQ badge and zero GPG calls', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pqRecipient = 'age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq';
+    vi.mocked(window.voidDrop!.encryptForRecipient!).mockResolvedValueOnce({
+      mode: 'age-pq',
+      ciphertextBase64: btoa('mock-pq-ciphertext'),
+      isPostQuantum: true,
+      extension: '.age',
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    // Zero GPG key listing when OpenPGP mode is not selected
+    expect(window.gpg.listKeys).not.toHaveBeenCalled();
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: 'hello quantum world' } });
+
+    const modeSelect = screen.getByLabelText(/Recipient Encryption/i);
+    fireEvent.mouseDown(modeSelect);
+    fireEvent.click(await screen.findByRole('option', { name: /age \/ age1pq1/i }));
+
+    const recipientInput = await screen.findByLabelText(/Recipient age Public Key/i);
+    fireEvent.change(recipientInput, { target: { value: pqRecipient } });
+
+    expect(await screen.findByText('Post-Quantum (age1pq1...)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.encryptForRecipient).toHaveBeenCalledWith({
+        payloadBase64: btoa('hello quantum world'),
+        mode: 'age',
+        recipient: pqRecipient,
+      });
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          envelopeVersion: 3,
+          recipientEncryptionMode: 'age-pq',
+          recipientAddress: pqRecipient,
+          preparedEncryptedPayload: btoa('mock-pq-ciphertext'),
+          gpgEncrypt: false,
+        }),
+        undefined
+      );
+    });
+
+    expect(window.gpg.listKeys).not.toHaveBeenCalled();
+    expect(window.gpg.encrypt).not.toHaveBeenCalled();
+    expect(await screen.findByText('age PQ')).toBeInTheDocument();
+  });
+
+  it('routes optional legacy OpenPGP recipient encryption through window.voidDrop.encryptForRecipient', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const armored = '-----BEGIN PGP MESSAGE-----\nLEGACY\n-----END PGP MESSAGE-----';
+    vi.mocked(window.voidDrop!.encryptForRecipient!).mockResolvedValueOnce({
+      mode: 'openpgp',
+      ciphertextBase64: btoa(armored),
+      armoredText: armored,
+      isPostQuantum: false,
+      extension: '.gpg',
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: 'hello legacy openpgp' } });
+
+    const modeSelect = screen.getByLabelText(/Recipient Encryption/i);
+    fireEvent.mouseDown(modeSelect);
+    fireEvent.click(await screen.findByRole('option', { name: /OpenPGP \(Legacy\)/i }));
+
+    await waitFor(() => {
+      expect(window.gpg.listKeys).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.encryptForRecipient).toHaveBeenCalledWith({
+        payloadBase64: btoa('hello legacy openpgp'),
+        mode: 'openpgp',
+        recipient: '60F4A2597C4CA693',
+      });
+      expect(window.gpg.encrypt).not.toHaveBeenCalled();
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          envelopeVersion: 3,
+          recipientEncryptionMode: 'openpgp',
+          gpgEncrypt: true,
+          preparedGpgPayload: armored,
+        }),
+        undefined
+      );
+    });
   });
 
   it('opens Diagnostics & Recovery dialog, runs self-test, and shows Firebase rules', async () => {

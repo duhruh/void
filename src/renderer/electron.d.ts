@@ -1,6 +1,11 @@
 import type { SecretData } from '../main/gopass';
 import type { AppConfig, VoidDropRecord } from '../main/config';
-import type { VoidDropConsumeResult } from '../main/voidDropStore';
+import type {
+  VoidDropConsumeResult,
+  VoidDropEncryptRecipientRequest,
+  VoidDropEncryptRecipientResult,
+  VoidDropSignOpenPgpRequest,
+} from '../main/voidDropStore';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
 import type {
@@ -42,6 +47,7 @@ import type {
 import type {
   BrokerPolicy,
   CreateVaultOptions,
+  DetachedSignature,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
   IdentityFileInspectionResult,
@@ -210,6 +216,10 @@ declare global {
       remove(sessionId: string): Promise<boolean>;
       clear(): Promise<number>;
       getFileBytesBase64?(sessionId: string): Promise<string | null>;
+      encryptForRecipient?(
+        request: VoidDropEncryptRecipientRequest
+      ): Promise<VoidDropEncryptRecipientResult>;
+      signOpenPgp?(request: VoidDropSignOpenPgpRequest): Promise<DetachedSignature>;
       onChanged(callback: (drops: VoidDropRecord[]) => void): () => void;
     };
     audit?: {
