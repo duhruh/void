@@ -484,6 +484,14 @@ describe('Main Process Entry', () => {
     const existsSpy = vi.mocked(fs.existsSync);
 
     const { handlers } = await bootMainAndGetHandlers();
+    // Clear startup fs/path calls (e.g., macOS Homebrew checks in ensureManagedBinOnPath)
+    // so assertions below verify strictly what gopass:binary:read itself touches.
+    writeSpy.mockClear();
+    readSpy.mockClear();
+    unlinkSpy.mockClear();
+    existsSpy.mockClear();
+    vi.mocked(app.getPath).mockClear();
+
     const binaryRead = handlers.get('gopass:binary:read')!;
     expect(binaryRead).toBeDefined();
 
