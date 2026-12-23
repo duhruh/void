@@ -518,5 +518,137 @@ describe('migrationWizard', () => {
       };
       expect(computeEntryParityHash(base)).not.toBe(computeEntryParityHash(changedBrokerable));
     });
+
+    it('blocks preflight when age CLI is missing and attaches actionToolId', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass');
+      const res = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        ageStatus: { available: false, supportsPQ: false, plugins: [] },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(res.ok).toBe(false);
+      const check = res.checks.find((c) => c.id === 'age-binary');
+      expect(check?.severity).toBe('fail');
+      expect(check?.actionToolId).toBe('age');
+    });
+
+    it('blocks preflight when age lacks PQ support for age1pq1 recipients', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass');
+      const res = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        ageStatus: { available: true, version: '1.2.1', supportsPQ: false, plugins: [] },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(res.ok).toBe(false);
+      const check = res.checks.find((c) => c.id === 'age-pq-version');
+      expect(check?.severity).toBe('fail');
+      expect(check?.actionToolId).toBe('age');
+    });
+
+    it('blocks preflight when a referenced hardware plugin binary is missing', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass');
+      const yubikeyRecipient: RecipientInfo = {
+        id: 'age1yubikey1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq',
+        kind: 'age-plugin',
+        algorithm: 'yubikey',
+        isHardwareBacked: true,
+        isPostQuantum: false,
+      };
+      const res = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, yubikeyRecipient],
+        ageStatus: {
+          available: true,
+          version: '1.3.1',
+          supportsPQ: true,
+          plugins: [
+            {
+              name: 'yubikey',
+              binary: 'age-plugin-yubikey',
+              available: false,
+              recipientPrefix: 'age1yubikey1',
+              setupGuide: 'Install age-plugin-yubikey',
+              platformSupported: true,
+            },
+          ],
+        },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(res.ok).toBe(false);
+      const check = res.checks.find((c) => c.id === 'missing-plugin-yubikey');
+      expect(check?.severity).toBe('fail');
+      expect(check?.actionToolId).toBe('age-plugin-yubikey');
+    });
+
+    it('blocks preflight when identityCheck is missing, mismatched, or requires interactive plugin', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass');
+
+      const missing = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        identityCheck: { provided: false },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.checks.find((c) => c.id === 'decryption-identity')?.severity).toBe('fail');
+
+      const mismatch = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        identityCheck: {
+          provided: true,
+          fileName: 'other.agekey',
+          readable: true,
+          derivedRecipients: [CLASSICAL_AGE_RECIPIENT.id],
+          matchesTargetRecipient: false,
+        },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(mismatch.ok).toBe(false);
+      expect(mismatch.checks.find((c) => c.id === 'decryption-identity')?.message).toMatch(
+        /does not match/i
+      );
+
+      const interactive = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        identityCheck: {
+          provided: true,
+          fileName: 'yubikey-stub.txt',
+          readable: true,
+          requiresInteractivePlugin: 'age-plugin-yubikey',
+        },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(interactive.ok).toBe(false);
+      expect(interactive.checks.find((c) => c.id === 'decryption-identity')?.message).toMatch(
+        /Gatekeeper/i
+      );
+
+      const valid = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        ageStatus: { available: true, version: '1.3.1', supportsPQ: true, plugins: [] },
+        identityCheck: {
+          provided: true,
+          fileName: 'primary.agekey',
+          readable: true,
+          derivedRecipients: [PQ_RECIPIENT_1.id],
+          matchesTargetRecipient: true,
+        },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(valid.ok).toBe(true);
+      expect(valid.checks.find((c) => c.id === 'decryption-identity')?.severity).toBe('pass');
+    });
   });
 });

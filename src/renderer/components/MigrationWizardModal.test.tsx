@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import MigrationWizardModal from './MigrationWizardModal';
 import type {
@@ -245,6 +245,198 @@ describe('MigrationWizardModal', () => {
           recipients: ['age1pq1primary0000000000000000000000000000000000000000000'],
         })
       );
+    });
+  });
+
+  it('displays safety assurances and target format guidance on Step 1', () => {
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    const safety = screen.getByTestId('migration-safety-explainer');
+    expect(safety).toHaveTextContent(/never deleted or overwritten/i);
+    expect(safety).toHaveTextContent(/YubiKey/i);
+    expect(safety).toHaveTextContent(/never touched/i);
+    expect(screen.getByText(/encrypted index \(index\.age\)/i)).toBeInTheDocument();
+  });
+
+  it('supports one-click primary PQ key generation, offline recovery kit, and forwards identityFileToken', async () => {
+    const primaryRecipient = 'age1pq1genprimary0000000000000000000000000000000000000000';
+    const recoveryRecipient = 'age1pq1genrecovery000000000000000000000000000000000000000';
+
+    window.vault!.generateAgePqKey = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: 'primary',
+        recipient: primaryRecipient,
+        fileName: 'root-pq-primary.agekey',
+        fileToken: 'tok-primary-1',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: 'recovery',
+        recipient: recoveryRecipient,
+        fileName: 'root-pq-offline-recovery.agekey.txt',
+      });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    expect(screen.getByTestId('age-keys-explainer')).toHaveTextContent(/Hardware plugins are optional/i);
+
+    // Generate primary PQ key
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Primary PQ Key' }));
+    expect(await screen.findByTestId('attached-identity-chip')).toHaveTextContent(
+      'Primary identity: root-pq-primary.agekey'
+    );
+    expect(screen.getByLabelText(/Target age Recipients/i)).toHaveValue(
+      `${primaryRecipient} # Primary PQ key`
+    );
+
+    // Generate offline recovery key (must NOT replace primary identity chip)
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Offline Recovery Key' }));
+    expect(await screen.findByTestId('recovery-key-notice')).toHaveTextContent(
+      /root-pq-offline-recovery\.agekey\.txt/i
+    );
+    expect(screen.getByTestId('attached-identity-chip')).toHaveTextContent(
+      'Primary identity: root-pq-primary.agekey'
+    );
+
+    // Run preflight & migration and assert identityFileToken is forwarded
+    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
+    await screen.findByTestId('preflight-status-badge');
+    expect(window.vault?.runMigrationPreflight).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identityFileToken: 'tok-primary-1',
+        recipients: [`${primaryRecipient} # Primary PQ key`, `${recoveryRecipient} # Offline recovery key`],
+      })
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+    await screen.findByTestId('parity-verified-badge');
+    expect(window.vault?.runMigration).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identityFileToken: 'tok-primary-1',
+      })
+    );
+  });
+
+  it('attaches an existing identity file, inspects it, and auto-adds derived recipients', async () => {
+    const derived = 'age1pq1existing0000000000000000000000000000000000000000000';
+    window.fileTokens = {
+      selectFile: vi.fn().mockResolvedValue({
+        token: 'tok-existing-1',
+        name: 'my-key.agekey',
+        size: 128,
+        expiresAt: Date.now() + 60_000,
+      }),
+      readBase64: vi.fn(),
+      release: vi.fn().mockResolvedValue(undefined),
+    };
+    window.vault!.inspectIdentityToken = vi.fn().mockResolvedValue({
+      ok: true,
+      fileName: 'my-key.agekey',
+      derivedRecipients: [derived],
+      isPostQuantum: true,
+      requiresInteractivePlugin: false,
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Attach Identity File' }));
+    expect(await screen.findByTestId('attached-identity-chip')).toHaveTextContent(
+      'Primary identity: my-key.agekey'
+    );
+    expect(screen.getByLabelText(/Target age Recipients/i)).toHaveValue(
+      `${derived} # From my-key.agekey`
+    );
+  });
+
+  it('renders inline one-click install button for failing pre-flight checks with actionToolId', async () => {
+    window.security = {
+      getPostureAudit: vi.fn(),
+      installTool: vi.fn().mockResolvedValue({
+        ok: true,
+        toolId: 'age',
+        message: 'Installed age.',
+      }),
+    };
+    vi.mocked(window.vault!.getVcsCapabilities!).mockResolvedValueOnce({
+      jjInstalled: true,
+      defaultVcs: 'jj',
+      ageAvailable: false,
+      ageSupportsPQ: false,
+      gopassAvailable: true,
+      gpgAvailable: true,
+      plugins: [],
+    });
+    vi.mocked(window.vault!.runMigrationPreflight!).mockResolvedValueOnce({
+      ...failingPreflight,
+      ok: false,
+      checks: [
+        {
+          id: 'age-binary',
+          severity: 'fail',
+          message: 'The age CLI binary is not installed.',
+          actionToolId: 'age',
+        },
+      ],
+      blockers: ['The age CLI binary is not installed.'],
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: { value: 'age1pq1primary0000000000000000000000000000000000000000000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
+
+    const preflightChecks = await screen.findByTestId('preflight-checks');
+    const installBtn = within(preflightChecks).getByRole('button', { name: 'Install age' });
+    fireEvent.click(installBtn);
+
+    await waitFor(() => {
+      expect(window.security?.installTool).toHaveBeenCalledWith('age');
     });
   });
 });

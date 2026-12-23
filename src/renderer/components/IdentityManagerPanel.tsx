@@ -415,8 +415,10 @@ export default function IdentityManagerPanel({
           </Typography>
         </Alert>
 
-        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-          Optional hardware plugins for <strong>age</strong> vaults — not required for classic gopass/GPG vaults or standard <code>age1pq1...</code> software keys.
+        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.5 }}>
+          Optional hardware plugins for <strong>age</strong> vaults — not required for classic gopass/GPG vaults or standard <code>age1pq1...</code> software keys.{' '}
+          <code>age-plugin-yubikey</code> uses your YubiKey&apos;s separate <strong>PIV</strong> applet and never modifies or resets your existing GPG/OpenPGP keys.
+          Interactive in-app hardware PIN prompts are planned for <strong>Void Gatekeeper (Milestone 3)</strong>, so a local <code>age1pq1...</code> identity file is recommended for in-app decryption today.
         </Typography>
 
         {/* Plugin Matrix */}
