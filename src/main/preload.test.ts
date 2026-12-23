@@ -36,6 +36,105 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('pinentry', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('security', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('voidDrop', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
+  });
+
+  it('should route expanded window.vault methods (including copyField) to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const vaultExposed = mockCalls.find(call => call[0] === 'vault')?.[1] as any;
+    expect(vaultExposed).toBeDefined();
+
+    await vaultExposed.copyField('work/email', 'password');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:copy-field', 'work/email', 'password');
+
+    await vaultExposed.listVaults();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:list-vaults');
+
+    await vaultExposed.listEntries();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:list');
+
+    await vaultExposed.listEntries('work');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:list', 'work');
+
+    await vaultExposed.getEntry('work', 'e1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:get', 'work', 'e1');
+
+    const mockEntry = { id: 'e1', path: 'a/b' };
+    await vaultExposed.putEntry('work', mockEntry);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:put', 'work', mockEntry);
+
+    await vaultExposed.deleteEntry('work', 'e1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:delete', 'work', 'e1');
+
+    await vaultExposed.sync();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:sync');
+
+    await vaultExposed.sync('work');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:sync', 'work');
+
+    await vaultExposed.getRecipients('work');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:recipients', 'work');
+
+    await vaultExposed.pwgen('24');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:pwgen', '24');
+  });
+
+  it('should emit one-time-per-method deprecation warnings for legacy gopass and gpg bridges', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await import('./preload');
+
+      const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+      const gopassExposed = mockCalls.find(call => call[0] === 'gopass')?.[1] as any;
+      const gpgExposed = mockCalls.find(call => call[0] === 'gpg')?.[1] as any;
+
+      await gopassExposed.listSecrets();
+      await gopassExposed.listSecrets();
+      expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:list');
+      const listSecretsWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.listSecrets')
+      );
+      expect(listSecretsWarns).toHaveLength(1);
+      expect(String(listSecretsWarns[0][0])).toContain('migrate to window.vault.*');
+
+      await gopassExposed.listMounts();
+      const mountWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.listMounts')
+      );
+      expect(mountWarns).toHaveLength(1);
+      expect(String(mountWarns[0][0])).toContain('window.vault.listVaults() / multi-vault management');
+      expect(String(mountWarns[0][0])).not.toContain('migrate to window.vault.*');
+
+      await gopassExposed.getUpdateStatus();
+      const updateWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.getUpdateStatus')
+      );
+      expect(updateWarns).toHaveLength(1);
+      expect(String(updateWarns[0][0])).toContain('legacy namespace; will move to a dedicated updater API');
+      expect(String(updateWarns[0][0])).not.toContain('migrate to window.vault.*');
+
+      await gopassExposed.readBinarySecret('bin/a');
+      const binaryWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gopass.readBinarySecret')
+      );
+      expect(binaryWarns).toHaveLength(1);
+      expect(String(binaryWarns[0][0])).toContain('legacy gopass binary API; will move to window.vault streaming API');
+      expect(String(binaryWarns[0][0])).not.toContain('migrate to window.vault.*');
+
+      await gpgExposed.check();
+      await gpgExposed.check();
+      expect(ipcRenderer.invoke).toHaveBeenCalledWith('gpg:check');
+      const gpgWarns = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('window.gpg.check')
+      );
+      expect(gpgWarns).toHaveLength(1);
+      expect(String(gpgWarns[0][0])).toContain('migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process');
+      expect(String(gpgWarns[0][0])).not.toContain('migrate to window.vault.*');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('should route gopass methods to ipcRenderer.invoke', async () => {

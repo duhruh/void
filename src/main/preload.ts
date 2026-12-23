@@ -9,39 +9,151 @@ import type { UpdateStatus } from './updater';
 import type { FileTokenInfo } from './fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import type { SecretField } from './clipboardSecurity';
+import type {
+  RecipientInfo,
+  VaultDescriptor,
+  VaultEntry,
+  VaultEntrySummary,
+} from './core/types';
+
+const warnedDeprecations = new Set<string>();
+
+const DEPRECATION_REPLACEMENTS: Record<string, string> = {
+  'gopass.listSecrets': 'migrate to window.vault.*',
+  'gopass.showSecret': 'migrate to window.vault.*',
+  'gopass.insertSecret': 'migrate to window.vault.*',
+  'gopass.quickCreateSecret': 'migrate to window.vault.*',
+  'gopass.deleteSecret': 'migrate to window.vault.*',
+  'gopass.syncSecrets': 'migrate to window.vault.*',
+  'gopass.pwgen': 'migrate to window.vault.*',
+  'gopass.listMounts': 'migrate to window.vault.listVaults() / multi-vault management',
+  'gopass.addMount': 'migrate to window.vault.listVaults() / multi-vault management',
+  'gopass.removeMount': 'migrate to window.vault.listVaults() / multi-vault management',
+  'gopass.readBinarySecret': 'legacy gopass binary API; will move to window.vault streaming API',
+  'gopass.importBinarySecret': 'legacy gopass binary API; will move to window.vault streaming API',
+  'gopass.exportBinarySecret': 'legacy gopass binary API; will move to window.vault streaming API',
+  'gopass.getVersion': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.checkForUpdates': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.getUpdateStatus': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.downloadUpdate': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.applyUpdate': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.installUpdate': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.previewUpdateSplash': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.onUpdateStatus': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.onUpdateProgress': 'legacy namespace; will move to a dedicated updater API',
+  'gopass.onSecretsChanged': 'legacy namespace; will move to window.vault event API',
+  'gpg.check': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.listKeys': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.sign': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.signDetached': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+  'gpg.encrypt': 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process',
+};
+
+function warnDeprecated(api: 'gopass' | 'gpg', method: string): void {
+  const key = `${api}.${method}`;
+  if (warnedDeprecations.has(key)) return;
+  warnedDeprecations.add(key);
+  const guidance =
+    DEPRECATION_REPLACEMENTS[key] ??
+    (api === 'gpg'
+      ? 'migrate to OpenPgpCryptoProvider / OpenPgpSigningProvider via main process'
+      : 'legacy namespace; slated for migration');
+  console.warn(`[deprecated] window.${api}.${method} is deprecated; ${guidance}`);
+}
 
 contextBridge.exposeInMainWorld('gopass', {
-  listSecrets: (): Promise<string[]> => ipcRenderer.invoke('gopass:list'),
-  showSecret: (path: string): Promise<SecretData> => ipcRenderer.invoke('gopass:show', path),
+  listSecrets: (): Promise<string[]> => {
+    warnDeprecated('gopass', 'listSecrets');
+    return ipcRenderer.invoke('gopass:list');
+  },
+  showSecret: (path: string): Promise<SecretData> => {
+    warnDeprecated('gopass', 'showSecret');
+    return ipcRenderer.invoke('gopass:show', path);
+  },
   insertSecret: (
     path: string,
     password: string,
     metadata: Record<string, string>,
     rawBody: string
-  ): Promise<void> => ipcRenderer.invoke('gopass:insert', path, password, metadata, rawBody),
+  ): Promise<void> => {
+    warnDeprecated('gopass', 'insertSecret');
+    return ipcRenderer.invoke('gopass:insert', path, password, metadata, rawBody);
+  },
   quickCreateSecret: (
     path: string,
     password: string,
     metadata: Record<string, string>,
     rawBody: string
-  ): Promise<void> => ipcRenderer.invoke('gopass:quick-create', path, password, metadata, rawBody),
-  deleteSecret: (path: string): Promise<void> => ipcRenderer.invoke('gopass:delete', path),
-  syncSecrets: (): Promise<void> => ipcRenderer.invoke('gopass:sync'),
-  pwgen: (argsStr: string): Promise<string> => ipcRenderer.invoke('gopass:pwgen', argsStr),
-  listMounts: (): Promise<any[]> => ipcRenderer.invoke('gopass:mounts:list'),
-  addMount: (alias: string, path: string): Promise<void> => ipcRenderer.invoke('gopass:mounts:add', alias, path),
-  removeMount: (alias: string): Promise<void> => ipcRenderer.invoke('gopass:mounts:remove', alias),
-  readBinarySecret: (secretPath: string): Promise<string> => ipcRenderer.invoke('gopass:binary:read', secretPath),
-  importBinarySecret: (secretPath: string, localPath: string): Promise<void> => ipcRenderer.invoke('gopass:binary:import', secretPath, localPath),
-  exportBinarySecret: (secretPath: string, filename: string): Promise<void> => ipcRenderer.invoke('gopass:binary:export', secretPath, filename),
-  getVersion: (): Promise<string> => ipcRenderer.invoke('gopass:version'),
-  checkForUpdates: (): Promise<{ updateAvailable: boolean; version?: string; status?: UpdateStatus; error?: string }> => ipcRenderer.invoke('gopass:update:check'),
-  getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('gopass:update:status'),
-  downloadUpdate: (): Promise<UpdateStatus> => ipcRenderer.invoke('gopass:update:download'),
-  applyUpdate: (): Promise<void> => ipcRenderer.invoke('gopass:update:apply'),
-  installUpdate: (url?: string): Promise<void> => ipcRenderer.invoke('gopass:update:install', url),
-  previewUpdateSplash: (): Promise<void> => ipcRenderer.invoke('gopass:update:preview-splash'),
+  ): Promise<void> => {
+    warnDeprecated('gopass', 'quickCreateSecret');
+    return ipcRenderer.invoke('gopass:quick-create', path, password, metadata, rawBody);
+  },
+  deleteSecret: (path: string): Promise<void> => {
+    warnDeprecated('gopass', 'deleteSecret');
+    return ipcRenderer.invoke('gopass:delete', path);
+  },
+  syncSecrets: (): Promise<void> => {
+    warnDeprecated('gopass', 'syncSecrets');
+    return ipcRenderer.invoke('gopass:sync');
+  },
+  pwgen: (argsStr: string): Promise<string> => {
+    warnDeprecated('gopass', 'pwgen');
+    return ipcRenderer.invoke('gopass:pwgen', argsStr);
+  },
+  listMounts: (): Promise<any[]> => {
+    warnDeprecated('gopass', 'listMounts');
+    return ipcRenderer.invoke('gopass:mounts:list');
+  },
+  addMount: (alias: string, path: string): Promise<void> => {
+    warnDeprecated('gopass', 'addMount');
+    return ipcRenderer.invoke('gopass:mounts:add', alias, path);
+  },
+  removeMount: (alias: string): Promise<void> => {
+    warnDeprecated('gopass', 'removeMount');
+    return ipcRenderer.invoke('gopass:mounts:remove', alias);
+  },
+  readBinarySecret: (secretPath: string): Promise<string> => {
+    warnDeprecated('gopass', 'readBinarySecret');
+    return ipcRenderer.invoke('gopass:binary:read', secretPath);
+  },
+  importBinarySecret: (secretPath: string, localPath: string): Promise<void> => {
+    warnDeprecated('gopass', 'importBinarySecret');
+    return ipcRenderer.invoke('gopass:binary:import', secretPath, localPath);
+  },
+  exportBinarySecret: (secretPath: string, filename: string): Promise<void> => {
+    warnDeprecated('gopass', 'exportBinarySecret');
+    return ipcRenderer.invoke('gopass:binary:export', secretPath, filename);
+  },
+  getVersion: (): Promise<string> => {
+    warnDeprecated('gopass', 'getVersion');
+    return ipcRenderer.invoke('gopass:version');
+  },
+  checkForUpdates: (): Promise<{ updateAvailable: boolean; version?: string; status?: UpdateStatus; error?: string }> => {
+    warnDeprecated('gopass', 'checkForUpdates');
+    return ipcRenderer.invoke('gopass:update:check');
+  },
+  getUpdateStatus: (): Promise<UpdateStatus> => {
+    warnDeprecated('gopass', 'getUpdateStatus');
+    return ipcRenderer.invoke('gopass:update:status');
+  },
+  downloadUpdate: (): Promise<UpdateStatus> => {
+    warnDeprecated('gopass', 'downloadUpdate');
+    return ipcRenderer.invoke('gopass:update:download');
+  },
+  applyUpdate: (): Promise<void> => {
+    warnDeprecated('gopass', 'applyUpdate');
+    return ipcRenderer.invoke('gopass:update:apply');
+  },
+  installUpdate: (url?: string): Promise<void> => {
+    warnDeprecated('gopass', 'installUpdate');
+    return ipcRenderer.invoke('gopass:update:install', url);
+  },
+  previewUpdateSplash: (): Promise<void> => {
+    warnDeprecated('gopass', 'previewUpdateSplash');
+    return ipcRenderer.invoke('gopass:update:preview-splash');
+  },
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
+    warnDeprecated('gopass', 'onUpdateStatus');
     const listener = (_event: any, status: UpdateStatus) => callback(status);
     ipcRenderer.on('gopass:update:status', listener);
     return () => {
@@ -49,6 +161,7 @@ contextBridge.exposeInMainWorld('gopass', {
     };
   },
   onUpdateProgress: (callback: (progress: number) => void) => {
+    warnDeprecated('gopass', 'onUpdateProgress');
     const listener = (_event: any, data: { progress: number }) => callback(data.progress);
     ipcRenderer.on('gopass:update:progress', listener);
     return () => {
@@ -56,6 +169,7 @@ contextBridge.exposeInMainWorld('gopass', {
     };
   },
   onSecretsChanged: (callback: (secretPath: string) => void) => {
+    warnDeprecated('gopass', 'onSecretsChanged');
     const listener = (_event: any, secretPath: string) => callback(secretPath);
     ipcRenderer.on('gopass:secrets-changed', listener);
     return () => {
@@ -152,6 +266,24 @@ contextBridge.exposeInMainWorld('windowControl', {
 contextBridge.exposeInMainWorld('vault', {
   copyField: (secretPath: string, field: SecretField): Promise<{ ok: boolean; copied: boolean }> =>
     ipcRenderer.invoke('vault:copy-field', secretPath, field),
+  listVaults: (): Promise<VaultDescriptor[]> => ipcRenderer.invoke('vault:list-vaults'),
+  listEntries: (vaultId?: string): Promise<VaultEntrySummary[]> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('vault:list', vaultId)
+      : ipcRenderer.invoke('vault:list'),
+  getEntry: (vaultId: string, id: string): Promise<VaultEntry> =>
+    ipcRenderer.invoke('vault:get', vaultId, id),
+  putEntry: (vaultId: string, entry: VaultEntry): Promise<void> =>
+    ipcRenderer.invoke('vault:put', vaultId, entry),
+  deleteEntry: (vaultId: string, id: string): Promise<void> =>
+    ipcRenderer.invoke('vault:delete', vaultId, id),
+  sync: (vaultId?: string): Promise<void> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('vault:sync', vaultId)
+      : ipcRenderer.invoke('vault:sync'),
+  getRecipients: (vaultId: string): Promise<RecipientInfo[]> =>
+    ipcRenderer.invoke('vault:recipients', vaultId),
+  pwgen: (argsStr: string): Promise<string> => ipcRenderer.invoke('vault:pwgen', argsStr),
 });
 
 contextBridge.exposeInMainWorld('clipboard', {
@@ -159,11 +291,26 @@ contextBridge.exposeInMainWorld('clipboard', {
 });
 
 contextBridge.exposeInMainWorld('gpg', {
-  check: (): Promise<{ available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string }> => ipcRenderer.invoke('gpg:check'),
-  listKeys: (): Promise<Array<{ keyId: string; uid: string }>> => ipcRenderer.invoke('gpg:list-keys'),
-  sign: (payload: string): Promise<string> => ipcRenderer.invoke('gpg:sign', payload),
-  signDetached: (payloadBase64: string): Promise<string> => ipcRenderer.invoke('gpg:sign-detached', payloadBase64),
-  encrypt: (payloadBase64: string, recipientKeyId: string): Promise<string> => ipcRenderer.invoke('gpg:encrypt', payloadBase64, recipientKeyId),
+  check: (): Promise<{ available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string }> => {
+    warnDeprecated('gpg', 'check');
+    return ipcRenderer.invoke('gpg:check');
+  },
+  listKeys: (): Promise<Array<{ keyId: string; uid: string }>> => {
+    warnDeprecated('gpg', 'listKeys');
+    return ipcRenderer.invoke('gpg:list-keys');
+  },
+  sign: (payload: string): Promise<string> => {
+    warnDeprecated('gpg', 'sign');
+    return ipcRenderer.invoke('gpg:sign', payload);
+  },
+  signDetached: (payloadBase64: string): Promise<string> => {
+    warnDeprecated('gpg', 'signDetached');
+    return ipcRenderer.invoke('gpg:sign-detached', payloadBase64);
+  },
+  encrypt: (payloadBase64: string, recipientKeyId: string): Promise<string> => {
+    warnDeprecated('gpg', 'encrypt');
+    return ipcRenderer.invoke('gpg:encrypt', payloadBase64, recipientKeyId);
+  },
 });
 
 contextBridge.exposeInMainWorld('fileTokens', {

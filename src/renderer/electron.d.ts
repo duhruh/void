@@ -8,6 +8,12 @@ import type { UpdateStatus } from '../main/updater';
 import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 import type { SecretField } from '../main/clipboardSecurity';
+import type {
+  RecipientInfo,
+  VaultDescriptor,
+  VaultEntry,
+  VaultEntrySummary,
+} from '../main/core/types';
 
 declare global {
   interface Window {
@@ -74,6 +80,14 @@ declare global {
     };
     vault?: {
       copyField(secretPath: string, field: SecretField): Promise<{ ok: boolean; copied: boolean }>;
+      listVaults?(): Promise<VaultDescriptor[]>;
+      listEntries?(vaultId?: string): Promise<VaultEntrySummary[]>;
+      getEntry?(vaultId: string, id: string): Promise<VaultEntry>;
+      putEntry?(vaultId: string, entry: VaultEntry): Promise<void>;
+      deleteEntry?(vaultId: string, id: string): Promise<void>;
+      sync?(vaultId?: string): Promise<void>;
+      getRecipients?(vaultId: string): Promise<RecipientInfo[]>;
+      pwgen?(argsStr: string): Promise<string>;
     };
     clipboard: {
       writeText(text: string, isPassword?: boolean): Promise<void>;

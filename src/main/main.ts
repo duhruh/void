@@ -43,6 +43,8 @@ import {
   removeMount
 } from './gopass';
 import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
+import { VaultRegistry } from './core/vaultRegistry';
+import type { AccessContext, VaultEntry } from './core/types';
 
 // Extend PATH on macOS to ensure standard Homebrew/Macports binaries (like gopass and gpg) are discoverable when run from GUI launch contexts
 if (process.platform === 'darwin') {
@@ -75,6 +77,7 @@ const voidUpdater = new VoidUpdater();
 const fileTokenStore = new FileTokenStore();
 const MAX_BINARY_SECRET_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const voidDropRamStore = new VoidDropRamStore();
+const vaultRegistry = new VaultRegistry();
 
 function broadcastVoidDropsChanged() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
@@ -833,6 +836,7 @@ function getClipboardPurgeDelaySeconds(): number {
 
 function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
+  vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
   }
@@ -844,6 +848,75 @@ function handleSecurityLockOrSuspend() {
     if (win && !win.isDestroyed()) {
       win.webContents.send('security:purge-volatile-state');
     }
+  }
+}
+
+const VALID_ENTRY_TYPES = new Set<string>(['login', 'note', 'binary', 'api_credential', 'key']);
+
+function isTrustedRendererFrameUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'file:') {
+      return true;
+    }
+    if (
+      !app.isPackaged &&
+      (parsed.origin === 'http://localhost:5173' || parsed.origin === 'http://127.0.0.1:5173')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function buildRendererAccessContext(event?: Electron.IpcMainInvokeEvent): AccessContext {
+  if (!event?.sender) {
+    return { caller: 'unknown', userInitiated: false };
+  }
+  const win = BrowserWindow.fromWebContents(event.sender);
+  let caller: string = 'unknown';
+  if (win && win === dashboardWindow) {
+    caller = 'dashboard';
+  } else if (win && win === quickAccessWindow) {
+    caller = 'quick-access';
+  } else if (win && win === quickCreateWindow) {
+    caller = 'quick-create';
+  } else if (win && win === pwgenWindow) {
+    caller = 'pwgen';
+  } else if (win && win === pinentryWindow) {
+    caller = 'pinentry';
+  }
+  const frameTrusted = isTrustedRendererFrameUrl(event.senderFrame?.url);
+  return {
+    caller,
+    userInitiated: caller !== 'unknown' && frameTrusted,
+  };
+}
+
+function assertNonEmptyString(value: unknown, label: string): asserts value is string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Invalid ${label}: expected non-empty string.`);
+  }
+}
+
+function assertOptionalString(value: unknown, label: string): asserts value is string | undefined {
+  if (value !== undefined && typeof value !== 'string') {
+    throw new Error(`Invalid ${label}: expected string or undefined.`);
+  }
+}
+
+function assertValidVaultEntry(value: unknown): asserts value is VaultEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid vault entry: expected plain object.');
+  }
+  const record = value as Record<string, unknown>;
+  assertNonEmptyString(record.id, 'entry.id');
+  assertNonEmptyString(record.path, 'entry.path');
+  if (typeof record.type !== 'string' || !VALID_ENTRY_TYPES.has(record.type)) {
+    throw new Error(`Invalid entry.type: ${String(record.type)}`);
   }
 }
 
@@ -1170,6 +1243,52 @@ function setupIpcHandlers() {
       purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
     });
     return { ok: true, copied: true };
+  });
+
+  ipcMain.handle('vault:list-vaults', async () => {
+    return vaultRegistry.listVaults();
+  });
+
+  ipcMain.handle('vault:list', async (_, vaultId?: string) => {
+    assertOptionalString(vaultId, 'vaultId');
+    return vaultRegistry.listEntries(vaultId);
+  });
+
+  ipcMain.handle('vault:get', async (event, vaultId: string, id: string) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertNonEmptyString(id, 'entry id');
+    const ctx = buildRendererAccessContext(event);
+    return vaultRegistry.getEntry(vaultId, id, ctx);
+  });
+
+  ipcMain.handle('vault:put', async (event, vaultId: string, entry: VaultEntry) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertValidVaultEntry(entry);
+    const ctx = buildRendererAccessContext(event);
+    await vaultRegistry.putEntry(vaultId, entry, ctx);
+  });
+
+  ipcMain.handle('vault:delete', async (event, vaultId: string, id: string) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    assertNonEmptyString(id, 'entry id');
+    const ctx = buildRendererAccessContext(event);
+    await vaultRegistry.deleteEntry(vaultId, id, ctx);
+  });
+
+  ipcMain.handle('vault:sync', async (_, vaultId?: string) => {
+    assertOptionalString(vaultId, 'vaultId');
+    await vaultRegistry.sync(vaultId);
+  });
+
+  ipcMain.handle('vault:recipients', async (_, vaultId: string) => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    return vaultRegistry.getRecipients(vaultId);
+  });
+
+  ipcMain.handle('vault:pwgen', async (_, argsStr?: string) => {
+    assertOptionalString(argsStr, 'argsStr');
+    const args = (argsStr ?? '').split(/\s+/).filter(Boolean);
+    return generatePassword(args);
   });
 
   ipcMain.handle('gopass:version', async () => {
@@ -1639,11 +1758,13 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
+  vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
 });
 
 app.on('will-quit', () => {
+  vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
   clipboardSecurity.purgeIfOwned();

@@ -6,8 +6,76 @@ import {
   stripDropSecrets,
   type VoidDropMetadata,
 } from './voidDropStore';
+import type { VaultConfig, VaultKind, VcsKind } from './core/types';
 
-export type { VoidDropMetadata };
+export type { VoidDropMetadata, VaultConfig };
+
+const VALID_VAULT_KINDS = new Set<VaultKind>(['gopass', 'age-git', 'void-native']);
+const VALID_VCS_KINDS = new Set<VcsKind>(['jj', 'git']);
+const AGE_SECRET_KEY_PATTERN = /^AGE-SECRET-KEY-/i;
+const CONTROL_LINE_BREAK_PATTERN = /[\r\n\0]/;
+
+function sanitizeIdentityList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const cleaned: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    if (CONTROL_LINE_BREAK_PATTERN.test(item)) continue;
+    const trimmed = item.trim();
+    if (trimmed.length === 0) continue;
+    if (AGE_SECRET_KEY_PATTERN.test(trimmed)) continue;
+    cleaned.push(item);
+  }
+  return cleaned;
+}
+
+/**
+ * Strictly allowlist and sanitize persisted VaultConfig entries.
+ * Strips unknown/secret keys and rejects raw AGE-SECRET-KEY-* values in identity lists.
+ */
+export function sanitizeVaultConfigs(vaults: unknown): VaultConfig[] {
+  if (!Array.isArray(vaults)) return [];
+  const result: VaultConfig[] = [];
+  for (const entry of vaults) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    if (typeof raw.id !== 'string' || raw.id.trim().length === 0) continue;
+    if (typeof raw.alias !== 'string' || raw.alias.trim().length === 0) continue;
+    if (typeof raw.kind !== 'string' || !VALID_VAULT_KINDS.has(raw.kind as VaultKind)) continue;
+
+    const clean: VaultConfig = {
+      id: raw.id,
+      alias: raw.alias,
+      kind: raw.kind as VaultKind,
+      path: typeof raw.path === 'string' ? raw.path : '',
+    };
+
+    if (typeof raw.isDefault === 'boolean') clean.isDefault = raw.isDefault;
+    if (typeof raw.readOnly === 'boolean') clean.readOnly = raw.readOnly;
+    if (typeof raw.vcs === 'string' && VALID_VCS_KINDS.has(raw.vcs as VcsKind)) {
+      clean.vcs = raw.vcs as VcsKind;
+    }
+    if (typeof raw.autoSyncOnWrite === 'boolean') clean.autoSyncOnWrite = raw.autoSyncOnWrite;
+    if (typeof raw.legacyExecutablePath === 'string') {
+      clean.legacyExecutablePath = raw.legacyExecutablePath;
+    }
+    if (typeof raw.legacyStoreAlias === 'string') {
+      clean.legacyStoreAlias = raw.legacyStoreAlias;
+    }
+    const identityPaths = sanitizeIdentityList(raw.identityPaths);
+    if (identityPaths && identityPaths.length > 0) {
+      clean.identityPaths = identityPaths;
+    }
+    const pluginIdentities = sanitizeIdentityList(raw.pluginIdentities);
+    if (pluginIdentities && pluginIdentities.length > 0) {
+      clean.pluginIdentities = pluginIdentities;
+    }
+    if (typeof raw.needsRotation === 'boolean') clean.needsRotation = raw.needsRotation;
+
+    result.push(clean);
+  }
+  return result;
+}
 
 export interface VoidDropRecord {
   sessionId: string;
@@ -80,6 +148,7 @@ export interface AppConfig {
     auto_sync_on_write: boolean;
     default_store: string;
   };
+  vaults?: VaultConfig[];
   pinentry?: {
     enabled: boolean;
     launch_when_closed: boolean;
@@ -212,6 +281,60 @@ export function getConfigPath(): string {
 }
 
 /**
+ * Reconcile the synthesized default `gopass` vault entry against authoritative `gopass_core`
+ * settings while preserving v2-managed fields (`isDefault`, `readOnly`, `path`, `vcs`, `needsRotation`, etc.).
+ */
+export function reconcileDefaultGopassVault(
+  vaults: VaultConfig[],
+  gopassCore?: AppConfig['gopass_core']
+): VaultConfig[] {
+  if (!gopassCore) return vaults;
+  const hasDefaultGopass = vaults.some((v) => v.id === 'default' && v.kind === 'gopass');
+  if (!hasDefaultGopass) return vaults;
+
+  const storeAlias = gopassCore.default_store || 'root';
+  return vaults.map((vault) => {
+    if (vault.id !== 'default' || vault.kind !== 'gopass') {
+      return vault;
+    }
+    const shouldSyncAlias = !vault.alias || vault.alias === vault.legacyStoreAlias;
+    return {
+      ...vault,
+      ...(shouldSyncAlias ? { alias: storeAlias } : {}),
+      legacyStoreAlias: storeAlias,
+      legacyExecutablePath: gopassCore.executable_path,
+      autoSyncOnWrite: gopassCore.auto_sync_on_write,
+    };
+  });
+}
+
+/**
+ * Non-destructively synthesize a default v2 `vaults[]` entry from legacy `gopass_core` config
+ * when `vaults` is missing or empty. Reconciles an existing `default` gopass entry with
+ * `gopass_core` settings while leaving other vaults untouched.
+ */
+export function migrateLegacyGopassConfig(
+  config: Pick<AppConfig, 'gopass_core' | 'vaults'>
+): VaultConfig[] {
+  if (Array.isArray(config.vaults) && config.vaults.length > 0) {
+    return reconcileDefaultGopassVault(config.vaults, config.gopass_core);
+  }
+  const storeAlias = config.gopass_core?.default_store || 'root';
+  return [
+    {
+      id: 'default',
+      alias: storeAlias,
+      kind: 'gopass',
+      path: '',
+      isDefault: true,
+      autoSyncOnWrite: config.gopass_core?.auto_sync_on_write,
+      legacyExecutablePath: config.gopass_core?.executable_path,
+      legacyStoreAlias: storeAlias,
+    },
+  ];
+}
+
+/**
  * Load app configuration from disk
  */
 export function loadConfig(configFilePath?: string): AppConfig {
@@ -221,12 +344,17 @@ export function loadConfig(configFilePath?: string): AppConfig {
       const data = fs.readFileSync(filePath, 'utf-8');
       const loaded = JSON.parse(data);
       const hadLegacyDropSecrets = hasLegacyDropSecrets(loaded.void_drops);
+      const gopassCore = { ...DEFAULT_CONFIG.gopass_core, ...(loaded.gopass_core || {}) };
       // Merge with defaults to ensure missing properties are filled
       const config: AppConfig = {
         ...DEFAULT_CONFIG,
         ...loaded,
         application: { ...DEFAULT_CONFIG.application, ...(loaded.application || {}) },
-        gopass_core: { ...DEFAULT_CONFIG.gopass_core, ...(loaded.gopass_core || {}) },
+        gopass_core: gopassCore,
+        vaults: migrateLegacyGopassConfig({
+          gopass_core: gopassCore,
+          vaults: sanitizeVaultConfigs(loaded.vaults),
+        }),
         pinentry: { ...DEFAULT_CONFIG.pinentry!, ...(loaded.pinentry || {}) },
         theme: {
           ...DEFAULT_CONFIG.theme,
@@ -262,7 +390,10 @@ export function loadConfig(configFilePath?: string): AppConfig {
   } catch (err) {
     console.error('Error loading config, using default:', err);
   }
-  return { ...DEFAULT_CONFIG };
+  return {
+    ...DEFAULT_CONFIG,
+    vaults: migrateLegacyGopassConfig({ gopass_core: DEFAULT_CONFIG.gopass_core }),
+  };
 }
 
 /**
@@ -287,6 +418,9 @@ export function saveConfig(config: AppConfig, configFilePath?: string): void {
               preview_holiday: 'auto',
             },
           }
+        : {}),
+      ...(config.vaults !== undefined
+        ? { vaults: sanitizeVaultConfigs(config.vaults) }
         : {}),
       void_drops: sanitizeVoidDropsForDisk(config.void_drops),
     };

@@ -8,8 +8,12 @@ import {
   saveConfig,
   hasLegacyDropSecrets,
   sanitizeVoidDropsForDisk,
+  migrateLegacyGopassConfig,
+  sanitizeVaultConfigs,
+  reconcileDefaultGopassVault,
   AppConfig,
   VoidDropRecord,
+  VaultConfig,
 } from './config';
 
 vi.mock('fs', () => {
@@ -212,6 +216,210 @@ describe('Config Manager', () => {
       expect(fs.writeFileSync).not.toHaveBeenCalled();
       expect(fs.renameSync).not.toHaveBeenCalled();
     });
+
+    it('should non-destructively synthesize vaults[] from legacy gopass_core while preserving gopass_core', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          gopass_core: {
+            executable_path: '/opt/bin/gopass',
+            auto_sync_on_write: false,
+            default_store: 'personal',
+          },
+        })
+      );
+
+      const config = loadConfig('/mock/dir/config.json');
+      // gopass_core preserved untouched for rollback safety
+      expect(config.gopass_core).toEqual({
+        executable_path: '/opt/bin/gopass',
+        auto_sync_on_write: false,
+        default_store: 'personal',
+      });
+      // Default gopass VaultConfig synthesized
+      expect(config.vaults).toEqual([
+        {
+          id: 'default',
+          alias: 'personal',
+          kind: 'gopass',
+          path: '',
+          isDefault: true,
+          autoSyncOnWrite: false,
+          legacyExecutablePath: '/opt/bin/gopass',
+          legacyStoreAlias: 'personal',
+        },
+      ]);
+      // Does not rewrite config.json purely for in-memory migration
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should preserve existing populated vaults[] untouched and migrate empty vaults: []', () => {
+      const existingVaults: VaultConfig[] = [
+        {
+          id: 'pq-team',
+          alias: 'Team PQ',
+          kind: 'age-git',
+          path: '/vaults/team-pq',
+          isDefault: true,
+          vcs: 'jj',
+        },
+      ];
+
+      expect(
+        migrateLegacyGopassConfig({
+          gopass_core: {
+            executable_path: 'gopass',
+            auto_sync_on_write: true,
+            default_store: 'root',
+          },
+          vaults: existingVaults,
+        })
+      ).toBe(existingVaults);
+
+      expect(
+        migrateLegacyGopassConfig({
+          gopass_core: {
+            executable_path: 'gopass',
+            auto_sync_on_write: true,
+            default_store: '',
+          },
+          vaults: [],
+        })
+      ).toEqual([
+        {
+          id: 'default',
+          alias: 'root',
+          kind: 'gopass',
+          path: '',
+          isDefault: true,
+          autoSyncOnWrite: true,
+          legacyExecutablePath: 'gopass',
+          legacyStoreAlias: 'root',
+        },
+      ]);
+    });
+
+    it('should sanitize VaultConfig entries on loadConfig and strip unknown/secret fields', () => {
+      const dirty = [
+        null,
+        'invalid',
+        [],
+        { id: '', alias: 'Missing ID', kind: 'gopass', path: '' },
+        { id: 'bad-kind', alias: 'Bad Kind', kind: 'unknown', path: '' },
+        {
+          id: 'team-age',
+          alias: 'Team Age',
+          kind: 'age-git',
+          path: '/vaults/team',
+          isDefault: false,
+          readOnly: true,
+          vcs: 'jj',
+          autoSyncOnWrite: false,
+          needsRotation: true,
+          identityPaths: [
+            '/home/alice/.config/age/key.txt',
+            'AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ',
+            'bad\nline',
+            'bad\0null',
+            '   ',
+          ],
+          pluginIdentities: [
+            'AGE-PLUGIN-YUBIKEY-1ABCDEF',
+            'age-secret-key-1lowercase',
+            'bad\rreturn',
+          ],
+          privateKey: 'AGE-SECRET-KEY-SECRET',
+          passphrase: 'hunter2',
+          unknownField: 42,
+        },
+      ];
+
+      expect(sanitizeVaultConfigs('not-an-array')).toEqual([]);
+
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ vaults: dirty }));
+
+      const config = loadConfig('/mock/dir/config.json');
+      expect(config.vaults).toEqual([
+        {
+          id: 'team-age',
+          alias: 'Team Age',
+          kind: 'age-git',
+          path: '/vaults/team',
+          isDefault: false,
+          readOnly: true,
+          vcs: 'jj',
+          autoSyncOnWrite: false,
+          needsRotation: true,
+          identityPaths: ['/home/alice/.config/age/key.txt'],
+          pluginIdentities: ['AGE-PLUGIN-YUBIKEY-1ABCDEF'],
+        },
+      ]);
+      expect(config.vaults![0]).not.toHaveProperty('privateKey');
+      expect(config.vaults![0]).not.toHaveProperty('passphrase');
+      expect(config.vaults![0]).not.toHaveProperty('unknownField');
+    });
+
+    it('should reconcile default gopass vault entry with gopass_core while preserving readOnly and isDefault', () => {
+      const vaults: VaultConfig[] = [
+        {
+          id: 'default',
+          alias: 'old-store',
+          kind: 'gopass',
+          path: '',
+          isDefault: false,
+          readOnly: true,
+          needsRotation: true,
+          legacyStoreAlias: 'old-store',
+          legacyExecutablePath: '/old/gopass',
+          autoSyncOnWrite: true,
+        },
+        {
+          id: 'team',
+          alias: 'Team',
+          kind: 'age-git',
+          path: '/vaults/team',
+          isDefault: true,
+          vcs: 'git',
+        },
+      ];
+
+      const reconciled = reconcileDefaultGopassVault(vaults, {
+        executable_path: '/new/gopass',
+        auto_sync_on_write: false,
+        default_store: 'new-store',
+      });
+
+      expect(reconciled[0]).toEqual({
+        id: 'default',
+        alias: 'new-store',
+        kind: 'gopass',
+        path: '',
+        isDefault: false,
+        readOnly: true,
+        needsRotation: true,
+        legacyStoreAlias: 'new-store',
+        legacyExecutablePath: '/new/gopass',
+        autoSyncOnWrite: false,
+      });
+      expect(reconciled[1]).toBe(vaults[1]);
+
+      // Preserves custom alias when it no longer matches legacyStoreAlias
+      const withCustomAlias: VaultConfig[] = [
+        {
+          ...vaults[0],
+          alias: 'My Custom Alias',
+        },
+      ];
+      const reconciledCustom = reconcileDefaultGopassVault(withCustomAlias, {
+        executable_path: '/new/gopass',
+        auto_sync_on_write: true,
+        default_store: 'another-store',
+      });
+      expect(reconciledCustom[0].alias).toBe('My Custom Alias');
+      expect(reconciledCustom[0].legacyStoreAlias).toBe('another-store');
+      expect(reconciledCustom[0].readOnly).toBe(true);
+    });
   });
 
   describe('saveConfig', () => {
@@ -378,6 +586,69 @@ describe('Config Manager', () => {
       expect(writtenJson).not.toContain('PGP-BODY');
       expect(writtenJson).not.toContain('PGP-SIG');
       expect(writtenJson).not.toContain('secretkey');
+    });
+
+    it('should sanitize VaultConfig entries and strip secrets when saving to disk', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+
+      const dirtyVault = {
+        id: 'work',
+        alias: 'Work',
+        kind: 'void-native' as const,
+        path: '/vaults/work',
+        identityPaths: ['/keys/work.age', 'AGE-SECRET-KEY-1SHOULDNOTPERSIST'],
+        pluginIdentities: ['AGE-PLUGIN-YUBIKEY-1OK', 'AGE-SECRET-KEY-1NOPE'],
+        privateKey: 'AGE-SECRET-KEY-1RAW',
+        passphrase: 'secret-passphrase',
+      } as VaultConfig;
+
+      const testConfig: AppConfig = {
+        version: '1.0.0',
+        application: {
+          start_at_login: false,
+          hide_on_blur: false,
+          clipboard_purge_delay_seconds: 30,
+          global_hotkey: 'Ctrl+Shift+P',
+          show_dashboard_on_startup: true,
+          shortcut_copy_password: 'Control+C',
+          shortcut_copy_username: 'Alt+U',
+          shortcut_copy_totp: 'Alt+O',
+          shortcut_edit_secret: 'Alt+E',
+          global_pwgen_hotkey: 'CommandOrControl+Shift+G',
+          pwgen_arguments: '20',
+        },
+        gopass_core: {
+          executable_path: 'gopass',
+          auto_sync_on_write: false,
+          default_store: 'my-store',
+        },
+        vaults: [dirtyVault],
+        theme: {
+          mode: 'light',
+          profile: 'default',
+          allow_dynamic_system_accent: false,
+          custom_profile_seed: {
+            light: { seed_color: '#000000', tokens: {} },
+            dark: { seed_color: '#ffffff', tokens: {} },
+          },
+        },
+      };
+
+      saveConfig(testConfig, '/mock/dir/config.json');
+      const writtenJson = vi.mocked(fs.writeFileSync).mock.calls[0][1] as string;
+      const persisted = JSON.parse(writtenJson);
+      expect(persisted.vaults).toEqual([
+        {
+          id: 'work',
+          alias: 'Work',
+          kind: 'void-native',
+          path: '/vaults/work',
+          identityPaths: ['/keys/work.age'],
+          pluginIdentities: ['AGE-PLUGIN-YUBIKEY-1OK'],
+        },
+      ]);
+      expect(writtenJson).not.toContain('AGE-SECRET-KEY-');
+      expect(writtenJson).not.toContain('secret-passphrase');
     });
   });
 });
