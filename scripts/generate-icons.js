@@ -2,15 +2,60 @@ const { chromium } = require('@playwright/test');
 const path = require('path');
 const fs = require('fs');
 
+function extractSvgInner(svgContent) {
+  const match = svgContent.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/i);
+  if (!match) {
+    throw new Error('Malformed SVG: could not find <svg>...</svg> wrapper');
+  }
+  return match[1].trim();
+}
+
+function createIco(entries) {
+  const headerSize = 6;
+  const dirEntrySize = 16;
+  const header = Buffer.alloc(headerSize);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type: 1 = icon
+  header.writeUInt16LE(entries.length, 4);
+
+  const dirEntries = [];
+  const payloads = [];
+  let offset = headerSize + dirEntrySize * entries.length;
+
+  for (const { size, png } of entries) {
+    const entry = Buffer.alloc(dirEntrySize);
+    entry.writeUInt8(size === 256 ? 0 : size, 0); // width
+    entry.writeUInt8(size === 256 ? 0 : size, 1); // height
+    entry.writeUInt8(0, 2); // colorCount
+    entry.writeUInt8(0, 3); // reserved
+    entry.writeUInt16LE(1, 4); // planes
+    entry.writeUInt16LE(32, 6); // bitCount
+    entry.writeUInt32LE(png.length, 8); // bytesInRes
+    entry.writeUInt32LE(offset, 12); // imageOffset
+    dirEntries.push(entry);
+    payloads.push(png);
+    offset += png.length;
+  }
+
+  return Buffer.concat([header, ...dirEntries, ...payloads]);
+}
+
 async function convert() {
   const browser = await chromium.launch();
   const page = await browser.newPage();
-  
+
   const assetsDir = path.resolve(__dirname, '../src/assets');
+  const docsDir = path.resolve(__dirname, '../docs');
+  const docsAssetsDir = path.join(docsDir, 'assets');
   if (!fs.existsSync(assetsDir)) {
     fs.mkdirSync(assetsDir, { recursive: true });
   }
-  
+  if (!fs.existsSync(docsAssetsDir)) {
+    fs.mkdirSync(docsAssetsDir, { recursive: true });
+  }
+
+  const svgs = {};
+
   for (const name of ['light', 'dark']) {
     const svgPath = path.join(assetsDir, `${name}.svg`);
     if (!fs.existsSync(svgPath)) {
@@ -18,7 +63,8 @@ async function convert() {
       continue;
     }
     const svgContent = fs.readFileSync(svgPath, 'utf8');
-    
+    svgs[name] = svgContent;
+
     // Load SVG in browser
     await page.setContent(`
       <!DOCTYPE html>
@@ -34,7 +80,7 @@ async function convert() {
       </body>
       </html>
     `);
-    
+
     // Generate 16x16 PNG for System Tray
     await page.setViewportSize({ width: 16, height: 16 });
     const png16Path = path.join(assetsDir, `${name}_16.png`);
@@ -65,8 +111,101 @@ async function convert() {
     });
     console.log(`Generated ${png512Path}`);
   }
-  
+
+  // Generate marketing site favicons (docs/)
+  if (svgs.light && svgs.dark) {
+    const lightInner = extractSvgInner(svgs.light)
+      .split(/\r?\n/)
+      .map((line) => (line.trim() ? `    ${line.trim()}` : ''))
+      .filter(Boolean)
+      .join('\n');
+    const darkInner = extractSvgInner(svgs.dark)
+      .split(/\r?\n/)
+      .map((line) => (line.trim() ? `    ${line.trim()}` : ''))
+      .filter(Boolean)
+      .join('\n');
+
+    const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <style>
+    .theme-dark { display: none; }
+    @media (prefers-color-scheme: dark) {
+      .theme-light { display: none; }
+      .theme-dark { display: inline; }
+    }
+  </style>
+  <g class="theme-light">
+${lightInner}
+  </g>
+  <g class="theme-dark">
+${darkInner}
+  </g>
+</svg>
+`;
+    const faviconSvgPath = path.join(docsAssetsDir, 'favicon.svg');
+    fs.writeFileSync(faviconSvgPath, faviconSvg, 'utf8');
+    console.log(`Generated ${faviconSvgPath}`);
+  }
+
+  if (svgs.dark) {
+    // Generate multi-size docs/favicon.ico (16x16 and 32x32)
+    await page.setContent(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
+          svg { width: 100vw; height: 100vh; display: block; }
+        </style>
+      </head>
+      <body>
+        ${svgs.dark}
+      </body>
+      </html>
+    `);
+
+    const icoEntries = [];
+    for (const size of [16, 32]) {
+      await page.setViewportSize({ width: size, height: size });
+      const png = await page.screenshot({
+        omitBackground: true,
+        type: 'png'
+      });
+      icoEntries.push({ size, png });
+    }
+    const faviconIcoPath = path.join(docsDir, 'favicon.ico');
+    fs.writeFileSync(faviconIcoPath, createIco(icoEntries));
+    console.log(`Generated ${faviconIcoPath}`);
+
+    // Generate 180x180 opaque Apple Touch Icon
+    await page.setViewportSize({ width: 180, height: 180 });
+    await page.setContent(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          html, body { margin: 0; padding: 0; overflow: hidden; background: #121016; }
+          .wrap { box-sizing: border-box; width: 180px; height: 180px; padding: 24px; background: #121016; }
+          svg { width: 100%; height: 100%; display: block; }
+        </style>
+      </head>
+      <body>
+        <div class="wrap">${svgs.dark}</div>
+      </body>
+      </html>
+    `);
+    const appleTouchPath = path.join(docsAssetsDir, 'apple-touch-icon.png');
+    await page.screenshot({
+      path: appleTouchPath,
+      omitBackground: false,
+      type: 'png'
+    });
+    console.log(`Generated ${appleTouchPath}`);
+  }
+
   await browser.close();
 }
 
-convert().catch(console.error);
+convert().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
