@@ -63,8 +63,36 @@ export function getPinentryMetaPath(): string {
   return path.join(getVoidConfigDir(), 'pinentry-meta.json');
 }
 
+/**
+ * @deprecated Legacy TCP bearer token runtime file retired in favor of OS-native Gatekeeper IPC.
+ * Retained only so startup cleanup can remove stale files left by older releases.
+ */
 export function getPinentryRuntimePath(): string {
   return path.join(getVoidConfigDir(), 'pinentry-runtime.json');
+}
+
+/**
+ * Removes any stale legacy `pinentry-runtime.json` bearer token file left by older versions.
+ */
+export function cleanupLegacyPinentryRuntimeFile(runtimePath: string = getPinentryRuntimePath()): boolean {
+  try {
+    if (fs.existsSync(runtimePath)) {
+      fs.unlinkSync(runtimePath);
+      return true;
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+  return false;
+}
+
+export function getBundledGatekeeperIpcPath(isPackaged: boolean, resourcesPath: string): string {
+  const exeName = process.platform === 'win32' ? 'void-gatekeeper-ipc.exe' : 'void-gatekeeper-ipc';
+  if (isPackaged) {
+    return path.join(resourcesPath, 'bin', exeName);
+  }
+  const osKey = process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : 'linux';
+  return path.resolve(__dirname, '../../dist-pinentry', `${osKey}-${process.arch}`, exeName);
 }
 
 export function getStablePinentryPath(platform: NodeJS.Platform = process.platform): string {
