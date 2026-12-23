@@ -318,6 +318,69 @@ describe('Dashboard Component', () => {
     expect(await screen.findByText('Restart to Update')).toBeInTheDocument();
   });
 
+  it('keeps spinner visible and shows patching status copy in Update Dialog during download', async () => {
+    let statusListener: ((status: any) => void) | null = null;
+    window.gopass.checkForUpdates = vi.fn().mockResolvedValue({
+      updateAvailable: true,
+      version: '1.4.1',
+      status: {
+        phase: 'available',
+        currentVersion: '1.4.0',
+        targetVersion: '1.4.1',
+        message: 'Update v1.4.1 available',
+      },
+    });
+    window.gopass.onUpdateStatus = vi.fn((cb: any) => {
+      statusListener = cb;
+      return vi.fn();
+    });
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    const updateButton = await screen.findByText('Update Available');
+    await act(async () => {
+      fireEvent.click(updateButton);
+    });
+
+    expect(statusListener).toBeTruthy();
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'downloading',
+        currentVersion: '1.4.0',
+        targetVersion: '1.4.1',
+        progress: 70,
+        message: 'Downloading Void v1.4.1...',
+      });
+    });
+
+    expect(screen.getByText('Downloading Update')).toBeInTheDocument();
+    expect(screen.getByText('Downloading Void v1.4.1... 70%')).toBeInTheDocument();
+    expect(
+      screen.getByText('You can keep working — the download will finish in the background.')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+
+    await act(async () => {
+      statusListener?.({
+        phase: 'downloading',
+        currentVersion: '1.4.0',
+        targetVersion: '1.4.1',
+        progress: 76,
+        message: 'Applying patch & verifying Void v1.4.1...',
+      });
+    });
+
+    expect(screen.getByText('Preparing Update')).toBeInTheDocument();
+    expect(screen.getByText('Applying patch & verifying Void v1.4.1... 76%')).toBeInTheDocument();
+    expect(
+      screen.getByText('Applying delta patch and verifying integrity — almost ready.')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+  });
+
   it('handles dashboard:action create handoff with pre-filled draft', async () => {
     let actionCallback: ((action: any) => void) | null = null;
     window.windowControl = {

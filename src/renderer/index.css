@@ -454,19 +454,23 @@ input, textarea, button {
   transition: stroke 260ms ease, fill 260ms ease;
 }
 
-.void-logo-mode-indeterminate .void-logo-layer-1 {
+.void-logo-mode-indeterminate .void-logo-layer-1,
+.void-logo-mode-determinate .void-logo-layer-1 {
   animation: voidLayerFloat 2.6s ease-in-out infinite 0s;
 }
 
-.void-logo-mode-indeterminate .void-logo-layer-2 {
+.void-logo-mode-indeterminate .void-logo-layer-2,
+.void-logo-mode-determinate .void-logo-layer-2 {
   animation: voidLayerFloat 2.6s ease-in-out infinite 0.16s;
 }
 
-.void-logo-mode-indeterminate .void-logo-layer-3 {
+.void-logo-mode-indeterminate .void-logo-layer-3,
+.void-logo-mode-determinate .void-logo-layer-3 {
   animation: voidLayerFloat 2.6s ease-in-out infinite 0.32s;
 }
 
-.void-logo-mode-indeterminate .void-logo-keyhole {
+.void-logo-mode-indeterminate .void-logo-keyhole,
+.void-logo-mode-determinate .void-logo-keyhole {
   transform-origin: 256px 350px;
   animation: voidKeyholeGlow 2.6s ease-in-out infinite;
 }
@@ -488,6 +492,24 @@ input, textarea, button {
   top: 0;
   left: 0;
   animation: voidSplashShimmer 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.void-progress-active-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.void-progress-active-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.35) 50%,
+    transparent 100%
+  );
+  animation: voidProgressSheen 1.5s linear infinite;
 }
 
 @keyframes voidLogoSpinBreath {
@@ -603,6 +625,15 @@ input, textarea, button {
   }
 }
 
+@keyframes voidProgressSheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
 /* Seasonal & Holiday subtle edge micro-animations */
 .seasonal-twinkle {
   animation: seasonalTwinkle 3.2s ease-in-out infinite;
@@ -648,6 +679,7 @@ input, textarea, button {
   .void-logo-layer,
   .void-logo-keyhole,
   .void-splash-shimmer,
+  .void-progress-active-bar::after,
   .void-splash-card,
   .void-splash-status-text,
   .void-splash-tip,

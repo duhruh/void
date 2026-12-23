@@ -130,7 +130,7 @@ export default function VoidAnimatedLogo({
         />
 
         {mode === 'indeterminate' ? (
-          <g className="void-logo-orbit-spin">
+          <g className="void-logo-orbit-spin" data-testid="void-logo-orbit-spinner">
             <circle
               cx="60"
               cy="60"
@@ -144,27 +144,45 @@ export default function VoidAnimatedLogo({
             />
           </g>
         ) : (
-          <circle
-            cx="60"
-            cy="60"
-            r={ringRadius}
-            fill="none"
-            stroke={
-              mode === 'ready'
-                ? palette.readyColor
-                : mode === 'error'
-                ? palette.errorColor
-                : `url(#${ringGradId})`
-            }
-            strokeWidth="3.5"
-            strokeLinecap="round"
-            strokeDasharray={ringCircumference}
-            strokeDashoffset={ringOffset}
-            transform="rotate(-90 60 60)"
-            style={{
-              transition: 'stroke-dashoffset 220ms cubic-bezier(0.2, 0, 0, 1), stroke 250ms ease',
-            }}
-          />
+          <>
+            <circle
+              cx="60"
+              cy="60"
+              r={ringRadius}
+              fill="none"
+              stroke={
+                mode === 'ready'
+                  ? palette.readyColor
+                  : mode === 'error'
+                  ? palette.errorColor
+                  : `url(#${ringGradId})`
+              }
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              strokeDasharray={ringCircumference}
+              strokeDashoffset={ringOffset}
+              transform="rotate(-90 60 60)"
+              style={{
+                transition: 'stroke-dashoffset 220ms cubic-bezier(0.2, 0, 0, 1), stroke 250ms ease',
+              }}
+            />
+            {mode === 'determinate' && (
+              <g className="void-logo-orbit-spin" data-testid="void-logo-orbit-spinner">
+                <circle
+                  cx="60"
+                  cy="60"
+                  r={ringRadius}
+                  fill="none"
+                  stroke={`url(#${orbitGradId})`}
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                  strokeDasharray={`${ringCircumference * 0.22} ${ringCircumference * 0.78}`}
+                  opacity={0.85}
+                  filter={`url(#${glowFilterId})`}
+                />
+              </g>
+            )}
+          </>
         )}
       </svg>
 

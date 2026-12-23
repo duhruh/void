@@ -201,10 +201,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [isUpdating, setIsUpdating] = useState(false);
   const [updatePhase, setUpdatePhase] = useState<UpdateStatus['phase']>('idle');
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateMessage, setUpdateMessage] = useState<string>('');
   const isDarkTheme = theme.palette.mode === 'dark';
+  const isPatchingUpdate = updatePhase === 'downloading' && /patch|verif/i.test(updateMessage);
 
   const applyUpdateStatusSnapshot = (status: UpdateStatus) => {
     setUpdatePhase(status.phase);
+    setUpdateMessage(status.message || '');
     if (status.error) {
       setUpdateError(status.error);
     } else if (status.phase !== 'error') {
@@ -269,6 +272,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     setUpdateError(null);
     setDownloadProgress(0);
     setUpdatePhase('downloading');
+    setUpdateMessage('Downloading update...');
     try {
       if (window.gopass.downloadUpdate) {
         const result = await window.gopass.downloadUpdate();
@@ -2485,7 +2489,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             : updatePhase === 'ready'
             ? 'Ready to Restart'
             : updatePhase === 'downloading'
-            ? 'Downloading Update'
+            ? isPatchingUpdate
+              ? 'Preparing Update'
+              : 'Downloading Update'
             : 'Update Available'}
         </DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, pt: 2, pb: 1.5 }}>
@@ -2532,7 +2538,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               : updatePhase === 'ready'
               ? `Void v${updateInfo?.version} is staged and ready.`
               : updatePhase === 'downloading'
-              ? `Downloading update... ${downloadProgress ?? 0}%`
+              ? `${(updateMessage || 'Downloading update...').replace(/\.+$/, '')}... ${downloadProgress ?? 0}%`
               : `A new version of Void is ready to download.`}
           </Typography>
 
@@ -2542,7 +2548,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               : updatePhase === 'ready'
               ? 'Restart now to swap immediately, or choose Apply on Quit to update the next time you close Void.'
               : updatePhase === 'downloading'
-              ? 'You can keep working — the download will finish in the background.'
+              ? isPatchingUpdate
+                ? 'Applying delta patch and verifying integrity — almost ready.'
+                : 'You can keep working — the download will finish in the background.'
               : updateError
               ? updateError
               : 'Delta updates download only what changed and swap atomically in place.'}
@@ -2560,6 +2568,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               }}
             >
               <Box
+                className="void-progress-active-bar"
                 sx={{
                   height: '100%',
                   width: `${Math.max(0, Math.min(100, downloadProgress ?? 0))}%`,
