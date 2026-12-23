@@ -35,6 +35,16 @@ function makeDrop(overrides: Partial<VoidDropRecord> = {}): VoidDropRecord {
     aesKeyHex: 'ab'.repeat(32),
     signature: '-----BEGIN PGP SIGNATURE-----\nSIG\n-----END PGP SIGNATURE-----',
     preparedGpgPayload: '-----BEGIN PGP MESSAGE-----\nENC\n-----END PGP MESSAGE-----',
+    envelopeVersion: 3,
+    recipientEncryptionMode: 'age-pq',
+    recipientAddress: 'age1pq1qqqqqqqqqqqq',
+    preparedEncryptedPayload: 'AGE_CIPHERTEXT_BASE64',
+    signatureAlgorithm: 'openpgp',
+    senderSignature: {
+      algorithm: 'openpgp',
+      signature: '-----BEGIN PGP SIGNATURE-----\nSIG\n-----END PGP SIGNATURE-----',
+      signedAt: now,
+    },
     maxAccess: 1,
     accessCount: 0,
     ...overrides,
@@ -73,6 +83,9 @@ describe('voidDropStore', () => {
       gpgSign: true,
       gpgEncrypt: true,
       recipientKeyId: 'KEY12345',
+      envelopeVersion: 3,
+      recipientEncryptionMode: 'age-pq',
+      signatureAlgorithm: 'openpgp',
       maxAccess: 1,
       accessCount: 0,
       consumedAt: 123456,
@@ -80,7 +93,17 @@ describe('voidDropStore', () => {
       remoteCleaned: true,
     });
 
-    for (const field of ['text', 'aesKeyHex', 'url', 'preparedGpgPayload', 'signature', 'filePath', 'fileToken']) {
+    for (const field of [
+      'text',
+      'aesKeyHex',
+      'url',
+      'preparedGpgPayload',
+      'preparedEncryptedPayload',
+      'signature',
+      'senderSignature',
+      'filePath',
+      'fileToken',
+    ]) {
       expect(meta).not.toHaveProperty(field);
     }
   });
@@ -140,7 +163,9 @@ describe('voidDropStore', () => {
     expect(result?.record.aesKeyHex).toBeUndefined();
     expect(result?.record.url).toBeUndefined();
     expect(result?.record.preparedGpgPayload).toBeUndefined();
+    expect(result?.record.preparedEncryptedPayload).toBeUndefined();
     expect(result?.record.signature).toBeUndefined();
+    expect(result?.record.senderSignature).toBeUndefined();
     expect(result?.record.filePath).toBeUndefined();
     expect(result?.record.fileToken).toBeUndefined();
   });

@@ -31,7 +31,13 @@ import {
   VoidDropRecord,
 } from './config';
 import { FileTokenStore } from './fileTokenStore';
-import { VoidDropRamStore, zeroizeBuffer } from './voidDropStore';
+import {
+  VoidDropRamStore,
+  zeroizeBuffer,
+  type VoidDropEncryptRecipientRequest,
+  type VoidDropEncryptRecipientResult,
+  type VoidDropSignOpenPgpRequest,
+} from './voidDropStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import { GatekeeperServer } from './gatekeeper/gatekeeperServer';
 import { getGatekeeperEndpointPath } from './gatekeeper/ipcTransport';
@@ -2177,6 +2183,109 @@ function setupIpcHandlers() {
         });
       } finally {
         zeroizeBuffer(payloadBuf);
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'voidDrop:encrypt-recipient',
+    async (_, request: VoidDropEncryptRecipientRequest): Promise<VoidDropEncryptRecipientResult> => {
+      if (!request || typeof request.payloadBase64 !== 'string') {
+        throw new Error('Invalid recipient encryption request: missing payloadBase64.');
+      }
+      if (typeof request.recipient !== 'string' || !request.recipient.trim()) {
+        throw new Error('Recipient identifier is required.');
+      }
+      if (request.mode !== 'age' && request.mode !== 'age-pq' && request.mode !== 'openpgp') {
+        throw new Error(`Unsupported recipient encryption mode: ${String(request.mode)}`);
+      }
+
+      const inputBuf = Buffer.from(request.payloadBase64, 'base64');
+      let outputBytes: Uint8Array | undefined;
+      try {
+        if (request.mode === 'age' || request.mode === 'age-pq') {
+          const parsedRecipient = parseAgeRecipient(request.recipient);
+          if (!parsedRecipient) {
+            throw new Error('Invalid age recipient. Expected an age1... or age1pq1... public key.');
+          }
+          if (request.mode === 'age-pq' && !parsedRecipient.isPostQuantum) {
+            throw new Error('Post-quantum mode requires an age1pq1... or age1tagpq1... recipient.');
+          }
+          outputBytes = await sharedAgeCryptoProvider.encrypt(inputBuf, [parsedRecipient]);
+          const isPostQuantum = Boolean(parsedRecipient.isPostQuantum);
+          const outputView = Buffer.from(
+            outputBytes.buffer,
+            outputBytes.byteOffset,
+            outputBytes.byteLength
+          );
+          return {
+            mode: isPostQuantum ? 'age-pq' : 'age',
+            ciphertextBase64: outputView.toString('base64'),
+            isPostQuantum,
+            extension: '.age',
+          };
+        }
+
+        const trimmedRecipient = request.recipient.trim();
+        if (trimmedRecipient.startsWith('-')) {
+          throw new Error('Invalid OpenPGP recipient identifier.');
+        }
+        outputBytes = await openPgpCryptoProvider.encrypt(inputBuf, [
+          {
+            id: trimmedRecipient,
+            kind: 'openpgp',
+            algorithm: 'openpgp',
+            isPostQuantum: false,
+            isHardwareBacked: false,
+          },
+        ]);
+        const outputView = Buffer.from(
+          outputBytes.buffer,
+          outputBytes.byteOffset,
+          outputBytes.byteLength
+        );
+        return {
+          mode: 'openpgp',
+          ciphertextBase64: outputView.toString('base64'),
+          armoredText: outputView.toString('utf8'),
+          isPostQuantum: false,
+          extension: '.gpg',
+        };
+      } finally {
+        zeroizeBuffer(inputBuf);
+        zeroizeBuffer(outputBytes);
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'voidDrop:sign-openpgp',
+    async (_, request: VoidDropSignOpenPgpRequest) => {
+      if (!request || typeof request.payloadBase64 !== 'string') {
+        throw new Error('Invalid OpenPGP signing request: missing payloadBase64.');
+      }
+      const keyId =
+        typeof request.keyId === 'string' && request.keyId.trim().length > 0
+          ? request.keyId.trim()
+          : undefined;
+      if (keyId && keyId.startsWith('-')) {
+        throw new Error('Invalid OpenPGP signing key identifier.');
+      }
+      const inputBuf = Buffer.from(request.payloadBase64, 'base64');
+      try {
+        const identity = {
+          ...(keyId ? { id: keyId } : {}),
+          label: 'OpenPGP signing key',
+          provider: 'openpgp' as const,
+          isPostQuantum: false,
+        } as IdentityRef;
+        return await openPgpSigningProvider.signDetached(inputBuf, identity, {
+          caller: 'void-drop',
+          purpose: 'Sign Void Drop payload',
+          userInitiated: true,
+        });
+      } finally {
+        zeroizeBuffer(inputBuf);
       }
     }
   );
