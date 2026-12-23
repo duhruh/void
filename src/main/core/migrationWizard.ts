@@ -2,8 +2,10 @@ import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Readable } from 'stream';
+import { identifyRecipientPlugin } from '../crypto/agePlugins';
 import type {
   AccessContext,
+  AgePluginSummary,
   BrokerPolicy,
   MigrationEntryError,
   MigrationMismatch,
@@ -34,6 +36,24 @@ const defaultMigrationFsDeps: MigrationFsDeps = {
   realpath: (targetPath) => fs.realpath(targetPath),
 };
 
+export interface MigrationAgeStatusInput {
+  available: boolean;
+  version?: string;
+  supportsPQ: boolean;
+  plugins?: AgePluginSummary[];
+}
+
+export interface MigrationIdentityCheckInput {
+  provided: boolean;
+  fileName?: string;
+  readable?: boolean;
+  derivedRecipients?: string[];
+  matchesTargetRecipient?: boolean;
+  requiresInteractivePlugin?: string;
+  missingPlugin?: string;
+  error?: string;
+}
+
 export interface MigrationPreflightRequest {
   source: VaultBackend;
   sourcePath?: string;
@@ -43,6 +63,8 @@ export interface MigrationPreflightRequest {
   recipients: RecipientInfo[];
   hasBackupRecipientConfirmed?: boolean;
   inPlaceRequested?: boolean;
+  ageStatus?: MigrationAgeStatusInput;
+  identityCheck?: MigrationIdentityCheckInput;
   fsDeps?: Partial<MigrationFsDeps>;
 }
 
@@ -375,6 +397,121 @@ export async function runMigrationPreflight(
       'No hybrid post-quantum (age1pq1...) recipient configured. Classical X25519 age keys do not defend against Harvest-Now-Decrypt-Later.';
     checks.push({ id: 'pq-readiness', severity: 'warn', message: msg });
     warnings.push(msg);
+  }
+
+  // 5. age CLI binary & PQ version check
+  if (req.ageStatus) {
+    if (!req.ageStatus.available) {
+      const message =
+        'The age CLI binary (v1.3+ recommended) is not installed. Click Install age to set it up in one click before migrating.';
+      checks.push({
+        id: 'age-binary',
+        severity: 'fail',
+        message,
+        actionToolId: 'age',
+      });
+      blockers.push(message);
+    } else if (!req.ageStatus.supportsPQ && hasPqRecipient) {
+      const versionNote = req.ageStatus.version ? ` v${req.ageStatus.version}` : '';
+      const message = `Installed age${versionNote} does not support post-quantum (age1pq1...) keys. Click Upgrade age to update to v1.3+.`;
+      checks.push({
+        id: 'age-pq-version',
+        severity: 'fail',
+        message,
+        actionToolId: 'age',
+      });
+      blockers.push(message);
+    } else {
+      checks.push({
+        id: 'age-binary',
+        severity: 'pass',
+        message: req.ageStatus.supportsPQ
+          ? `age${req.ageStatus.version ? ` v${req.ageStatus.version}` : ''} is installed and post-quantum ready.`
+          : `age${req.ageStatus.version ? ` v${req.ageStatus.version}` : ''} is installed.`,
+      });
+    }
+
+    // 6. Check any hardware plugins referenced by target recipients
+    if (Array.isArray(req.ageStatus.plugins)) {
+      const pluginMap = new Map<string, AgePluginSummary>(
+        req.ageStatus.plugins.map((p) => [p.name, p])
+      );
+      const checkedMissing = new Set<string>();
+      for (const r of recipients) {
+        const pluginName = identifyRecipientPlugin(r.id);
+        if (!pluginName || checkedMissing.has(pluginName)) {
+          continue;
+        }
+        const info = pluginMap.get(pluginName);
+        if (info && !info.available) {
+          checkedMissing.add(pluginName);
+          const message = `Target recipients reference ${info.binary}, which is not installed.`;
+          checks.push({
+            id: `missing-plugin-${pluginName}`,
+            severity: 'fail',
+            message,
+            actionToolId: info.binary,
+          });
+          blockers.push(message);
+        }
+      }
+    }
+  }
+
+  // 7. Decryption identity verification (required so Step 3 SHA-256 parity read-back succeeds)
+  if (req.identityCheck) {
+    const idCheck = req.identityCheck;
+    if (!idCheck.provided) {
+      const message =
+        'A primary decryption identity file is required so Void can verify SHA-256 content parity during migration and unlock your new vault afterward. Click "Generate Primary PQ Key" or "Attach Identity File" above.';
+      checks.push({
+        id: 'decryption-identity',
+        severity: 'fail',
+        message,
+      });
+      blockers.push(message);
+    } else if (idCheck.readable === false) {
+      const message = idCheck.error || 'Selected decryption identity file could not be read.';
+      checks.push({
+        id: 'decryption-identity',
+        severity: 'fail',
+        message,
+      });
+      blockers.push(message);
+    } else if (idCheck.missingPlugin) {
+      const message = `Selected identity file requires ${idCheck.missingPlugin}, which is not installed.`;
+      checks.push({
+        id: 'decryption-identity',
+        severity: 'fail',
+        message,
+        actionToolId: idCheck.missingPlugin,
+      });
+      blockers.push(message);
+    } else if (idCheck.requiresInteractivePlugin) {
+      const message =
+        `Selected identity (${idCheck.requiresInteractivePlugin}) requires interactive PIN/confirmation prompts, which are planned for Void Gatekeeper (Milestone 3). ` +
+        'Use a local age1pq1... primary identity file to migrate now (you can still keep your hardware key in the recipients list).';
+      checks.push({
+        id: 'decryption-identity',
+        severity: 'fail',
+        message,
+      });
+      blockers.push(message);
+    } else if (idCheck.derivedRecipients && idCheck.derivedRecipients.length > 0 && !idCheck.matchesTargetRecipient) {
+      const message = `Selected identity file "${idCheck.fileName || 'identity'}" does not match any target recipient listed above.`;
+      checks.push({
+        id: 'decryption-identity',
+        severity: 'fail',
+        message,
+      });
+      blockers.push(message);
+    } else {
+      checks.push({
+        id: 'decryption-identity',
+        severity: 'pass',
+        message: `Primary identity file "${idCheck.fileName || 'identity'}" verified and ready for SHA-256 parity verification.`,
+      });
+    }
   }
 
   return {

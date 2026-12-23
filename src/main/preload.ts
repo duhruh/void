@@ -21,6 +21,9 @@ import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickC
 import type { SecretField } from './clipboardSecurity';
 import type {
   CreateVaultOptions,
+  GenerateAgePqKeyRequest,
+  GenerateAgePqKeyResult,
+  IdentityFileInspectionResult,
   IdentityInventory,
   MigrationPreflightIpcRequest,
   MigrationPreflightSummary,
@@ -331,6 +334,10 @@ contextBridge.exposeInMainWorld('vault', {
     ipcRenderer.invoke('vault:remove-recipient', vaultId, recipientId),
   rotateRecipients: (vaultId: string): Promise<RotateRecipientsResult> =>
     ipcRenderer.invoke('vault:rotate-recipients', vaultId),
+  generateAgePqKey: (req: GenerateAgePqKeyRequest): Promise<GenerateAgePqKeyResult> =>
+    ipcRenderer.invoke('vault:generate-age-pq-key', req),
+  inspectIdentityToken: (token: string): Promise<IdentityFileInspectionResult> =>
+    ipcRenderer.invoke('vault:inspect-identity-token', token),
   runMigrationPreflight: (req: MigrationPreflightIpcRequest): Promise<MigrationPreflightSummary> =>
     ipcRenderer.invoke('vault:migration-preflight', req),
   runMigration: (req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse> =>

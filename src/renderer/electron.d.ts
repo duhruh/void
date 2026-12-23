@@ -20,6 +20,9 @@ import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
 import type { SecretField } from '../main/clipboardSecurity';
 import type {
   CreateVaultOptions,
+  GenerateAgePqKeyRequest,
+  GenerateAgePqKeyResult,
+  IdentityFileInspectionResult,
   IdentityInventory,
   MigrationPreflightIpcRequest,
   MigrationPreflightSummary,
@@ -122,6 +125,8 @@ declare global {
       addRecipient?(vaultId: string, recipient: string): Promise<RecipientInfo[]>;
       removeRecipient?(vaultId: string, recipientId: string): Promise<RecipientInfo[]>;
       rotateRecipients?(vaultId: string): Promise<RotateRecipientsResult>;
+      generateAgePqKey?(req: GenerateAgePqKeyRequest): Promise<GenerateAgePqKeyResult>;
+      inspectIdentityToken?(token: string): Promise<IdentityFileInspectionResult>;
       runMigrationPreflight?(req: MigrationPreflightIpcRequest): Promise<MigrationPreflightSummary>;
       runMigration?(req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse>;
       cancelMigration?(): Promise<boolean>;

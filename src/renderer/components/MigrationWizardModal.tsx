@@ -25,6 +25,9 @@ import WarningIcon from '@mui/icons-material/WarningAmberOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import DownloadIcon from '@mui/icons-material/DownloadOutlined';
 import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
+import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
+import UploadFileIcon from '@mui/icons-material/UploadFileOutlined';
+import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlined';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
@@ -37,6 +40,29 @@ import type { InstallableToolId } from '../../main/toolInstaller';
 
 const AGE_RELEASES_URL = 'https://github.com/FiloSottile/age/releases/latest';
 const JJ_RELEASES_URL = 'https://github.com/jj-vcs/jj/releases/latest';
+const PLUGIN_FALLBACK_URLS: Record<string, string> = {
+  'age-plugin-yubikey': 'https://github.com/str4d/age-plugin-yubikey/releases/latest',
+  'age-plugin-fido2-hmac': 'https://github.com/olastor/age-plugin-fido2-hmac/releases/latest',
+  'age-plugin-tpm': 'https://github.com/Foxboron/age-plugin-tpm/releases/latest',
+  'age-plugin-se': 'https://github.com/remko/age-plugin-se/releases/latest',
+};
+
+interface AttachedIdentityFile {
+  token: string;
+  name: string;
+}
+
+function appendUniqueRecipientLine(existingText: string, recipient: string, label: string): string {
+  const existingIds = new Set(
+    parseRecipientLines(existingText).map((line) => line.split('#')[0].trim().toLowerCase())
+  );
+  if (existingIds.has(recipient.trim().toLowerCase())) {
+    return existingText;
+  }
+  const trimmed = existingText.trimEnd();
+  const entry = label ? `${recipient} # ${label}` : recipient;
+  return trimmed ? `${trimmed}\n${entry}` : entry;
+}
 
 export interface MigrationWizardModalProps {
   open: boolean;
@@ -97,6 +123,27 @@ export default function MigrationWizardModal({
   const [isMigrating, setIsMigrating] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [installingTool, setInstallingTool] = useState<InstallableToolId | null>(null);
+  const [identityFile, setIdentityFile] = useState<AttachedIdentityFile | null>(null);
+  const [generatingKey, setGeneratingKey] = useState<'primary' | 'recovery' | 'attach' | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<string>('');
+  const [infoNotice, setInfoNotice] = useState<string>('');
+
+  const releaseIdentityToken = useCallback((token?: string) => {
+    if (token && window.fileTokens?.release) {
+      window.fileTokens.release(token).catch(() => {});
+    }
+  }, []);
+
+  const handleClose = useCallback(() => {
+    if (isMigrating) {
+      return;
+    }
+    if (identityFile?.token && !createdVault) {
+      releaseIdentityToken(identityFile.token);
+    }
+    setIdentityFile(null);
+    onClose();
+  }, [isMigrating, identityFile, createdVault, releaseIdentityToken, onClose]);
 
   const loadCapabilities = useCallback(() => {
     if (!window.vault?.getVcsCapabilities) {
@@ -125,6 +172,10 @@ export default function MigrationWizardModal({
     setError('');
     setIsMigrating(false);
     setBackupConfirmed(false);
+    setIdentityFile(null);
+    setGeneratingKey(null);
+    setRecoveryNotice('');
+    setInfoNotice('');
 
     const defaultSource =
       (initialSourceVaultId && gopassVaults.some((v) => v.id === initialSourceVaultId)
@@ -150,12 +201,129 @@ export default function MigrationWizardModal({
         setError(res.error || `Failed to install ${toolId}.`);
         return;
       }
+      setInfoNotice(res.message || `Installed ${toolId}.`);
+      setPreflight(null);
       loadCapabilities();
     } catch (err: any) {
       setError(err?.message || `Failed to install ${toolId}.`);
     } finally {
       setInstallingTool(null);
     }
+  };
+
+  const handleGenerateKey = async (kind: 'primary' | 'recovery') => {
+    if (!window.vault?.generateAgePqKey) {
+      setError('Key generation service is unavailable. Ensure age v1.3+ is installed.');
+      return;
+    }
+    setGeneratingKey(kind);
+    setError('');
+    setInfoNotice('');
+    if (kind === 'recovery') {
+      setRecoveryNotice('');
+    }
+    try {
+      const res = await window.vault.generateAgePqKey({
+        kind,
+        vaultAlias: targetAlias.trim() || 'void',
+      });
+      if (res.canceled) {
+        return;
+      }
+      if (!res.ok || !res.recipient) {
+        setError(res.error || `Failed to generate ${kind} PQ key.`);
+        return;
+      }
+
+      if (kind === 'primary') {
+        if (identityFile?.token && identityFile.token !== res.fileToken) {
+          releaseIdentityToken(identityFile.token);
+        }
+        if (res.fileToken && res.fileName) {
+          setIdentityFile({ token: res.fileToken, name: res.fileName });
+        }
+        setRecipientsText((prev) =>
+          appendUniqueRecipientLine(prev, res.recipient!, 'Primary PQ key')
+        );
+        setInfoNotice(
+          `Generated primary PQ key "${res.fileName || 'primary.agekey'}", added its public recipient, and attached it for verification.`
+        );
+      } else {
+        setRecipientsText((prev) =>
+          appendUniqueRecipientLine(prev, res.recipient!, 'Offline recovery key')
+        );
+        setRecoveryNotice(
+          `Saved Offline Recovery Kit "${res.fileName || 'offline-recovery.agekey.txt'}" and added its public recipient. ` +
+            'Move this file to an offline backup (USB drive, safe, or printed copy) — Void never stores it in app config.'
+        );
+      }
+      setPreflight(null);
+    } catch (err: any) {
+      setError(err?.message || `Failed to generate ${kind} PQ key.`);
+    } finally {
+      setGeneratingKey(null);
+    }
+  };
+
+  const handleAttachExistingIdentity = async () => {
+    if (!window.fileTokens?.selectFile) {
+      setError('File picker is unavailable.');
+      return;
+    }
+    setGeneratingKey('attach');
+    setError('');
+    setInfoNotice('');
+    try {
+      const selected = await window.fileTokens.selectFile();
+      if (!selected) {
+        return;
+      }
+      if (window.vault?.inspectIdentityToken) {
+        const inspected = await window.vault.inspectIdentityToken(selected.token);
+        if (!inspected.ok) {
+          releaseIdentityToken(selected.token);
+          setError(inspected.error || 'Selected file is not a valid age identity file.');
+          return;
+        }
+        if (identityFile?.token && identityFile.token !== selected.token) {
+          releaseIdentityToken(identityFile.token);
+        }
+        setIdentityFile({ token: selected.token, name: inspected.fileName || selected.name });
+        if (inspected.derivedRecipients.length > 0) {
+          setRecipientsText((prev) => {
+            let next = prev;
+            for (const rec of inspected.derivedRecipients) {
+              next = appendUniqueRecipientLine(next, rec, `From ${inspected.fileName || selected.name}`);
+            }
+            return next;
+          });
+        }
+        setInfoNotice(
+          `Attached identity file "${inspected.fileName || selected.name}"` +
+            (inspected.derivedRecipients.length > 0
+              ? ` and added ${inspected.derivedRecipients.length} derived recipient(s).`
+              : '.')
+        );
+      } else {
+        if (identityFile?.token && identityFile.token !== selected.token) {
+          releaseIdentityToken(identityFile.token);
+        }
+        setIdentityFile({ token: selected.token, name: selected.name });
+      }
+      setPreflight(null);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to attach identity file.');
+    } finally {
+      setGeneratingKey(null);
+    }
+  };
+
+  const handleRemoveIdentityFile = () => {
+    if (identityFile?.token) {
+      releaseIdentityToken(identityFile.token);
+    }
+    setIdentityFile(null);
+    setPreflight(null);
   };
 
   useEffect(() => {
@@ -197,6 +365,7 @@ export default function MigrationWizardModal({
         vcs,
         recipients: parsedRecipients,
         hasBackupRecipientConfirmed: backupConfirmed,
+        ...(identityFile?.token ? { identityFileToken: identityFile.token } : {}),
       });
       setPreflight(res);
     } catch (err: any) {
@@ -232,7 +401,12 @@ export default function MigrationWizardModal({
         vcs,
         recipients: parsedRecipients,
         hasBackupRecipientConfirmed: backupConfirmed,
+        ...(identityFile?.token ? { identityFileToken: identityFile.token } : {}),
       });
+      if (response.result.ok && !response.result.cancelled) {
+        // Token has been promoted and released by main process on successful migration.
+        setIdentityFile(null);
+      }
       setResult(response.result);
       setCreatedVault(response.targetVault || null);
       setStep(3);
@@ -289,7 +463,7 @@ export default function MigrationWizardModal({
   return (
     <Dialog
       open={open}
-      onClose={isMigrating ? undefined : onClose}
+      onClose={isMigrating ? undefined : handleClose}
       maxWidth="md"
       fullWidth
       data-testid="migration-wizard-modal"
@@ -316,6 +490,27 @@ export default function MigrationWizardModal({
         {/* STEP 1: Source & Target */}
         {step === 0 && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Alert
+              severity="success"
+              icon={<CheckCircleIcon fontSize="small" />}
+              data-testid="migration-safety-explainer"
+            >
+              <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.25 }}>
+                Before you start — What happens to your data
+              </Typography>
+              <Typography variant="caption" component="ul" sx={{ m: 0, pl: 2, lineHeight: 1.5 }}>
+                <li>
+                  <strong>Your passwords are never deleted or overwritten:</strong> Void copies and re-encrypts into a brand-new empty folder; your existing GPG/gopass vault stays completely untouched (and preserved read-only inside Void).
+                </li>
+                <li>
+                  <strong>Your YubiKey &amp; GPG keys are never touched:</strong> Void never writes to, resets, or alters your YubiKey OpenPGP setup.
+                </li>
+                <li>
+                  <strong>Cancel anytime:</strong> Migration stages in RAM and a temporary folder that is discarded cleanly if cancelled or interrupted.
+                </li>
+              </Typography>
+            </Alert>
+
             <Alert
               severity="info"
               icon={<ShieldIcon fontSize="small" />}
@@ -396,6 +591,11 @@ export default function MigrationWizardModal({
                 label="Target Vault Format"
                 value={targetKind}
                 onChange={(e) => setTargetKind(e.target.value as 'void-native' | 'age-git')}
+                helperText={
+                  targetKind === 'void-native'
+                    ? 'Recommended: hides secret names and folder structure inside an encrypted index (index.age).'
+                    : 'Stores each secret as a standard <name>.age file for direct age CLI browsing.'
+                }
                 sx={{ flex: 2, minWidth: 240 }}
               >
                 <MenuItem value="void-native">Void Native (Age PQ — Recommended)</MenuItem>
@@ -486,6 +686,163 @@ export default function MigrationWizardModal({
         {/* STEP 2: Recipients & Pre-flight */}
         {step === 1 && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Alert
+              severity="info"
+              icon={<ShieldIcon fontSize="small" />}
+              data-testid="age-keys-explainer"
+            >
+              <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.25 }}>
+                How Age keys work
+              </Typography>
+              <Typography variant="caption" component="ul" sx={{ m: 0, pl: 2, lineHeight: 1.5 }}>
+                <li>
+                  <strong>Recipients (<code>age1pq1...</code>)</strong> are public locks — safe to list here and store in Git/jj.
+                </li>
+                <li>
+                  <strong>Primary Identity File</strong> is your private key on this machine — Void uses it to verify SHA-256 parity during migration and unlock your vault afterward.
+                </li>
+                <li>
+                  <strong>Offline Recovery Key</strong> is a second backup key stored offline (USB/safe/paper) so you are never locked out.
+                </li>
+                <li>
+                  <strong>Hardware plugins are optional:</strong> you do not need YubiKey, FIDO2, or TPM plugins to upgrade.
+                </li>
+              </Typography>
+            </Alert>
+
+            {capabilities && (!capabilities.ageAvailable || !capabilities.ageSupportsPQ) && (
+              <Alert
+                severity="warning"
+                action={
+                  <Button
+                    size="small"
+                    color="inherit"
+                    variant="outlined"
+                    disabled={installingTool !== null}
+                    startIcon={
+                      installingTool === 'age' ? (
+                        <CircularProgress size={14} />
+                      ) : (
+                        <DownloadIcon fontSize="small" />
+                      )
+                    }
+                    onClick={() => handleInstallTool('age', AGE_RELEASES_URL)}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {capabilities.ageAvailable ? 'Upgrade age' : 'Install age'}
+                  </Button>
+                }
+              >
+                <Typography variant="caption">
+                  {capabilities.ageAvailable
+                    ? `age${capabilities.ageVersion ? ` v${capabilities.ageVersion}` : ''} needs an upgrade to v1.3+ for post-quantum (age1pq1...) key generation and migration.`
+                    : 'Install age v1.3+ first to enable one-click PQ key generation and migration.'}
+                </Typography>
+              </Alert>
+            )}
+
+            <Box
+              data-testid="one-click-key-setup"
+              sx={{
+                border: '1px solid var(--color-surface-variant)',
+                borderRadius: '12px',
+                p: 1.5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1.25,
+                backgroundColor: 'rgba(103, 80, 164, 0.025)',
+              }}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                One-Click Key Setup
+              </Typography>
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  disabled={generatingKey !== null}
+                  startIcon={
+                    generatingKey === 'primary' ? (
+                      <CircularProgress size={14} color="inherit" />
+                    ) : (
+                      <KeyIcon fontSize="small" />
+                    )
+                  }
+                  onClick={() => handleGenerateKey('primary')}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
+                >
+                  Generate Primary PQ Key
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={generatingKey !== null}
+                  startIcon={
+                    generatingKey === 'recovery' ? (
+                      <CircularProgress size={14} />
+                    ) : (
+                      <ShieldIcon fontSize="small" />
+                    )
+                  }
+                  onClick={() => handleGenerateKey('recovery')}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
+                >
+                  Generate Offline Recovery Key
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={generatingKey !== null}
+                  startIcon={
+                    generatingKey === 'attach' ? (
+                      <CircularProgress size={14} />
+                    ) : (
+                      <UploadFileIcon fontSize="small" />
+                    )
+                  }
+                  onClick={handleAttachExistingIdentity}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
+                >
+                  Attach Identity File
+                </Button>
+              </Box>
+
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                {identityFile ? (
+                  <Chip
+                    size="small"
+                    color="success"
+                    variant="outlined"
+                    data-testid="attached-identity-chip"
+                    label={`Primary identity: ${identityFile.name}`}
+                    onDelete={handleRemoveIdentityFile}
+                  />
+                ) : (
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                    No primary identity file attached yet — generate one above or attach an existing key file.
+                  </Typography>
+                )}
+              </Box>
+
+              {infoNotice && (
+                <Alert severity="success" onClose={() => setInfoNotice('')} sx={{ py: 0.25 }}>
+                  <Typography variant="caption">{infoNotice}</Typography>
+                </Alert>
+              )}
+
+              {recoveryNotice && (
+                <Alert
+                  severity="warning"
+                  icon={<WarningIcon fontSize="small" />}
+                  data-testid="recovery-key-notice"
+                  onClose={() => setRecoveryNotice('')}
+                  sx={{ py: 0.25 }}
+                >
+                  <Typography variant="caption">{recoveryNotice}</Typography>
+                </Alert>
+              )}
+            </Box>
+
             <TextField
               multiline
               minRows={3}
@@ -555,25 +912,59 @@ export default function MigrationWizardModal({
                   p: 1.5,
                 }}
               >
-                {preflight.checks.map((check) => (
-                  <Alert
-                    key={check.id}
-                    severity={
-                      check.severity === 'fail'
-                        ? 'error'
-                        : check.severity === 'warn'
-                          ? 'warning'
-                          : check.severity === 'pass'
-                            ? 'success'
-                            : 'info'
-                    }
-                    sx={{ py: 0.25 }}
-                  >
-                    <Typography variant="caption" sx={{ display: 'block', fontWeight: 500 }}>
-                      {check.message}
-                    </Typography>
-                  </Alert>
-                ))}
+                {preflight.checks.map((check) => {
+                  const toolId = check.actionToolId as InstallableToolId | undefined;
+                  const fallbackUrl =
+                    toolId === 'age'
+                      ? AGE_RELEASES_URL
+                      : toolId === 'jj'
+                        ? JJ_RELEASES_URL
+                        : toolId
+                          ? PLUGIN_FALLBACK_URLS[toolId] || AGE_RELEASES_URL
+                          : AGE_RELEASES_URL;
+                  return (
+                    <Alert
+                      key={check.id}
+                      severity={
+                        check.severity === 'fail'
+                          ? 'error'
+                          : check.severity === 'warn'
+                            ? 'warning'
+                            : check.severity === 'pass'
+                              ? 'success'
+                              : 'info'
+                      }
+                      action={
+                        check.severity === 'fail' && toolId ? (
+                          <Button
+                            size="small"
+                            color="inherit"
+                            variant="outlined"
+                            disabled={installingTool !== null}
+                            startIcon={
+                              installingTool === toolId ? (
+                                <CircularProgress size={14} />
+                              ) : (
+                                <DownloadIcon fontSize="small" />
+                              )
+                            }
+                            onClick={() => handleInstallTool(toolId, fallbackUrl)}
+                            sx={{ textTransform: 'none', borderRadius: '8px', whiteSpace: 'nowrap' }}
+                          >
+                            {toolId === 'age' && capabilities?.ageAvailable
+                              ? 'Upgrade age'
+                              : `Install ${toolId}`}
+                          </Button>
+                        ) : undefined
+                      }
+                      sx={{ py: 0.25 }}
+                    >
+                      <Typography variant="caption" sx={{ display: 'block', fontWeight: 500 }}>
+                        {check.message}
+                      </Typography>
+                    </Alert>
+                  );
+                })}
               </Box>
             )}
           </Box>
@@ -680,7 +1071,7 @@ export default function MigrationWizardModal({
       <DialogActions sx={{ px: 3, pb: 2 }}>
         {step === 0 && (
           <>
-            <Button onClick={onClose} variant="outlined">
+            <Button onClick={handleClose} variant="outlined">
               Cancel
             </Button>
             <Button

@@ -313,6 +313,7 @@ export interface MigrationPreflightCheck {
   severity: 'pass' | 'warn' | 'fail' | 'info';
   message: string;
   detail?: string;
+  actionToolId?: string;
 }
 
 export interface MigrationPreflightSummary {
@@ -374,6 +375,7 @@ export interface MigrationPreflightIpcRequest {
   recipients: string[];
   hasBackupRecipientConfirmed?: boolean;
   inPlaceRequested?: boolean;
+  identityFileToken?: string;
 }
 
 export interface MigrationRunIpcRequest {
@@ -384,9 +386,35 @@ export interface MigrationRunIpcRequest {
   vcs?: VcsKind;
   recipients: string[];
   hasBackupRecipientConfirmed?: boolean;
+  identityFileToken?: string;
 }
 
 export interface MigrationRunIpcResponse {
   result: MigrationResult;
   targetVault?: VaultDescriptor;
+}
+
+export interface GenerateAgePqKeyRequest {
+  kind: 'primary' | 'recovery';
+  vaultAlias?: string;
+}
+
+export interface GenerateAgePqKeyResult {
+  ok: boolean;
+  canceled?: boolean;
+  kind: 'primary' | 'recovery';
+  recipient?: string;
+  fileName?: string;
+  fileToken?: string;
+  error?: string;
+}
+
+export interface IdentityFileInspectionResult {
+  ok: boolean;
+  fileName: string;
+  derivedRecipients: string[];
+  isPostQuantum: boolean;
+  pluginName?: string;
+  requiresInteractivePlugin?: boolean;
+  error?: string;
 }

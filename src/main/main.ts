@@ -79,9 +79,17 @@ import { AgeCryptoProvider, parseAgeRecipient } from './crypto/ageCryptoProvider
 import {
   detectAgePlugins,
   YUBIKEY_PQ_CAVEAT,
+  type AgePluginInfo,
   type AgePromptHandler,
   type AgePromptRequest,
 } from './crypto/agePlugins';
+import {
+  formatOfflineRecoveryKit,
+  formatPrimaryKeyFile,
+  generateAgePqKeypair,
+  inspectIdentityFile,
+  writeKeyFileAtomic,
+} from './crypto/ageKeygen';
 import { OpenPgpCryptoProvider } from './crypto/openpgpCryptoProvider';
 import { OpenPgpSigningProvider } from './crypto/openpgpSigningProvider';
 import {
@@ -93,6 +101,7 @@ import {
 import {
   runMigrationPreflight,
   runVaultMigration,
+  type MigrationIdentityCheckInput,
 } from './core/migrationWizard';
 import {
   buildGpgCliSuggestions,
@@ -102,6 +111,9 @@ import type {
   AccessContext,
   BrokerPolicy,
   CreateVaultOptions,
+  GenerateAgePqKeyRequest,
+  GenerateAgePqKeyResult,
+  IdentityFileInspectionResult,
   IdentityInventory,
   MigrationPreflightCheck,
   MigrationPreflightIpcRequest,
@@ -2541,6 +2553,196 @@ function setupIpcHandlers() {
     };
   });
 
+  const evaluateIdentityTokenForMigration = async (
+    identityFileToken: string | undefined,
+    recipients: RecipientInfo[],
+    plugins: AgePluginInfo[]
+  ): Promise<{ check: MigrationIdentityCheckInput; filePath?: string }> => {
+    if (!identityFileToken || typeof identityFileToken !== 'string' || !identityFileToken.trim()) {
+      return { check: { provided: false } };
+    }
+    let filePath: string;
+    try {
+      // Do NOT release the token here: the user runs preflight first and migration second.
+      filePath = fileTokenStore.resolvePath(identityFileToken.trim());
+    } catch (err) {
+      return {
+        check: {
+          provided: true,
+          readable: false,
+          error: err instanceof Error ? err.message : 'Invalid or expired identity file selection.',
+        },
+      };
+    }
+
+    if (AGE_SECRET_KEY_LINE_RE.test(filePath.trim()) || CONTROL_CHAR_LINE_RE.test(filePath)) {
+      return {
+        check: {
+          provided: true,
+          readable: false,
+          error: 'Invalid identity file path.',
+        },
+      };
+    }
+
+    const inspected = await inspectIdentityFile(filePath);
+    if (!inspected.ok) {
+      return {
+        check: {
+          provided: true,
+          fileName: inspected.fileName,
+          readable: false,
+          error: inspected.error || 'Selected identity file could not be read.',
+        },
+      };
+    }
+
+    const recipientSet = new Set(recipients.map((r) => r.id.trim().toLowerCase()));
+    const matchesTargetRecipient = inspected.derivedRecipients.some((r) =>
+      recipientSet.has(r.trim().toLowerCase())
+    );
+    const pluginInfo = inspected.pluginName
+      ? plugins.find((p) => p.name === inspected.pluginName)
+      : undefined;
+    const missingPlugin = pluginInfo && !pluginInfo.available ? pluginInfo.binary : undefined;
+    const requiresInteractivePlugin = inspected.requiresInteractivePlugin
+      ? pluginInfo?.binary || `age-plugin-${inspected.pluginName || 'hardware'}`
+      : undefined;
+
+    return {
+      filePath,
+      check: {
+        provided: true,
+        fileName: inspected.fileName,
+        readable: true,
+        derivedRecipients: inspected.derivedRecipients,
+        matchesTargetRecipient,
+        ...(missingPlugin ? { missingPlugin } : {}),
+        ...(requiresInteractivePlugin ? { requiresInteractivePlugin } : {}),
+      },
+    };
+  };
+
+  ipcMain.handle(
+    'vault:generate-age-pq-key',
+    async (event, req: GenerateAgePqKeyRequest): Promise<GenerateAgePqKeyResult> => {
+      const kind = req?.kind;
+      if (kind !== 'primary' && kind !== 'recovery') {
+        return { ok: false, kind: 'primary', error: 'Invalid key generation kind.' };
+      }
+
+      const ageInfo = await sharedAgeCryptoProvider.detectBinary(true);
+      if (!ageInfo.available || !ageInfo.supportsPQ) {
+        return {
+          ok: false,
+          kind,
+          error:
+            'age v1.3+ (with age-keygen) is required to generate post-quantum keys. Click Install/Upgrade age first.',
+        };
+      }
+
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!win) {
+        return { ok: false, kind, error: 'Unable to open save dialog without an active window.' };
+      }
+
+      const rawSlug = (req.vaultAlias || 'void')
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40);
+      const slug = rawSlug || 'void';
+
+      let generated: Awaited<ReturnType<typeof generateAgePqKeypair>>;
+      try {
+        generated = await generateAgePqKeypair();
+      } catch (err) {
+        return {
+          ok: false,
+          kind,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      try {
+        let defaultPath: string;
+        let title: string;
+        if (kind === 'primary') {
+          const keysDir = path.join(app.getPath('userData'), 'keys');
+          await fsPromises.mkdir(keysDir, { recursive: true, mode: 0o700 });
+          defaultPath = path.join(keysDir, `${slug}-primary.agekey`);
+          title = 'Save Primary Age PQ Identity Key';
+        } else {
+          defaultPath = `${slug}-offline-recovery.agekey.txt`;
+          title = 'Save Offline Recovery Key (Store on USB or Offline Backup)';
+        }
+
+        const saveResult = await dialog.showSaveDialog(win, {
+          title,
+          defaultPath,
+          filters: [{ name: 'age Key Files', extensions: ['agekey', 'txt'] }],
+        });
+
+        if (saveResult.canceled || !saveResult.filePath) {
+          return { ok: false, canceled: true, kind };
+        }
+
+        const content =
+          kind === 'primary'
+            ? formatPrimaryKeyFile({
+                recipient: generated.recipient,
+                secretKey: generated.secretKey,
+                vaultAlias: slug,
+                createdAt: generated.createdAt,
+              })
+            : formatOfflineRecoveryKit({
+                recipient: generated.recipient,
+                secretKey: generated.secretKey,
+                vaultAlias: slug,
+                createdAt: generated.createdAt,
+              });
+
+        await writeKeyFileAtomic(saveResult.filePath, content);
+
+        if (kind === 'primary') {
+          const tokenInfo = fileTokenStore.registerFile(saveResult.filePath);
+          return {
+            ok: true,
+            kind,
+            recipient: generated.recipient,
+            fileName: tokenInfo.name,
+            fileToken: tokenInfo.token,
+          };
+        }
+
+        return {
+          ok: true,
+          kind,
+          recipient: generated.recipient,
+          fileName: path.basename(saveResult.filePath),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          kind,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        generated.secretKey = '';
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'vault:inspect-identity-token',
+    async (_, token: string): Promise<IdentityFileInspectionResult> => {
+      assertNonEmptyString(token, 'token');
+      // Do NOT release the token here; the caller still needs it for preflight and migration.
+      const filePath = fileTokenStore.resolvePath(token);
+      return inspectIdentityFile(filePath);
+    }
+  );
+
   ipcMain.handle('vault:migration-preflight', async (_, req: MigrationPreflightIpcRequest) => {
     const source = vaultRegistry.get(req.sourceVaultId);
     const sourceDesc = findVaultDescriptor(req.sourceVaultId);
@@ -2565,6 +2767,16 @@ function setupIpcHandlers() {
       }
     }
 
+    const [ageInfo, plugins] = await Promise.all([
+      sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
+      detectAgePlugins().catch(() => [] as AgePluginInfo[]),
+    ]);
+    const { check: identityCheck } = await evaluateIdentityTokenForMigration(
+      req.identityFileToken,
+      parsedRecipients,
+      plugins
+    );
+
     const summary = await runMigrationPreflight({
       source,
       sourcePath: sourceDesc?.path,
@@ -2574,6 +2786,13 @@ function setupIpcHandlers() {
       recipients: parsedRecipients,
       hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
       inPlaceRequested: req.inPlaceRequested,
+      ageStatus: {
+        available: ageInfo.available,
+        ...('version' in ageInfo && ageInfo.version ? { version: ageInfo.version } : {}),
+        supportsPQ: ageInfo.supportsPQ,
+        plugins,
+      },
+      identityCheck,
     });
 
     if (invalidLines.length > 0) {
@@ -2607,6 +2826,13 @@ function setupIpcHandlers() {
 
     const targetPath = assertApprovedVaultDirectory(rawTargetPath);
     const recipients = parseRecipientStrings(req.recipients || []);
+    const [ageInfo, plugins] = await Promise.all([
+      sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
+      detectAgePlugins().catch(() => [] as AgePluginInfo[]),
+    ]);
+    const { check: identityCheck, filePath: identityFilePath } =
+      await evaluateIdentityTokenForMigration(req.identityFileToken, recipients, plugins);
+
     const preflight = await runMigrationPreflight({
       source,
       sourcePath: sourceDesc?.path,
@@ -2615,15 +2841,21 @@ function setupIpcHandlers() {
       preferredVcs: req.vcs,
       recipients,
       hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
+      ageStatus: {
+        available: ageInfo.available,
+        ...('version' in ageInfo && ageInfo.version ? { version: ageInfo.version } : {}),
+        supportsPQ: ageInfo.supportsPQ,
+        plugins,
+      },
+      identityCheck,
     });
     if (!preflight.ok) {
       throw new Error(preflight.blockers.join(' '));
     }
 
-    const ageInfo = await sharedAgeCryptoProvider.detectBinary(true);
-    if (!ageInfo.available) {
+    if (!identityFilePath) {
       throw new Error(
-        'The `age` CLI binary is required to run migration. Install age (v1.3+ recommended for PQ support) and try again.'
+        'A primary decryption identity file is required to verify SHA-256 parity during migration.'
       );
     }
 
@@ -2632,11 +2864,14 @@ function setupIpcHandlers() {
     await fsPromises.mkdir(stagingPath, { recursive: true });
     const vcsAdapter = await createVcsSyncAdapter({ preferredVcs: req.vcs });
     const resolvedVcs = vcsAdapter.kind;
+    const identityConfig = { identityPaths: [identityFilePath] };
 
     let stagingBackend;
     if (targetKind === 'age-git') {
       const recipientsPath = path.join(stagingPath, AGE_RECIPIENTS_FILENAME);
-      const ageProvider = createVaultAgeProvider(undefined, { recipientsFilePath: recipientsPath });
+      const ageProvider = createVaultAgeProvider(identityConfig, {
+        recipientsFilePath: recipientsPath,
+      });
       await ageProvider.writeRecipients(recipientsPath, recipients);
       const ageBackend = new AgeGitBackend({
         id: targetVaultId,
@@ -2653,7 +2888,7 @@ function setupIpcHandlers() {
       const nativeBackend = new VoidNativeBackend({
         id: targetVaultId,
         repoPath: stagingPath,
-        cryptoProvider: createVaultAgeProvider(),
+        cryptoProvider: createVaultAgeProvider(identityConfig),
         vcsAdapter,
         fallbackVcsAdapter: new GitSyncAdapter(),
         preferredVcs: resolvedVcs,
@@ -2704,6 +2939,7 @@ function setupIpcHandlers() {
           path: targetPath,
           isDefault: false,
           vcs: resolvedVcs,
+          identityPaths: [identityFilePath],
         };
 
         // Mark original source vault read-only without modifying its contents or switching default yet.
@@ -2731,8 +2967,13 @@ function setupIpcHandlers() {
           isDefault: false,
           vcs: resolvedVcs,
           path: targetPath,
+          identityFileNames: getIdentityFileNames(newTargetConfig),
         });
         persistVaultConfigs(updatedConfigs);
+
+        if (req.identityFileToken) {
+          fileTokenStore.release(req.identityFileToken);
+        }
 
         return {
           result,

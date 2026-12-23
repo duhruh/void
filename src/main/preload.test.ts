@@ -401,4 +401,21 @@ describe('Preload Bridge', () => {
     unsub();
     expect(ipcRenderer.removeListener).toHaveBeenCalledWith('void-drop:changed', expect.any(Function));
   });
+
+  it('should route vault generateAgePqKey and inspectIdentityToken to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const vaultExposed = mockCalls.find(call => call[0] === 'vault')?.[1] as any;
+    expect(vaultExposed).toBeDefined();
+
+    await vaultExposed.generateAgePqKey({ kind: 'primary', vaultAlias: 'personal-pq' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:generate-age-pq-key', {
+      kind: 'primary',
+      vaultAlias: 'personal-pq',
+    });
+
+    await vaultExposed.inspectIdentityToken('tok-abc');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:inspect-identity-token', 'tok-abc');
+  });
 });
