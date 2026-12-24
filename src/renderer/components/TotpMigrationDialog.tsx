@@ -105,6 +105,8 @@ export default function TotpMigrationDialog({
   const [batchProgressText, setBatchProgressText] = useState('');
   const [importing, setImporting] = useState(false);
   const [importSuccess, setImportSuccess] = useState('');
+  const [decodingQr, setDecodingQr] = useState(false);
+  const [dragOverQr, setDragOverQr] = useState(false);
 
   // Webcam state for Import tab
   const [scanning, setScanning] = useState(false);
@@ -328,15 +330,31 @@ export default function TotpMigrationDialog({
   );
 
   const handleImageBlob = async (blob: Blob) => {
+    setDecodingQr(true);
+    setImportError('');
     try {
       const decoded = await decodeQrFromImageBlob(blob);
       if (!decoded) {
-        setImportError('No QR code detected in the image.');
+        setImportError(
+          'No QR code detected in the image. Try cropping closer to the QR code or ensuring it is in focus.'
+        );
         return;
       }
       await ingestUri(decoded);
     } catch (err: any) {
       setImportError(err?.message || 'Failed to decode QR image.');
+    } finally {
+      setDecodingQr(false);
+    }
+  };
+
+  const handleDropQr = async (e: React.DragEvent) => {
+    if (tab !== 'import') return;
+    e.preventDefault();
+    setDragOverQr(false);
+    const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
+    if (file) {
+      await handleImageBlob(file);
     }
   };
 
@@ -535,9 +553,27 @@ export default function TotpMigrationDialog({
         </Tabs>
 
         {tab === 'import' && (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <Box
+            onDragOver={(e) => {
+              if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
+                e.preventDefault();
+                setDragOverQr(true);
+              }
+            }}
+            onDragLeave={() => setDragOverQr(false)}
+            onDrop={(e) => void handleDropQr(e)}
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              borderRadius: '10px',
+              outline: dragOverQr ? '2px dashed var(--color-primary)' : 'none',
+              outlineOffset: '4px',
+              backgroundColor: dragOverQr ? 'rgba(103, 80, 164, 0.06)' : 'transparent',
+            }}
+          >
             <Typography variant="body2" color="text.secondary">
-              In Google Authenticator, open <strong>Transfer accounts → Export accounts</strong>, then scan the QR code(s) with your webcam, upload/paste a screenshot, or paste the <code>otpauth-migration://</code> URI.
+              In Google Authenticator, open <strong>Transfer accounts → Export accounts</strong>, then scan the QR code(s) with your webcam, upload/drop/paste a screenshot, or paste the <code>otpauth-migration://</code> URI.
             </Typography>
 
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -553,11 +589,12 @@ export default function TotpMigrationDialog({
               <Button
                 variant="outlined"
                 size="small"
-                startIcon={<UploadFileIcon />}
+                disabled={decodingQr}
+                startIcon={decodingQr ? <CircularProgress size={16} /> : <UploadFileIcon />}
                 onClick={() => fileInputRef.current?.click()}
                 sx={{ textTransform: 'none' }}
               >
-                Upload QR Image
+                {decodingQr ? 'Scanning Image…' : 'Upload QR Image'}
               </Button>
               <input
                 ref={fileInputRef}

@@ -222,6 +222,8 @@ declare global {
       generateQr(text: string): Promise<string>;
       decodeMigration(uri: string): Promise<DecodedMigrationBatch>;
       encodeMigration(uris: string[]): Promise<EncodedMigrationResult>;
+      decodeQrImage?(imageBase64: string): Promise<string | null>;
+      decodeQrRgba?(data: Uint8Array, width: number, height: number): Promise<string | null>;
       copyCodeForSecret(
         secretPath: string,
         vaultId?: string

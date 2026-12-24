@@ -70,6 +70,13 @@ describe('Preload Bridge', () => {
 
     await totpExposed.copyCodeForSecret('work/github', 'vault-1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:copy-for-secret', 'work/github', 'vault-1');
+
+    await totpExposed.decodeQrImage('ZmFrZQ==');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-qr-image', 'ZmFrZQ==');
+
+    const rgba = new Uint8Array([255, 255, 255, 255]);
+    await totpExposed.decodeQrRgba(rgba, 1, 1);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-qr-rgba', { data: rgba, width: 1, height: 1 });
   });
 
   it('should route expanded window.vault methods (including copyField) to ipcRenderer.invoke', async () => {
