@@ -38,7 +38,8 @@ describe('UpdateSplash Component', () => {
     });
 
     expect(screen.getByTestId('update-splash')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-variant', 'integrated');
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-variant', 'aurora-tide');
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-tone', 'spectral');
     expect(screen.getByText('v1.1.6')).toBeInTheDocument();
     expect(screen.getByText('Loading Void...')).toBeInTheDocument();
     expect(screen.queryByText('Checking for updates...')).not.toBeInTheDocument();
@@ -55,13 +56,16 @@ describe('UpdateSplash Component', () => {
     expect(screen.queryByText('Checking for updates...')).not.toBeInTheDocument();
   });
 
-  it('renders checking state with Void wordmark and version pill', async () => {
+  it('renders checking state with Void singularity mascot and version pill', async () => {
     await act(async () => {
       render(<UpdateSplash isDarkMode={true} config={{ theme: { mode: 'dark', seasonal_effects: 'off' } } as any} />);
     });
 
     expect(screen.getByTestId('update-splash')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-animated', 'true');
+    const mascot = screen.getByRole('img', { name: 'Void' });
+    expect(mascot).toHaveAttribute('data-variant', 'aurora-tide');
+    expect(mascot).toHaveAttribute('data-speed', 'crisp');
+    expect(mascot).toHaveAttribute('data-tone', 'spectral');
     expect(screen.getByText('v1.1.6')).toBeInTheDocument();
     expect(screen.getByText('Checking for updates...')).toBeInTheDocument();
   });
@@ -109,6 +113,7 @@ describe('UpdateSplash Component', () => {
       });
     });
     expect(screen.getByText('Update ready — preparing restart...')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-speed', 'calm');
     expect(screen.queryByTestId('splash-progress-bar')).not.toBeInTheDocument();
     expect(screen.getByTestId('splash-progress-complete')).toBeInTheDocument();
 
@@ -131,6 +136,7 @@ describe('UpdateSplash Component', () => {
       });
     });
     expect(screen.getByText('Opening your vault...')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-speed', 'calm');
 
     await act(async () => {
       statusListener?.({
@@ -140,6 +146,7 @@ describe('UpdateSplash Component', () => {
       });
     });
     expect(screen.getByText('Offline — opening your vault...')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-tone', 'alert');
   });
 
   it('shows version transition and animated loading bar during installing and post-update messages', async () => {
