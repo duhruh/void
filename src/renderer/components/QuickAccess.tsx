@@ -18,6 +18,7 @@ import {
   parseQuickAccessCommand,
 } from '../utils/quickCreate';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+import { resolveAmbientState } from '../utils/ambientState';
 
 const matchesShortcut = (e: React.KeyboardEvent, shortcutStr: string): boolean => {
   if (!shortcutStr) return false;
@@ -423,6 +424,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     }
   }, [selectedIndex]);
 
+  const ambientState = resolveAmbientState({ aiActive: isCreatingInstant });
+
   return (
     <Box
       sx={{
@@ -437,7 +440,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       }}
     >
       <Paper
-        className="glass-panel animate-fade-in"
+        data-ambient-state={ambientState}
+        className="glass-panel ambient-surface specular-edge animate-fade-in"
         elevation={3}
         sx={{
           width: '100%',

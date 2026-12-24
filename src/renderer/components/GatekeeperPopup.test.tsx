@@ -438,4 +438,68 @@ describe('GatekeeperPopup Component', () => {
       decision: 'approved_once',
     });
   });
+
+  it('maps Gatekeeper modes to functional ambient states without green card glow', async () => {
+    render(<GatekeeperPopup config={mockConfig} />);
+
+    // Biometric stays calm idle (emerald reserved strictly for badges/checkmarks)
+    await emit({
+      id: 'bio-ambient',
+      mode: 'biometric',
+      payload: {
+        mechanism: 'windows-hello',
+        reason: 'Unlock vault',
+      },
+    });
+    expect(screen.getByTestId('gatekeeper-card-biometric')).toHaveAttribute(
+      'data-ambient-state',
+      'idle'
+    );
+
+    // Verified scoped agent consent uses calm agent-lease edge state
+    await emit({
+      id: 'agent-lease-ambient',
+      mode: 'agent-consent',
+      caller: {
+        pid: 1234,
+        processName: 'void-broker',
+        executablePath: '/usr/bin/void-broker',
+        verified: true,
+        transport: 'unix-socket',
+      },
+      payload: {
+        targetHandle: 'void://dev/api-key',
+        allowedHosts: ['api.example.com'],
+        injectMode: 'http_header',
+        requestedTtlSeconds: 300,
+      },
+    });
+    expect(screen.getByTestId('gatekeeper-card-agent-consent')).toHaveAttribute(
+      'data-ambient-state',
+      'agent-lease'
+    );
+
+    // Break-glass raw lease or unverified caller escalates to firewall-alert amber-coral glow
+    await emit({
+      id: 'agent-alert-ambient',
+      mode: 'agent-consent',
+      caller: {
+        pid: 5678,
+        processName: 'unknown-proc',
+        executablePath: '/tmp/unknown',
+        verified: false,
+        transport: 'unix-socket',
+      },
+      payload: {
+        targetHandle: 'void://prod/root-key',
+        allowedHosts: ['*'],
+        injectMode: 'raw_lease',
+        requestedTtlSeconds: 60,
+      },
+    });
+    expect(screen.getByTestId('gatekeeper-card-agent-consent')).toHaveAttribute(
+      'data-ambient-state',
+      'firewall-alert'
+    );
+  });
 });

@@ -196,4 +196,77 @@ describe('App component router', () => {
     // Cleanup hash
     window.location.hash = '';
   });
+
+  it('applies Obsidian Dark theme class, idle ambient state, and custom HSL seed accent', async () => {
+    window.config.loadConfig = vi.fn().mockResolvedValue({
+      version: '1.0.0',
+      application: {
+        start_at_login: false,
+        hide_on_blur: true,
+        clipboard_purge_delay_seconds: 45,
+        global_hotkey: 'Ctrl+Shift+P',
+        show_dashboard_on_startup: true,
+      },
+      gopass_core: {
+        executable_path: 'gopass',
+        auto_sync_on_write: true,
+        default_store: 'root',
+      },
+      theme: {
+        mode: 'dark',
+        profile: 'custom',
+        allow_dynamic_system_accent: true,
+        custom_profile_seed: {
+          light: { seed_color: '#6750A4', tokens: {} },
+          dark: { seed_color: 'hsl(204, 94%, 64%)', tokens: {} },
+        },
+      },
+    });
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    expect(document.documentElement).toHaveClass('theme-dark');
+    expect(document.documentElement).toHaveAttribute('data-ambient-state', 'idle');
+    expect(document.documentElement.style.getPropertyValue('--color-accent-seed')).toBe(
+      'hsl(204, 94%, 64%)'
+    );
+  });
+
+  it('clears custom accent override when using default Alabaster Light seed', async () => {
+    document.documentElement.style.setProperty('--color-accent-seed', 'hsl(12, 90%, 60%)');
+    window.config.loadConfig = vi.fn().mockResolvedValue({
+      version: '1.0.0',
+      application: {
+        start_at_login: false,
+        hide_on_blur: true,
+        clipboard_purge_delay_seconds: 45,
+        global_hotkey: 'Ctrl+Shift+P',
+        show_dashboard_on_startup: true,
+      },
+      gopass_core: {
+        executable_path: 'gopass',
+        auto_sync_on_write: true,
+        default_store: 'root',
+      },
+      theme: {
+        mode: 'light',
+        profile: 'custom',
+        allow_dynamic_system_accent: true,
+        custom_profile_seed: {
+          light: { seed_color: '#6750A4', tokens: {} },
+          dark: { seed_color: '#D0BCFF', tokens: {} },
+        },
+      },
+    });
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    expect(document.documentElement).toHaveClass('theme-light');
+    expect(document.documentElement).toHaveAttribute('data-ambient-state', 'idle');
+    expect(document.documentElement.style.getPropertyValue('--color-accent-seed')).toBe('');
+  });
 });

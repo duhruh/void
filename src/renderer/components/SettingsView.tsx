@@ -117,8 +117,9 @@ const CATEGORIES: Array<{
 const CARD_SX = {
   p: 2.5,
   borderRadius: '16px',
-  border: '1px solid var(--color-surface-variant)',
-  backgroundColor: 'rgba(103, 80, 164, 0.025)',
+  border: '1px solid var(--specular-edge)',
+  backgroundColor: 'var(--color-surface)',
+  boxShadow: 'var(--specular-edge-highlight)',
   display: 'flex',
   flexDirection: 'column',
   gap: 1.5,
@@ -575,10 +576,10 @@ export default function SettingsView({
         sx={{
           width: '240px',
           flexShrink: 0,
-          borderRight: '1px solid var(--color-surface-variant)',
+          borderRight: '1px solid var(--specular-edge)',
           display: 'flex',
           flexDirection: 'column',
-          backgroundColor: isDarkMode ? 'rgba(30, 27, 36, 0.4)' : 'rgba(254, 247, 255, 0.4)',
+          backgroundColor: 'var(--color-titlebar-bg)',
         }}
       >
         <Box sx={{ p: '16px 16px 12px 16px', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
@@ -630,7 +631,7 @@ export default function SettingsView({
                   '&:hover': {
                     backgroundColor: isSelected
                       ? 'var(--color-primary-container)'
-                      : 'rgba(103, 80, 164, 0.08)',
+                      : 'var(--glass-hover-bg)',
                   },
                 }}
               >
