@@ -1,6 +1,6 @@
 {
   "name": "void-desktop",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Void - A beautiful, themed GUI wrapper for the gopass CLI",
   "main": "dist-electron/main/main.js",
   "bin": {
