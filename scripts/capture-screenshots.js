@@ -252,7 +252,10 @@ async function capture() {
             expiresAt: mockNow + 3000000,
             url: 'https://duhruh.me/void/drop.html#void-52b64-default-rtdb.firebaseio.com.session-active-1.aeskey',
             status: 'pending',
-            gpgSign: true,
+            envelopeVersion: 3,
+            recipientEncryptionMode: 'age-pq',
+            signatureAlgorithm: 'ed25519-ssh',
+            gpgSign: false,
             maxAccess: 1,
             accessCount: 0,
           },
@@ -263,6 +266,44 @@ async function capture() {
         remove: () => Promise.resolve(true),
         clear: () => Promise.resolve(0),
         getFileBytesBase64: () => Promise.resolve(null),
+        encryptForRecipient: () => Promise.resolve({
+          mode: 'age-pq',
+          ciphertextBase64: 'YWJj',
+          isPostQuantum: true,
+          extension: '.age',
+        }),
+        signOpenPgp: () => Promise.resolve({
+          algorithm: 'openpgp',
+          signature: '-----BEGIN PGP SIGNATURE-----\nMOCK\n-----END PGP SIGNATURE-----',
+          armored: true,
+          createdAt: mockNow,
+        }),
+        listSigningIdentities: () => Promise.resolve({
+          identities: [
+            {
+              id: 'void-local:mock',
+              label: 'Void Local Signing Key',
+              algorithm: 'ed25519-ssh',
+              fingerprint: 'SHA256:mockfingerprint',
+              publicKeyOpenSsh: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMOCK void@local',
+              hardwareBacked: false,
+              source: 'void-local',
+            },
+          ],
+          algorithms: [
+            { algorithm: 'ed25519-ssh', label: 'Ed25519 / SSH-Sig', available: true },
+            { algorithm: 'openpgp', label: 'OpenPGP (Legacy)', available: true },
+            { algorithm: 'ml-dsa', label: 'ML-DSA (FIPS 204)', available: false },
+          ],
+        }),
+        signPayload: () => Promise.resolve({
+          algorithm: 'ed25519-ssh',
+          signature: 'AAAA',
+          publicKeyBase64: 'AAAA',
+          keyFingerprint: 'SHA256:mockfingerprint',
+          hardwareBacked: false,
+          signedAt: mockNow,
+        }),
         onChanged: () => () => {},
       };
 
@@ -863,7 +904,7 @@ async function capture() {
     await mockApis(pageSplash, {
       updateStatus: {
         phase: 'downloading',
-        currentVersion: '1.7.0',
+        currentVersion: '1.8.0',
         targetVersion: pkgVersion,
         progress: 68,
         message: `Downloading Void v${pkgVersion}...`,

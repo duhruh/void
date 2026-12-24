@@ -747,8 +747,8 @@
         </div>
         <div class="feature-card">
           <div class="feature-icon">🌌</div>
-          <h3>Void Drop (P2P Sharing)</h3>
-          <p>Stream volatile text or binary data directly from memory via hardened WebRTC v2 E2E encrypted channels. Configure download limits, GPG signing/encryption, TTLs, and run built-in diagnostics.</p>
+          <h3>Void Drop v2 (P2P Sharing)</h3>
+          <p>Stream volatile text or binary data from RAM over WebRTC using <strong>Envelope v3</strong>: <code>AES-256-GCM</code> + <code>SHA-256</code> integrity, optional <code>age</code>/<code>age1pq1...</code> PQ recipient encryption, browser-verifiable Ed25519/SSH-Sig signatures, offline SVG QR codes, and a self-hostable signaling relay.</p>
         </div>
         <div class="feature-card">
           <div class="feature-icon">🚀</div>
@@ -805,8 +805,8 @@
             <img src="assets/void-drop.png" alt="Void Drop P2P Sharing" class="showcase-img">
           </div>
           <div class="showcase-details">
-            <h3>Void Drop E2E P2P Sharing</h3>
-            <p>Share text or files securely using peer-to-peer WebRTC connections. Set download limits, GPG signatures, and custom expiry durations. Active drops are listed dynamically, showing live connected counts and remaining lifespans, leaving zero trace on external servers.</p>
+            <h3>Void Drop v2 — Envelope v3 &amp; PQ-Ready</h3>
+            <p>Share text or files securely over peer-to-peer WebRTC with decoupled <code>AES-256-GCM</code> + <code>SHA-256</code> integrity, optional <code>age</code>/<code>age1pq1...</code> post-quantum recipient encryption, native WebCrypto Ed25519/SSH-Sig verification (zero OpenPGP.js bundle), offline SVG QR handoff, Quick 5-Min Preset, and optional self-hosted signaling. <a href="https://github.com/duhruh/void/blob/main/contrib/signaling/README.md">Self-hosted relay docs →</a></p>
           </div>
         </div>
 
@@ -1021,6 +1021,9 @@
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Agent Credential Broker (<code>void-run</code> &amp; <code>void-mcp</code>)</h4>
         <p>Enable brokering on individual secrets directly from the Dashboard inspector, then run commands with <code>void-run --secret API_KEY=void://vault/entry -- &lt;cmd&gt;</code> or register <code>void-mcp</code> in your MCP client. Requests flow exclusively over Void's authenticated Gatekeeper IPC with host allowlisting, redirect verification, and multi-encoding secret scrubbing. See the <a href="https://github.com/duhruh/void/blob/main/docs/agent-broker.md">Agent Broker documentation</a> for setup examples.</p>
 
+        <h4 style="margin-bottom: 12px; margin-top: 24px;">Self-Hostable Void Drop Signaling</h4>
+        <p>Run your own stateless, zero-dependency WebRTC signaling relay via Node 20+ or Docker and switch between Default and Self-Hosted profiles under <strong>Settings &rarr; Security</strong> with live latency diagnostics and custom STUN/TURN support. See the <a href="https://github.com/duhruh/void/blob/main/contrib/signaling/README.md">Signaling Relay README</a> for setup instructions.</p>
+
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Gatekeeper &amp; Pinentry</h4>
         <p>Void automatically provisions <code>pinentry-void</code> and <code>void-gatekeeper-ipc</code> over OS-native authenticated IPC (Windows Named Pipes with current-user SID DACLs and Unix Domain Sockets with peer UID verification) and configures <code>gpg-agent.conf</code> with rollback validation. Review all access events anytime in the Dashboard <strong>Activity Log</strong> view. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for bridge architecture and fallback details.</p>
 
@@ -1088,6 +1091,7 @@
       <div class="footer-links">
         <a href="https://github.com/duhruh/void">GitHub Repository</a>
         <a href="https://github.com/duhruh/void/blob/main/docs/agent-broker.md">Agent Broker</a>
+        <a href="https://github.com/duhruh/void/blob/main/contrib/signaling/README.md">Signaling Relay</a>
         <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry</a>
         <a href="https://github.com/gopasspw/gopass">gopass Project</a>
         <a href="#features">Features</a>
