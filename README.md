@@ -6,8 +6,6 @@
   </picture>
 </p>
 
-<h1 align="center">Void</h1>
-
 <p align="center">
   <strong>A premium, secure, elegant cross-platform GUI wrapper for the <a href="https://github.com/gopasspw/gopass">gopass</a> CLI.</strong>
 </p>
