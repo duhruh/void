@@ -60,6 +60,9 @@ import {
 } from '../utils/secretPaths';
 import type { UpdateStatus } from '../../main/updater';
 import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
+import TotpCard from './TotpCard';
+import TotpMigrationDialog from './TotpMigrationDialog';
+import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { detectFileMimeType } from '../utils/mimeType';
 import { buildVoidDropUrl, resolveActiveSignalingConfig } from '../utils/voidDropSignaling';
@@ -189,6 +192,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
   const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'audit' | 'settings' | 'developer'>('vault');
+  const [totpMigrationOpen, setTotpMigrationOpen] = useState(false);
   const [voidDropPrefill, setVoidDropPrefill] = useState<VoidDropPrefillRequest | null>(null);
   const [developerCategory, setDeveloperCategory] = useState<DeveloperCategory>('debug');
   const [seasonalIdleOverride, setSeasonalIdleOverride] = useState<number | null>(null);
@@ -610,7 +614,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setSecretQuery('');
         setFolderQuery('');
         if (!isEditingRef.current && !isCreatingNewRef.current) {
-          setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+          setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
           setSelectedSecretPath(null);
           setNewSecretPath('');
         }
@@ -899,6 +903,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           password: entry.secret,
           metadata: entry.metadata || {},
           rawBody: entry.body || '',
+          ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
         });
         setShowPassword(false);
       } else if (window.gopass) {
@@ -937,6 +942,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       password: '',
       metadata: { username: '' },
       rawBody: '',
+      totpUri: undefined,
     });
     setShowPassword(true);
   };
@@ -1307,6 +1313,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             secret: activeSecret.password,
             metadata: activeSecret.metadata,
             body: activeSecret.rawBody,
+            ...(activeSecret.totpUri ? { totpUri: activeSecret.totpUri } : {}),
           });
         }
       } else if (window.gopass) {
@@ -1318,7 +1325,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             finalPath,
             activeSecret.password,
             activeSecret.metadata,
-            activeSecret.rawBody
+            activeSecret.rawBody,
+            activeSecret.totpUri
           );
         }
       } else {
@@ -1434,7 +1442,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           }
           if (selectedSecretPath === pathToDelete) {
             setSelectedSecretPath(null);
-            setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+            setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
           }
           setSelectedSecretPaths((prev) => {
             if (!prev.has(pathToDelete)) return prev;
@@ -2143,6 +2151,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 </option>
               ))}
           </TextField>
+          <Tooltip title="Google Authenticator Sync (Import / Export TOTP)">
+            <IconButton
+              size="small"
+              aria-label="Google Authenticator Sync"
+              onClick={() => setTotpMigrationOpen(true)}
+              sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '8px', p: '6px' }}
+            >
+              <QrCodeIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
           <Tooltip title="Manage Mounts / Stores">
             <IconButton 
               size="small" 
@@ -2543,7 +2561,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     setLastClickedSecret(s);
                     if (selectedSecretPath === s) {
                       setSelectedSecretPath(null);
-                      setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+                      setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
                     } else {
                       selectSecret(s);
                     }
@@ -2861,6 +2879,23 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     </Box>
                   )}
                 </Box>
+
+                {/* TOTP Block */}
+                <TotpCard
+                  totpUri={activeSecret.totpUri}
+                  isEditing={isEditing}
+                  defaultIssuer={
+                    (isCreatingNew ? newSecretPath : selectedSecretPath || '').split('/').pop() || undefined
+                  }
+                  defaultAccount={
+                    activeSecret.metadata['username'] ||
+                    activeSecret.metadata['login'] ||
+                    activeSecret.metadata['user'] ||
+                    undefined
+                  }
+                  onChange={(newUri) => setActiveSecret((prev) => ({ ...prev, totpUri: newUri }))}
+                  onCopyFeedback={(msg) => showToast(msg)}
+                />
 
                 {/* Metadata Fields */}
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -3238,6 +3273,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           About
         </MenuItem>
       </Menu>
+
+      {/* GOOGLE AUTHENTICATOR TOTP TRANSFER DIALOG */}
+      <TotpMigrationDialog
+        open={totpMigrationOpen}
+        onClose={() => setTotpMigrationOpen(false)}
+        secrets={secrets}
+        selectedSecretPath={selectedSecretPath}
+        activeVault={dataSourceVault}
+        secretIdByPath={secretIdByPath}
+        onImported={() => loadSecretsList()}
+      />
 
       {/* MULTI-VAULT MANAGER DIALOG */}
       <VaultManagerDialog

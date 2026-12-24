@@ -283,6 +283,26 @@ describe('QuickAccess Component', () => {
     expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'totp');
   });
 
+  it('keeps QuickAccess open and shows inline error when Alt+O copyField returns copied=false', async () => {
+    window.vault = {
+      copyField: vi.fn().mockResolvedValue({ ok: true, copied: false }),
+    };
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'o', code: 'KeyO', altKey: true });
+    });
+
+    expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'totp');
+    expect(window.windowControl.hideQuickAccess).not.toHaveBeenCalled();
+    expect(await screen.findByText(/No TOTP configured/i)).toBeInTheDocument();
+  });
+
   it('falls back to window.clipboard.writeText with secret flag when window.vault is absent', async () => {
     window.clipboard = {
       writeText: vi.fn().mockResolvedValue(undefined),

@@ -58,7 +58,8 @@ export interface GopassBackendDeps {
     secretPath: string,
     password: string,
     metadata?: Record<string, string>,
-    rawBody?: string
+    rawBody?: string,
+    totpUri?: string
   ) => Promise<void>;
   deleteSecret: (secretPath: string) => Promise<void>;
   moveSecret: (fromPath: string, toPath: string, force?: boolean) => Promise<void>;
@@ -330,13 +331,18 @@ export class GopassBackend implements VaultBackend {
       secret: data.password,
       metadata: { ...data.metadata },
       body: data.rawBody,
+      ...(data.totpUri ? { totpUri: data.totpUri } : {}),
     };
   }
 
   async put(entry: VaultEntry, _ctx: AccessContext): Promise<void> {
     const targetId = entry.path || entry.id;
     const fullPath = this.toFullPath(targetId);
-    await this.deps.insertSecret(fullPath, entry.secret, entry.metadata, entry.body);
+    if (entry.totpUri !== undefined) {
+      await this.deps.insertSecret(fullPath, entry.secret, entry.metadata, entry.body, entry.totpUri);
+    } else {
+      await this.deps.insertSecret(fullPath, entry.secret, entry.metadata, entry.body);
+    }
     this.cachedSummaries = null;
   }
 
