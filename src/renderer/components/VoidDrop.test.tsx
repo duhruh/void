@@ -986,4 +986,225 @@ describe('VoidDrop Component', () => {
       );
     });
   });
+
+  it('shows standing-wave scanning indicator and amber-coral review panel when pre-flight scan detects secrets', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    let resolveScan: ((val: any) => void) | null = null;
+    const rawSecret = 'ghp_1234567890abcdefghijklmnopqrstuv';
+    (window as any).voidDrop.preflightScan = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveScan = resolve;
+        })
+    );
+    (window as any).voidDrop.preflightApplyRedaction = vi.fn();
+    (window as any).voidDrop.preflightClear = vi.fn().mockResolvedValue(true);
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: `Token: ${rawSecret}` } });
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    expect(await screen.findByTestId('preflight-scanning-indicator')).toBeInTheDocument();
+    expect(window.voidDrop?.upsert).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveScan?.({
+        scanId: 'scan-1',
+        hasFindings: true,
+        canRedactInPlace: true,
+        scannedBytes: 42,
+        findings: [
+          {
+            id: 'finding-1',
+            type: 'vault_secret',
+            handle: 'void://work/github',
+            source: 'vault-fingerprint',
+            confidence: 1,
+            maskedPreview: '{{VOID_REDACTED}}',
+          },
+          {
+            id: 'finding-2',
+            type: 'github_token',
+            source: 'deterministic',
+            confidence: 0.98,
+            maskedPreview: 'ghp_••••••',
+          },
+        ],
+      });
+    });
+
+    const panel = await screen.findByTestId('preflight-review-panel');
+    expect(panel).toHaveAttribute('data-ambient-state', 'firewall-alert');
+    expect(panel).toHaveTextContent('Vault Secret');
+    expect(panel).toHaveTextContent('void://work/github');
+    expect(panel).toHaveTextContent('GitHub Token');
+    expect(panel).toHaveTextContent('ghp_••••••');
+    expect(panel).toHaveTextContent('{{VOID_REDACTED}}');
+    expect(panel.textContent).not.toContain(rawSecret);
+    expect(window.voidDrop?.upsert).not.toHaveBeenCalled();
+  });
+
+  it('applies redacted RAM-only copy on Redact Before Sending without modifying the source vault', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const rawSecret = 'ghp_1234567890abcdefghijklmnopqrstuv';
+    (window as any).voidDrop.preflightScan = vi.fn().mockResolvedValue({
+      scanId: 'scan-redact-1',
+      hasFindings: true,
+      canRedactInPlace: true,
+      scannedBytes: 42,
+      findings: [
+        {
+          id: 'finding-1',
+          type: 'github_token',
+          source: 'deterministic',
+          confidence: 0.98,
+          maskedPreview: 'ghp_••••••',
+        },
+      ],
+    });
+    (window as any).voidDrop.preflightApplyRedaction = vi.fn().mockResolvedValue({
+      text: 'Token: {{VOID_REDACTED_1}}',
+      redactedCount: 1,
+    });
+    (window as any).voidDrop.preflightClear = vi.fn().mockResolvedValue(true);
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: `Token: ${rawSecret}` } });
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    expect(await screen.findByTestId('preflight-review-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Redact Before Sending/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.preflightApplyRedaction).toHaveBeenCalledWith('scan-redact-1');
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: 'Token: {{VOID_REDACTED_1}}',
+        }),
+        undefined
+      );
+    });
+    const upsertRecord = vi.mocked(window.voidDrop!.upsert).mock.calls[0][0];
+    expect(upsertRecord.text).not.toContain(rawSecret);
+  });
+
+  it('clears scan buffer and sends original payload on Send Anyway', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const rawSecret = 'ghp_override1234567890abcdefghijklmn';
+    (window as any).voidDrop.preflightScan = vi.fn().mockResolvedValue({
+      scanId: 'scan-override-1',
+      hasFindings: true,
+      canRedactInPlace: true,
+      scannedBytes: 42,
+      findings: [
+        {
+          id: 'finding-1',
+          type: 'github_token',
+          source: 'deterministic',
+          confidence: 0.98,
+          maskedPreview: 'ghp_••••••',
+        },
+      ],
+    });
+    (window as any).voidDrop.preflightClear = vi.fn().mockResolvedValue(true);
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: rawSecret } });
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    expect(await screen.findByTestId('preflight-review-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Send Anyway/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.preflightClear).toHaveBeenCalledWith('scan-override-1');
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: rawSecret,
+        }),
+        undefined
+      );
+    });
+  });
+
+  it('clears scan buffer and aborts transfer on Cancel', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    (window as any).voidDrop.preflightScan = vi.fn().mockResolvedValue({
+      scanId: 'scan-cancel-1',
+      hasFindings: true,
+      canRedactInPlace: true,
+      scannedBytes: 42,
+      findings: [
+        {
+          id: 'finding-1',
+          type: 'us_ssn',
+          source: 'deterministic',
+          confidence: 0.88,
+          maskedPreview: '•••-••-••••',
+        },
+      ],
+    });
+    (window as any).voidDrop.preflightClear = vi.fn().mockResolvedValue(true);
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: '123-45-6789' } });
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    expect(await screen.findByTestId('preflight-review-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.preflightClear).toHaveBeenCalledWith('scan-cancel-1');
+      expect(screen.queryByTestId('preflight-review-panel')).not.toBeInTheDocument();
+    });
+    expect(window.voidDrop?.upsert).not.toHaveBeenCalled();
+  });
+
+  it('passes through cleanly when pre-flight scan detects zero findings', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    (window as any).voidDrop.preflightScan = vi.fn().mockResolvedValue({
+      scanId: 'scan-clean-1',
+      hasFindings: false,
+      canRedactInPlace: true,
+      scannedBytes: 11,
+      findings: [],
+    });
+
+    render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    const textarea = screen.getByPlaceholderText('Paste raw text or note contents here...');
+    fireEvent.change(textarea, { target: { value: 'clean hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.preflightScan).toHaveBeenCalledWith({ text: 'clean hello' });
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'clean hello' }),
+        undefined
+      );
+    });
+    expect(screen.queryByTestId('preflight-review-panel')).not.toBeInTheDocument();
+  });
 });

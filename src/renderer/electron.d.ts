@@ -57,6 +57,11 @@ import type {
   AiStreamEvent,
 } from '../main/core/ai/types';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
+import type {
+  DropPreflightRedactionResult,
+  DropPreflightResult,
+  DropPreflightScanInput,
+} from '../main/firewall/dropPreflightScanner';
 import type { DestinationPermissionStatus } from '../main/firewall/targetInspector';
 import type { LocalContextSnapshot } from '../main/firewall/contextAwareness';
 import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/firewall/originBridge';
@@ -318,6 +323,9 @@ declare global {
         request: VoidDropEncryptRecipientRequest
       ): Promise<VoidDropEncryptRecipientResult>;
       signOpenPgp?(request: VoidDropSignOpenPgpRequest): Promise<DetachedSignature>;
+      preflightScan?(input: DropPreflightScanInput): Promise<DropPreflightResult>;
+      preflightApplyRedaction?(scanId: string): Promise<DropPreflightRedactionResult>;
+      preflightClear?(scanId: string): Promise<boolean>;
       onChanged(callback: (drops: VoidDropRecord[]) => void): () => void;
     };
     audit?: {

@@ -46,6 +46,7 @@ import type {
   VoidDropRecipientEncryptionMode,
   VoidDropSenderSignatureLayer,
 } from '../../main/voidDropEnvelope';
+import type { DropPreflightResult } from '../../main/firewall/dropPreflightScanner';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -164,6 +165,58 @@ interface SelfTestState {
   gpg?: { available: boolean; version?: string; secretKeyCount: number; publicKeyCount: number; error?: string };
 }
 
+type PreflightStatus = 'idle' | 'scanning' | 'review';
+
+interface PendingPreflight {
+  scanId: string;
+  result: DropPreflightResult;
+  isFile: boolean;
+  payloadName: string;
+  payloadSize: number;
+  mimeType?: string;
+  text?: string;
+  fileBytes?: Uint8Array;
+  fileToken?: FileTokenInfo | null;
+}
+
+function formatPreflightTypeLabel(type: string): string {
+  switch (type) {
+    case 'vault_secret':
+      return 'Vault Secret';
+    case 'pem_private_key':
+      return 'Private Key';
+    case 'age_secret_key':
+      return 'age Secret Key';
+    case 'totp_seed_uri':
+      return 'TOTP Seed';
+    case 'openai_api_key':
+      return 'OpenAI Key';
+    case 'anthropic_api_key':
+      return 'Anthropic Key';
+    case 'github_token':
+    case 'github_pat':
+      return 'GitHub Token';
+    case 'gitlab_token':
+      return 'GitLab Token';
+    case 'aws_access_key':
+      return 'AWS Key';
+    case 'stripe_secret_key':
+      return 'Stripe Key';
+    case 'slack_token':
+      return 'Slack Token';
+    case 'google_api_key':
+      return 'Google API Key';
+    case 'jwt_token':
+      return 'JWT';
+    case 'us_ssn':
+      return 'US SSN';
+    case 'credit_card':
+      return 'Payment Card';
+    default:
+      return type.replace(/_/g, ' ');
+  }
+}
+
 const getSignalingErrorHint = (
   error: { code?: string; actionableHint?: string } | undefined,
   isDevMode: boolean
@@ -205,6 +258,8 @@ export default function VoidDrop({
   const [recipientKeyId, setRecipientKeyId] = useState('');
   const [activeDrops, setActiveDrops] = useState<ActiveDrop[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [preflightStatus, setPreflightStatus] = useState<PreflightStatus>('idle');
+  const [pendingPreflight, setPendingPreflight] = useState<PendingPreflight | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [lifetime, setLifetime] = useState(3600000);
@@ -248,6 +303,18 @@ export default function VoidDrop({
   const ramDropIdsRef = useRef<Set<string>>(new Set());
   const cleanupInFlightRef = useRef<Set<string>>(new Set());
   const managerRef = useRef<VoidDropManager | null>(null);
+  const pendingPreflightRef = useRef<PendingPreflight | null>(null);
+  pendingPreflightRef.current = pendingPreflight;
+
+  const clearPendingPreflight = useCallback(() => {
+    const active = pendingPreflightRef.current;
+    if (active) {
+      pendingPreflightRef.current = null;
+      window.voidDrop?.preflightClear?.(active.scanId).catch(() => {});
+    }
+    setPendingPreflight(null);
+    setPreflightStatus('idle');
+  }, []);
 
   const activeSignaling = useMemo(() => resolveActiveSignalingConfig(config), [config]);
   const devModeEnabled = Boolean(config.developer?.enabled);
@@ -802,9 +869,13 @@ export default function VoidDrop({
     };
   }, [runHealthCheck, cleanupRemoteDrops]);
 
-  // Cleanup all active peer connections & watchers on unmount
+  // Cleanup all active peer connections, watchers & volatile pre-flight buffers on unmount
   useEffect(() => {
     return () => {
+      if (pendingPreflightRef.current) {
+        window.voidDrop?.preflightClear?.(pendingPreflightRef.current.scanId).catch(() => {});
+        pendingPreflightRef.current = null;
+      }
       managerRef.current?.destroy();
     };
   }, []);
@@ -824,6 +895,7 @@ export default function VoidDrop({
     e.stopPropagation();
     setDragActive(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      clearPendingPreflight();
       if (selectedFileToken) {
         window.fileTokens?.release(selectedFileToken.token).catch(() => {});
         setSelectedFileToken(null);
@@ -838,6 +910,7 @@ export default function VoidDrop({
       try {
         const picked = await window.fileTokens.selectFile();
         if (picked) {
+          clearPendingPreflight();
           if (selectedFileToken && selectedFileToken.token !== picked.token) {
             window.fileTokens.release(selectedFileToken.token).catch(() => {});
           }
@@ -854,6 +927,7 @@ export default function VoidDrop({
 
   const handleRemoveSelectedFile = (e: React.MouseEvent) => {
     e.stopPropagation();
+    clearPendingPreflight();
     if (selectedFileToken) {
       window.fileTokens?.release(selectedFileToken.token).catch(() => {});
       setSelectedFileToken(null);
@@ -990,19 +1064,140 @@ export default function VoidDrop({
     }
   };
 
+  const proceedWithDrop = async (payload: {
+    isFile: boolean;
+    payloadName: string;
+    payloadSize: number;
+    mimeType?: string;
+    text?: string;
+    fileBytes?: Uint8Array;
+    fileToken?: FileTokenInfo | null;
+  }) => {
+    const resolved = resolveActiveSignalingConfig(configRef.current);
+    const dbUrl = resolved.databaseUrl;
+    const apiKey = resolved.apiKey;
+    const sessionId = generateSecureId(16);
+    const { isFile, payloadName, payloadSize, mimeType, fileBytes } = payload;
+    const activeFileToken = isFile ? (payload.fileToken ?? null) : null;
+    const dropText = isFile ? undefined : (payload.text ?? '');
+
+    const aesKeyHex = generateAesKeyHex();
+
+    // Pre-compute recipient encryption via main-process IPC (zero direct window.gpg calls)
+    const recipientResult = await prepareRecipientEncryption({
+      isFile,
+      text: dropText,
+      fileBytes,
+      mode: recipientEncryptionMode,
+      recipient: recipientEncryptionMode === 'age'
+        ? ageRecipient
+        : recipientEncryptionMode === 'openpgp'
+          ? recipientKeyId
+          : undefined,
+      encryptForRecipientApi: window.voidDrop?.encryptForRecipient,
+    });
+
+    const resolvedRecipientMode: VoidDropRecipientEncryptionMode =
+      recipientResult.recipientEncryptionMode;
+    const isOpenPgpEncrypted = resolvedRecipientMode === 'openpgp';
+
+    // Optional legacy OpenPGP detached signature strictly via main-process OpenPgpSigningProvider IPC
+    let signature: string | undefined;
+    let senderSignature: VoidDropSenderSignatureLayer = { algorithm: 'none' };
+    if (gpgSign) {
+      if (!window.voidDrop?.signOpenPgp) {
+        throw new Error('OpenPGP signing bridge is not available.');
+      }
+      const signPayloadBase64 = recipientResult.preparedEncryptedPayload
+        ? isOpenPgpEncrypted && recipientResult.preparedGpgPayload
+          ? utf8ToBase64(recipientResult.preparedGpgPayload)
+          : recipientResult.preparedEncryptedPayload
+        : isFile
+          ? bytesToBase64(fileBytes || new Uint8Array(0))
+          : utf8ToBase64(dropText || '');
+
+      const detached = await window.voidDrop.signOpenPgp({
+        payloadBase64: signPayloadBase64,
+      });
+      signature = detached.signature;
+      senderSignature = {
+        algorithm: 'openpgp',
+        signature: detached.signature,
+        ...(detached.keyId ? { keyFingerprint: detached.keyId } : {}),
+        signedAt: detached.createdAt,
+      };
+    }
+
+    const created = Date.now();
+    const expiresAt = created + lifetime;
+
+    const newDrop: ActiveDrop = {
+      sessionId,
+      name: payloadName,
+      isFile,
+      size: payloadSize,
+      mimeType,
+      created,
+      expiresAt,
+      url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
+      status: 'pending',
+      fileToken: activeFileToken?.token,
+      text: dropText,
+      envelopeVersion: 3,
+      recipientEncryptionMode: resolvedRecipientMode,
+      recipientAddress: recipientResult.recipientAddress,
+      preparedEncryptedPayload: recipientResult.preparedEncryptedPayload,
+      signatureAlgorithm: gpgSign ? 'openpgp' : 'none',
+      senderSignature: gpgSign ? senderSignature : undefined,
+      gpgSign,
+      gpgEncrypt: isOpenPgpEncrypted,
+      recipientKeyId: isOpenPgpEncrypted ? recipientKeyId : undefined,
+      aesKeyHex,
+      signature,
+      preparedGpgPayload: recipientResult.preparedGpgPayload,
+      maxAccess,
+      accessCount: 0,
+    };
+
+    // Await signaling publish BEFORE claiming success or copying the link
+    const manager = getOrCreateManager();
+    seenExternalIdsRef.current.add(sessionId);
+    ramDropIdsRef.current.add(sessionId);
+    if (window.voidDrop?.upsert) {
+      await window.voidDrop.upsert(
+        newDrop,
+        fileBytes ? bytesToBase64(fileBytes) : undefined
+      );
+    }
+    const next = upsertDropInList(activeDropsRef.current, newDrop);
+    activeDropsRef.current = next;
+    setActiveDrops(next);
+    await persistDrops(next);
+
+    await manager.hostDrop(newDrop, fileBytes);
+
+    if (newDrop.url && window.clipboard?.writeText) {
+      await window.clipboard.writeText(newDrop.url);
+    }
+    setHandoffDropId(newDrop.sessionId);
+    pendingNameRef.current = null;
+    setCopiedId(newDrop.sessionId);
+    setTimeout(() => setCopiedId((prev) => (prev === newDrop.sessionId ? null : prev)), 2000);
+    setText('');
+    setFile(null);
+    setSelectedFileToken(null);
+  };
+
   const generateDrop = async () => {
     if (isGeneratingRef.current) return;
     if (mode === 'text' && !text.trim()) return;
     if (mode === 'file' && !file && !selectedFileToken) return;
 
+    clearPendingPreflight();
     isGeneratingRef.current = true;
     setFormError(null);
     setIsGenerating(true);
 
-    const resolved = resolveActiveSignalingConfig(configRef.current);
-    const dbUrl = resolved.databaseUrl;
-    const apiKey = resolved.apiKey;
-    const sessionId = generateSecureId(16);
     const isFile = mode === 'file';
     const activeFileToken = isFile ? selectedFileToken : null;
     const payloadName = isFile ? (activeFileToken?.name ?? file!.name) : (pendingNameRef.current || 'Note');
@@ -1011,7 +1206,6 @@ export default function VoidDrop({
       : new TextEncoder().encode(text).byteLength;
 
     try {
-      const aesKeyHex = generateAesKeyHex();
       let fileBytes: Uint8Array | undefined;
       if (isFile) {
         if (activeFileToken) {
@@ -1029,109 +1223,124 @@ export default function VoidDrop({
           })
         : undefined;
 
-      // Pre-compute recipient encryption via main-process IPC (zero direct window.gpg calls)
-      const recipientResult = await prepareRecipientEncryption({
+      // Local RAM-only pre-flight redaction scan prior to Envelope v3 / WebRTC transfer
+      if (window.voidDrop?.preflightScan) {
+        setPreflightStatus('scanning');
+        const scanResult = await window.voidDrop.preflightScan(
+          isFile
+            ? {
+                bytesBase64: fileBytes ? bytesToBase64(fileBytes) : '',
+                mimeType,
+                fileName: payloadName,
+              }
+            : { text }
+        );
+
+        if (scanResult?.hasFindings) {
+          setPendingPreflight({
+            scanId: scanResult.scanId,
+            result: scanResult,
+            isFile,
+            payloadName,
+            payloadSize,
+            mimeType,
+            text: isFile ? undefined : text,
+            fileBytes,
+            fileToken: activeFileToken,
+          });
+          setPreflightStatus('review');
+          return;
+        }
+        setPreflightStatus('idle');
+      }
+
+      await proceedWithDrop({
         isFile,
+        payloadName,
+        payloadSize,
+        mimeType,
         text: isFile ? undefined : text,
         fileBytes,
-        mode: recipientEncryptionMode,
-        recipient: recipientEncryptionMode === 'age'
-          ? ageRecipient
-          : recipientEncryptionMode === 'openpgp'
-            ? recipientKeyId
-            : undefined,
-        encryptForRecipientApi: window.voidDrop?.encryptForRecipient,
+        fileToken: activeFileToken,
       });
+    } catch (err: any) {
+      setPreflightStatus('idle');
+      console.error('Failed to generate drop link:', err);
+      const hint = getSignalingErrorHint(err, devModeEnabled);
+      setFormError(`${err?.message || 'Failed to initialize drop connection.'}${hint ? ` ${hint}` : ''}`);
+    } finally {
+      isGeneratingRef.current = false;
+      setIsGenerating(false);
+    }
+  };
 
-      const resolvedRecipientMode: VoidDropRecipientEncryptionMode =
-        recipientResult.recipientEncryptionMode;
-      const isOpenPgpEncrypted = resolvedRecipientMode === 'openpgp';
+  const handlePreflightRedactAndSend = async () => {
+    const pending = pendingPreflightRef.current;
+    if (!pending || isGeneratingRef.current) return;
+    if (!window.voidDrop?.preflightApplyRedaction) return;
 
-      // Optional legacy OpenPGP detached signature strictly via main-process OpenPgpSigningProvider IPC
-      let signature: string | undefined;
-      let senderSignature: VoidDropSenderSignatureLayer = { algorithm: 'none' };
-      if (gpgSign) {
-        if (!window.voidDrop?.signOpenPgp) {
-          throw new Error('OpenPGP signing bridge is not available.');
-        }
-        const signPayloadBase64 = recipientResult.preparedEncryptedPayload
-          ? isOpenPgpEncrypted && recipientResult.preparedGpgPayload
-            ? utf8ToBase64(recipientResult.preparedGpgPayload)
-            : recipientResult.preparedEncryptedPayload
-          : isFile
-            ? bytesToBase64(fileBytes || new Uint8Array(0))
-            : utf8ToBase64(text);
+    isGeneratingRef.current = true;
+    setFormError(null);
+    setIsGenerating(true);
 
-        const detached = await window.voidDrop.signOpenPgp({
-          payloadBase64: signPayloadBase64,
-        });
-        signature = detached.signature;
-        senderSignature = {
-          algorithm: 'openpgp',
-          signature: detached.signature,
-          ...(detached.keyId ? { keyFingerprint: detached.keyId } : {}),
-          signedAt: detached.createdAt,
-        };
-      }
+    try {
+      const redacted = await window.voidDrop.preflightApplyRedaction(pending.scanId);
+      pendingPreflightRef.current = null;
+      setPendingPreflight(null);
+      setPreflightStatus('idle');
 
-      const created = Date.now();
-      const expiresAt = created + lifetime;
+      const nextText = pending.isFile ? undefined : (redacted.text ?? pending.text ?? '');
+      const nextFileBytes = pending.isFile
+        ? (redacted.bytesBase64 ? base64ToBytes(redacted.bytesBase64) : pending.fileBytes)
+        : undefined;
+      const nextSize = pending.isFile
+        ? (nextFileBytes?.byteLength ?? pending.payloadSize)
+        : new TextEncoder().encode(nextText || '').byteLength;
 
-      const newDrop: ActiveDrop = {
-        sessionId,
-        name: payloadName,
-        isFile,
-        size: payloadSize,
-        mimeType,
-        created,
-        expiresAt,
-        url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
-        status: 'pending',
-        fileToken: activeFileToken?.token,
-        text: isFile ? undefined : text,
-        envelopeVersion: 3,
-        recipientEncryptionMode: resolvedRecipientMode,
-        recipientAddress: recipientResult.recipientAddress,
-        preparedEncryptedPayload: recipientResult.preparedEncryptedPayload,
-        signatureAlgorithm: gpgSign ? 'openpgp' : 'none',
-        senderSignature: gpgSign ? senderSignature : undefined,
-        gpgSign,
-        gpgEncrypt: isOpenPgpEncrypted,
-        recipientKeyId: isOpenPgpEncrypted ? recipientKeyId : undefined,
-        aesKeyHex,
-        signature,
-        preparedGpgPayload: recipientResult.preparedGpgPayload,
-        maxAccess,
-        accessCount: 0,
-      };
+      await proceedWithDrop({
+        isFile: pending.isFile,
+        payloadName: pending.payloadName,
+        payloadSize: nextSize,
+        mimeType: pending.mimeType,
+        text: nextText,
+        fileBytes: nextFileBytes,
+        fileToken: pending.fileToken,
+      });
+    } catch (err: any) {
+      pendingPreflightRef.current = null;
+      setPendingPreflight(null);
+      setPreflightStatus('idle');
+      console.error('Failed to apply pre-flight redaction:', err);
+      setFormError(err?.message || 'Failed to redact payload before sending.');
+    } finally {
+      isGeneratingRef.current = false;
+      setIsGenerating(false);
+    }
+  };
 
-      // Await signaling publish BEFORE claiming success or copying the link
-      const manager = getOrCreateManager();
-      seenExternalIdsRef.current.add(sessionId);
-      ramDropIdsRef.current.add(sessionId);
-      if (window.voidDrop?.upsert) {
-        await window.voidDrop.upsert(
-          newDrop,
-          fileBytes ? bytesToBase64(fileBytes) : undefined
-        );
-      }
-      const next = upsertDropInList(activeDropsRef.current, newDrop);
-      activeDropsRef.current = next;
-      setActiveDrops(next);
-      await persistDrops(next);
+  const handlePreflightSendAnyway = async () => {
+    const pending = pendingPreflightRef.current;
+    if (!pending || isGeneratingRef.current) return;
 
-      await manager.hostDrop(newDrop, fileBytes);
+    isGeneratingRef.current = true;
+    setFormError(null);
+    setIsGenerating(true);
 
-      if (newDrop.url && window.clipboard?.writeText) {
-        await window.clipboard.writeText(newDrop.url);
-      }
-      setHandoffDropId(newDrop.sessionId);
-      pendingNameRef.current = null;
-      setCopiedId(newDrop.sessionId);
-      setTimeout(() => setCopiedId((prev) => (prev === newDrop.sessionId ? null : prev)), 2000);
-      setText('');
-      setFile(null);
-      setSelectedFileToken(null);
+    pendingPreflightRef.current = null;
+    setPendingPreflight(null);
+    setPreflightStatus('idle');
+    window.voidDrop?.preflightClear?.(pending.scanId).catch(() => {});
+
+    try {
+      await proceedWithDrop({
+        isFile: pending.isFile,
+        payloadName: pending.payloadName,
+        payloadSize: pending.payloadSize,
+        mimeType: pending.mimeType,
+        text: pending.text,
+        fileBytes: pending.fileBytes,
+        fileToken: pending.fileToken,
+      });
     } catch (err: any) {
       console.error('Failed to generate drop link:', err);
       const hint = getSignalingErrorHint(err, devModeEnabled);
@@ -1140,6 +1349,10 @@ export default function VoidDrop({
       isGeneratingRef.current = false;
       setIsGenerating(false);
     }
+  };
+
+  const handlePreflightCancel = () => {
+    clearPendingPreflight();
   };
 
   const handleRunSelfTest = async () => {
@@ -1320,7 +1533,8 @@ export default function VoidDrop({
     (d) => d.status === 'connecting' || d.status === 'sending'
   );
   const voidDropAmbientState = resolveAmbientState({
-    aiActive: isGenerating || hasInFlightDrop,
+    firewallAlert: preflightStatus === 'review',
+    aiActive: isGenerating || preflightStatus === 'scanning' || hasInFlightDrop,
   });
 
   return (
@@ -1716,14 +1930,20 @@ export default function VoidDrop({
             <Box sx={{ display: 'flex', gap: 1.5 }}>
               <Button
                 variant={mode === 'text' ? 'contained' : 'outlined'}
-                onClick={() => setMode('text')}
+                onClick={() => {
+                  clearPendingPreflight();
+                  setMode('text');
+                }}
                 sx={{ px: 3, height: '36px' }}
               >
                 Text Note
               </Button>
               <Button
                 variant={mode === 'file' ? 'contained' : 'outlined'}
-                onClick={() => setMode('file')}
+                onClick={() => {
+                  clearPendingPreflight();
+                  setMode('file');
+                }}
                 sx={{ px: 3, height: '36px' }}
               >
                 File Stream
@@ -1764,7 +1984,10 @@ export default function VoidDrop({
               variant="outlined"
               placeholder="Paste raw text or note contents here..."
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                if (pendingPreflightRef.current) clearPendingPreflight();
+                setText(e.target.value);
+              }}
               sx={{
                 '& .MuiOutlinedInput-root': {
                   borderRadius: '16px',
@@ -1802,6 +2025,7 @@ export default function VoidDrop({
                 onChange={(e) => {
                   const nextFile = e.target.files?.[0];
                   if (nextFile) {
+                    clearPendingPreflight();
                     if (selectedFileToken) {
                       window.fileTokens?.release(selectedFileToken.token).catch(() => {});
                       setSelectedFileToken(null);
@@ -1997,21 +2221,188 @@ export default function VoidDrop({
 
           <Divider sx={{ borderColor: 'var(--glass-border)' }} />
 
+          {preflightStatus === 'scanning' && (
+            <Box
+              data-testid="preflight-scanning-indicator"
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1.5,
+                px: 2,
+                py: 1.5,
+                borderRadius: '14px',
+                border: '1px solid var(--glass-border)',
+                backgroundColor: 'rgba(181, 153, 255, 0.08)',
+              }}
+            >
+              <VoidSingularity variant="standing-wave" size={22} isDarkMode={isDarkMode} />
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  Scanning locally in RAM...
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                  Checking for vault secrets, API keys, private keys, and PII (zero cloud egress).
+                </Typography>
+              </Box>
+            </Box>
+          )}
+
+          {preflightStatus === 'review' && pendingPreflight && (
+            <Paper
+              data-testid="preflight-review-panel"
+              data-ambient-state="firewall-alert"
+              className="ambient-surface"
+              elevation={0}
+              sx={{
+                p: 2.25,
+                borderRadius: '16px',
+                border: '1px solid rgba(245, 158, 11, 0.5)',
+                background:
+                  'linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, rgba(251, 113, 133, 0.09) 100%)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1.5,
+              }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25 }}>
+                <ErrorOutlineIcon sx={{ color: '#F59E0B', mt: 0.25, fontSize: '20px' }} />
+                <Box sx={{ flex: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'var(--color-on-surface)' }}>
+                    Pre-Flight Redaction Warning ({pendingPreflight.result.findings.length}{' '}
+                    {pendingPreflight.result.findings.length === 1 ? 'finding' : 'findings'})
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block', mt: 0.25 }}>
+                    Local RAM scan detected sensitive material before WebRTC transfer. Redacting creates a transfer-only copy and never modifies original vault entries.
+                  </Typography>
+                </Box>
+              </Box>
+
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                {pendingPreflight.result.findings.map((finding) => (
+                  <Box
+                    key={finding.id}
+                    data-testid="preflight-finding-row"
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1,
+                      flexWrap: 'wrap',
+                      px: 1.25,
+                      py: 0.75,
+                      borderRadius: '10px',
+                      backgroundColor: 'rgba(0, 0, 0, 0.2)',
+                      border: '1px solid rgba(251, 113, 133, 0.22)',
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                      <Chip
+                        size="small"
+                        label={formatPreflightTypeLabel(finding.type)}
+                        sx={{
+                          height: 20,
+                          fontSize: '10px',
+                          fontWeight: 600,
+                          backgroundColor: 'rgba(245, 158, 11, 0.2)',
+                          color: isDarkMode ? '#FDE68A' : '#92400E',
+                        }}
+                      />
+                      {finding.handle && (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={finding.handle}
+                          sx={{
+                            height: 20,
+                            fontSize: '10px',
+                            fontFamily: 'var(--font-mono)',
+                            borderColor: 'rgba(251, 113, 133, 0.4)',
+                          }}
+                        />
+                      )}
+                    </Box>
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: '11px',
+                        color: 'var(--color-on-surface-variant)',
+                      }}
+                    >
+                      {finding.maskedPreview}
+                    </Typography>
+                  </Box>
+                ))}
+              </Box>
+
+              {!pendingPreflight.result.canRedactInPlace && (
+                <Alert severity="warning" sx={{ py: 0.25, borderRadius: '10px' }}>
+                  Sensitive data was found inside a compressed stream that cannot be safely patched in place.
+                </Alert>
+              )}
+
+              <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, flexWrap: 'wrap', mt: 0.5 }}>
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={handlePreflightCancel}
+                  disabled={isGenerating}
+                  sx={{ textTransform: 'none' }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  onClick={handlePreflightSendAnyway}
+                  disabled={isGenerating}
+                  sx={{ textTransform: 'none' }}
+                >
+                  Send Anyway
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="warning"
+                  onClick={handlePreflightRedactAndSend}
+                  disabled={isGenerating || !pendingPreflight.result.canRedactInPlace}
+                  sx={{ textTransform: 'none' }}
+                >
+                  Redact Before Sending
+                </Button>
+              </Box>
+            </Paper>
+          )}
+
           {/* Footer Actions */}
           <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
             <Button
               variant="contained"
               disabled={
                 isGenerating ||
+                preflightStatus === 'review' ||
                 (mode === 'text' ? !text.trim() : (!file && !selectedFileToken)) ||
                 (recipientEncryptionMode === 'age' && !ageRecipientInfo.valid) ||
                 (recipientEncryptionMode === 'openpgp' && !recipientKeyId.trim())
               }
               onClick={generateDrop}
-              startIcon={isGenerating ? <CircularProgress size={16} color="inherit" /> : <SendIcon />}
+              startIcon={
+                preflightStatus === 'scanning' ? (
+                  <VoidSingularity variant="standing-wave" size={18} isDarkMode={isDarkMode} />
+                ) : isGenerating ? (
+                  <CircularProgress size={16} color="inherit" />
+                ) : (
+                  <SendIcon />
+                )
+              }
               sx={{ px: 4, height: '40px' }}
             >
-              {isGenerating ? 'Initializing...' : 'Generate & Copy Link'}
+              {preflightStatus === 'scanning'
+                ? 'Scanning...'
+                : isGenerating
+                  ? 'Initializing...'
+                  : 'Generate & Copy Link'}
             </Button>
           </Box>
         </Paper>

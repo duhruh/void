@@ -167,6 +167,10 @@ import {
   detectLocalRuntimes,
 } from './core/ai/localRuntimeProvider';
 import { PasteGuard } from './firewall';
+import {
+  DropPreflightScanner,
+  type DropPreflightScanInput,
+} from './firewall/dropPreflightScanner';
 import { OriginBridge, type BrowserOriginReport } from './firewall/originBridge';
 import { TargetInspector } from './firewall/targetInspector';
 import { ClipboardWatcher } from './firewall/clipboardWatcher';
@@ -290,6 +294,7 @@ let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
 const pasteGuard = new PasteGuard({ aiOrchestrator });
+const dropPreflightScanner = new DropPreflightScanner({ pasteGuard });
 const originBridge = new OriginBridge();
 const targetInspector = new TargetInspector({
   isBrowserExtensionConnected: () => originBridge.hasFreshOrigin(),
@@ -1997,6 +2002,7 @@ function handleSecurityLockOrSuspend() {
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
   pasteGuard.purge();
+  dropPreflightScanner.purge();
   vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
@@ -2587,6 +2593,38 @@ function setupIpcHandlers() {
       }
     }
   );
+
+  ipcMain.handle(
+    'voidDrop:preflight-scan',
+    async (_, input: DropPreflightScanInput) => {
+      if (!input || typeof input !== 'object') {
+        throw new Error('Invalid pre-flight scan request.');
+      }
+      return dropPreflightScanner.scanPayload({
+        ...(typeof input.text === 'string' ? { text: input.text } : {}),
+        ...(typeof input.bytesBase64 === 'string' ? { bytesBase64: input.bytesBase64 } : {}),
+        ...(typeof input.mimeType === 'string' ? { mimeType: input.mimeType } : {}),
+        ...(typeof input.fileName === 'string' ? { fileName: input.fileName } : {}),
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'voidDrop:preflight-apply-redaction',
+    async (_, scanId: string) => {
+      if (typeof scanId !== 'string' || !scanId.trim()) {
+        throw new Error('Invalid pre-flight scanId.');
+      }
+      return dropPreflightScanner.applyRedaction(scanId.trim());
+    }
+  );
+
+  ipcMain.handle('voidDrop:preflight-clear', async (_, scanId: string) => {
+    if (typeof scanId !== 'string' || !scanId.trim()) {
+      return false;
+    }
+    return dropPreflightScanner.clearScan(scanId.trim());
+  });
 
   ipcMain.handle('pinentry:get-active', async () => {
     return activePinentryRequest;
@@ -5435,6 +5473,7 @@ app.on('before-quit', () => {
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
+  dropPreflightScanner.purge();
   originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
@@ -5448,6 +5487,7 @@ app.on('will-quit', () => {
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
+  dropPreflightScanner.purge();
   originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
