@@ -102,6 +102,10 @@ import {
   decodeGoogleAuthMigrationUri,
   encodeGoogleAuthMigrationUris,
 } from './googleAuthMigration';
+import {
+  decodeQrFromImageBuffer,
+  decodeQrFromRgba,
+} from './qrDecoder';
 import { VaultRegistry } from './core/vaultRegistry';
 import {
   AuditLog,
@@ -2770,6 +2774,26 @@ function setupIpcHandlers() {
   ipcMain.handle('totp:encode-migration', async (_, uris: string[]) => {
     return encodeGoogleAuthMigrationUris(uris);
   });
+
+  ipcMain.handle('totp:decode-qr-image', async (_, imageBase64: string) => {
+    if (typeof imageBase64 !== 'string' || !imageBase64.trim()) {
+      return null;
+    }
+    const buf = Buffer.from(imageBase64, 'base64');
+    return decodeQrFromImageBuffer(buf);
+  });
+
+  ipcMain.handle(
+    'totp:decode-qr-rgba',
+    async (_, payload: { data: Uint8Array; width: number; height: number }) => {
+      if (!payload || !payload.data) {
+        return null;
+      }
+      const bytes =
+        payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data);
+      return decodeQrFromRgba(bytes, payload.width, payload.height);
+    }
+  );
 
   ipcMain.handle('totp:copy-for-secret', async (event, secretPath: string, vaultId?: string) => {
     assertNonEmptyString(secretPath, 'secretPath');

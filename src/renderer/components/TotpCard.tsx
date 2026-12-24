@@ -53,6 +53,8 @@ export default function TotpCard({
   const [parseError, setParseError] = useState('');
   const [codeResult, setCodeResult] = useState<TotpCodeResult | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [decodingQr, setDecodingQr] = useState(false);
+  const [dragOverQr, setDragOverQr] = useState(false);
 
   // QR Export Modal
   const [qrDialogOpen, setQrDialogOpen] = useState(false);
@@ -213,15 +215,30 @@ export default function TotpCard({
   };
 
   const handleImageBlob = async (blob: Blob) => {
+    setDecodingQr(true);
+    setParseError('');
     try {
       const decoded = await decodeQrFromImageBlob(blob);
       if (!decoded) {
-        setParseError('No QR code detected in the image.');
+        setParseError(
+          'No QR code detected in the image. Try cropping closer to the QR code or ensuring it is in focus.'
+        );
         return;
       }
       await applyTotpInput(decoded);
     } catch (err: any) {
       setParseError(err?.message || 'Failed to decode QR image.');
+    } finally {
+      setDecodingQr(false);
+    }
+  };
+
+  const handleDropQr = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOverQr(false);
+    const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
+    if (file) {
+      await handleImageBlob(file);
     }
   };
 
@@ -465,34 +482,49 @@ export default function TotpCard({
       {isEditing && (
         <Box
           onPaste={handlePaste}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
+              e.preventDefault();
+              setDragOverQr(true);
+            }
+          }}
+          onDragLeave={() => setDragOverQr(false)}
+          onDrop={(e) => void handleDropQr(e)}
           sx={{
-            border: '1px solid var(--color-surface-variant)',
+            border: dragOverQr ? '1px dashed var(--color-primary)' : '1px solid var(--color-surface-variant)',
             borderRadius: '12px',
             p: 2,
             display: 'flex',
             flexDirection: 'column',
             gap: 1.5,
-            backgroundColor: 'rgba(103, 80, 164, 0.02)',
+            backgroundColor: dragOverQr ? 'rgba(103, 80, 164, 0.08)' : 'rgba(103, 80, 164, 0.02)',
+            transition: 'border-color 150ms, background-color 150ms',
           }}
         >
           <TextField
             fullWidth
             size="small"
             label="otpauth:// URI, steam:// URI, or Base32 Secret Key"
-            placeholder="otpauth://totp/... or JBSWY3DPEHPK3PXP (you can also paste a QR image)"
+            placeholder="otpauth://totp/... or JBSWY3DPEHPK3PXP (paste or drop a QR image)"
             value={rawInput}
             onChange={(e) => {
               void applyTotpInput(e.target.value);
             }}
             error={Boolean(parseError)}
-            helperText={parseError || undefined}
+            helperText={decodingQr ? 'Scanning image for QR code…' : parseError || undefined}
             InputProps={{
               endAdornment: (
                 <InputAdornment position="end">
                   <Tooltip title="Upload QR Image">
-                    <IconButton size="small" onClick={() => fileInputRef.current?.click()}>
-                      <UploadFileIcon fontSize="small" />
-                    </IconButton>
+                    <span>
+                      <IconButton
+                        size="small"
+                        disabled={decodingQr}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {decodingQr ? <CircularProgress size={16} /> : <UploadFileIcon fontSize="small" />}
+                      </IconButton>
+                    </span>
                   </Tooltip>
                   <Tooltip title="Scan QR with Webcam">
                     <IconButton size="small" onClick={() => setCameraOpen(true)}>

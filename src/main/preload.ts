@@ -507,6 +507,10 @@ contextBridge.exposeInMainWorld('totp', {
     ipcRenderer.invoke('totp:decode-migration', uri),
   encodeMigration: (uris: string[]): Promise<EncodedMigrationResult> =>
     ipcRenderer.invoke('totp:encode-migration', uris),
+  decodeQrImage: (imageBase64: string): Promise<string | null> =>
+    ipcRenderer.invoke('totp:decode-qr-image', imageBase64),
+  decodeQrRgba: (data: Uint8Array, width: number, height: number): Promise<string | null> =>
+    ipcRenderer.invoke('totp:decode-qr-rgba', { data, width, height }),
   copyCodeForSecret: (
     secretPath: string,
     vaultId?: string
