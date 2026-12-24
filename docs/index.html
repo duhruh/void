@@ -746,9 +746,29 @@
           <p>Press the global hotkey to pop up a compact random generator, press Space to re-roll and generate new strings, and hit Enter to copy and automatically close.</p>
         </div>
         <div class="feature-card">
+          <div class="feature-icon">⏱️</div>
+          <h3>Native TOTP &amp; QR Sync</h3>
+          <p>Backend-agnostic RFC 6238 TOTP (SHA-1/256/512/MD5, 4–10 digits, custom periods, and Steam Guard) with a live countdown ring, Quick Access <code>Alt+O</code> copy, offline ZXing-C++ WASM QR scanning (drag-and-drop, upload, paste, webcam), and two-way Google Authenticator <code>otpauth-migration://</code> transfer.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🗂️</div>
+          <h3>Smart Vault Organization</h3>
+          <p>Collapsible and expandable folder tree with Collapse/Expand all, search auto-reveal, spring-loaded drag hover, and full in-app rename, bulk move, and drag-and-drop organization (<code>F2</code>) for secrets and directories across all vault backends.</p>
+        </div>
+        <div class="feature-card">
           <div class="feature-icon">🌌</div>
           <h3>Void Drop v2 (P2P Sharing)</h3>
-          <p>Stream volatile text or binary data from RAM over WebRTC using <strong>Envelope v3</strong>: <code>AES-256-GCM</code> + <code>SHA-256</code> integrity, optional <code>age</code>/<code>age1pq1...</code> PQ recipient encryption, browser-verifiable Ed25519/SSH-Sig signatures, offline SVG QR codes, and a self-hostable signaling relay.</p>
+          <p>Stream volatile text or binary data from RAM over WebRTC using <strong>Envelope v3</strong>: <code>AES-256-GCM</code> + <code>SHA-256</code> integrity, optional <code>age</code>/<code>age1pq1...</code> PQ recipient encryption, browser-verifiable Ed25519/SSH-Sig signatures, inline browser previews for images (with zoom lightbox), video, audio, and PDFs, a QR handoff popup dialog, and a self-hostable signaling relay.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🛡️</div>
+          <h3>YubiKey &amp; Post-Quantum Vaults</h3>
+          <p>Guided GPG-to-<code>age</code> and hybrid post-quantum (<code>age1tagpq1...</code>) vault migration with invisible in-app YubiKey provisioning, multi-vault switching (Gopass, Age+Git, Void Native), and native hardware touch via Void Gatekeeper.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📜</div>
+          <h3>Tamper-Evident Audit Log</h3>
+          <p>Append-only SHA-256 hash-chained local JSONL activity log recording vault access, clipboard copies, Gatekeeper approvals, and broker requests with zero plaintext secrets, integrity verification, export, and rotation.</p>
         </div>
         <div class="feature-card">
           <div class="feature-icon">🚀</div>
@@ -795,7 +815,7 @@
           </div>
           <div class="showcase-details">
             <h3>Unified Control Center</h3>
-            <p>A full three-pane dashboard layout. Easily navigate your secret folders on the left, filter and select items in the middle, and view/edit details, key-value metadata, or copy/reveal credentials on the right.</p>
+            <p>A full three-pane dashboard layout with a collapsible and expandable folder tree (per-folder chevrons, Collapse/Expand all, search auto-reveal, and spring-loaded drag hover). Rename, bulk move, or drag-and-drop secrets and directories (<code>F2</code>) across Gopass, Age+Git, and Void Native vaults while viewing metadata, Markdown notes, and live TOTP codes.</p>
           </div>
         </div>
 
@@ -806,7 +826,66 @@
           </div>
           <div class="showcase-details">
             <h3>Void Drop v2 — Envelope v3 &amp; PQ-Ready</h3>
-            <p>Share text or files securely over peer-to-peer WebRTC with decoupled <code>AES-256-GCM</code> + <code>SHA-256</code> integrity, optional <code>age</code>/<code>age1pq1...</code> post-quantum recipient encryption, native WebCrypto Ed25519/SSH-Sig verification (zero OpenPGP.js bundle), offline SVG QR handoff, Quick 5-Min Preset, and optional self-hosted signaling. <a href="https://github.com/duhruh/void/blob/main/contrib/signaling/README.md">Self-hosted relay docs →</a></p>
+            <p>Share text or files securely over peer-to-peer WebRTC with decoupled <code>AES-256-GCM</code> + <code>SHA-256</code> integrity, optional <code>age</code>/<code>age1pq1...</code> post-quantum recipient encryption, native WebCrypto Ed25519/SSH-Sig verification (zero OpenPGP.js bundle), inline browser media &amp; PDF previews from volatile RAM (images with zoom lightbox, video, audio, and PDFs), a QR handoff popup dialog, Quick 5-Min Preset, and optional self-hosted signaling. <a href="https://github.com/duhruh/void/blob/main/contrib/signaling/README.md">Self-hosted relay docs →</a></p>
+          </div>
+        </div>
+
+        <!-- Native TOTP Dashboard Card -->
+        <div class="showcase-item large">
+          <div class="screenshot-preview">
+            <img src="assets/totp-dashboard.png" alt="Void Native TOTP Inspector" class="showcase-img">
+          </div>
+          <div class="showcase-details">
+            <h3>Native TOTP &amp; Live Countdown</h3>
+            <p>View RFC 6238 TOTP codes right inside the secret inspector with a smooth countdown ring, one-click auto-purged copy, and Quick Access <code>Alt+O</code> support. Works seamlessly across Gopass, Age+Git, and Void Native vaults—including SHA-1/256/512/MD5, 4–10 digits, custom periods, and Steam Guard.</p>
+          </div>
+        </div>
+
+        <div class="showcase-grid-two">
+          <!-- TOTP Editor Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview">
+              <img src="assets/totp-edit.png" alt="Advanced TOTP Editor and Offline QR Scanner" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Advanced TOTP Editor &amp; Offline QR Scanner</h3>
+              <p>Configure issuers, algorithms, digit lengths, and periods—or drag-and-drop, upload, paste, or webcam-scan QR codes offline with Void's local ZXing-C++ WebAssembly decoder and multi-pass normalization.</p>
+            </div>
+          </div>
+
+          <!-- Single-Account QR Sync Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview compact-preview">
+              <img src="assets/totp-qr-sync.png" alt="Single-Account TOTP QR Sync" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Single-Account QR Sync</h3>
+              <p>Generate a scannable offline <code>otpauth://totp/...</code> QR code for any entry to enroll a phone or secondary authenticator in seconds with zero network calls.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="showcase-grid-two">
+          <!-- Google Authenticator Import Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview">
+              <img src="assets/totp-import.png" alt="Google Authenticator Batch Import" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Google Authenticator Batch Import</h3>
+              <p>Decode multi-account <code>otpauth-migration://</code> QR codes offline—even dense, cropped, inverted, or transparent images—preview each account, and import straight into your encrypted vault.</p>
+            </div>
+          </div>
+
+          <!-- Google Authenticator Export Card -->
+          <div class="showcase-item">
+            <div class="screenshot-preview">
+              <img src="assets/totp-export.png" alt="Google Authenticator Chunked Export" class="showcase-img">
+            </div>
+            <div class="showcase-details">
+              <h3>Google Authenticator Chunked Export</h3>
+              <p>Select multiple vault entries to export back to Google Authenticator as chunked transfer QR codes, with automatic compatibility warnings for non-standard formats like Steam Guard.</p>
+            </div>
           </div>
         </div>
 
@@ -1027,6 +1106,9 @@
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Void Gatekeeper &amp; Pinentry</h4>
         <p>Void automatically provisions <code>pinentry-void</code> and <code>void-gatekeeper-ipc</code> over OS-native authenticated IPC (Windows Named Pipes with current-user SID DACLs and Unix Domain Sockets with peer UID verification) and configures <code>gpg-agent.conf</code> with rollback validation. Review all access events anytime in the Dashboard <strong>Activity Log</strong> view. See the <a href="https://github.com/duhruh/void/blob/main/pinentry/README.md">Void Pinentry README</a> for bridge architecture and fallback details.</p>
 
+        <h4 style="margin-bottom: 12px; margin-top: 24px;">Native TOTP &amp; Google Authenticator Transfer</h4>
+        <p>Store RFC 6238 <code>otpauth://totp/...</code> URIs directly inside encrypted secrets across Gopass, Age+Git, and Void Native vaults. Void decodes uploaded, pasted, dragged-and-dropped, and webcam QR codes completely offline using a local ZXing-C++ WebAssembly decoder with multi-pass normalization, and supports two-way chunked <code>otpauth-migration://</code> import and export with Google Authenticator.</p>
+
         <h4 style="margin-bottom: 12px; margin-top: 24px;">Adding Custom Metadata</h4>
         <p>Void supports key-value metadata rows. In the secret details editor, click <strong>Add Row</strong>, type your key (e.g. <code>username</code>, <code>url</code>, <code>pin</code>), and fill in the value. These values are saved inline inside the encrypted secret file.</p>
       </div>
@@ -1066,6 +1148,10 @@
             <tr>
               <td>Edit Secret (In Quick Access)</td>
               <td><code>Alt+E</code> / <code>⌥+E</code></td>
+            </tr>
+            <tr>
+              <td>Rename / Move Secret (Dashboard)</td>
+              <td><code>F2</code></td>
             </tr>
             <tr>
               <td>Quick Create Popup (In-App)</td>

@@ -471,4 +471,102 @@ describe('VoidDropManager', () => {
     expect(drop.aesKeyHex).toBeUndefined();
     expect(drop.text).toBeUndefined();
   });
+
+  it('sends inferred/explicit mimeType in Envelope v3 header for file drops and omits it for recipient-encrypted drops', async () => {
+    const signaling = makeMockSignaling();
+    const manager = new VoidDropManager({
+      signaling,
+      callbacks: {
+        onDropUpdate: vi.fn(),
+        onDropDelivered: vi.fn(() => ({ accessCount: 1, maxAccess: 1, consumed: true })),
+      },
+      ackTimeoutMs: 200,
+      heartbeatIntervalMs: 60000,
+    });
+
+    // 1. Legacy/untyped file drop -> inferred from decrypted bytes
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const untypedDrop = makeDrop({
+      name: 'mystery-image',
+      isFile: true,
+      size: pngBytes.byteLength,
+      text: undefined,
+      mimeType: undefined,
+    });
+    await manager.hostDrop(untypedDrop, pngBytes);
+    signaling.emitPeers({ peer1: { offer: { type: 'offer', sdp: 'v=0' } } });
+    await vi.waitFor(() => expect(signaling.putPeerAnswer).toHaveBeenCalledTimes(1));
+    const dc1 = new MockDataChannel();
+    MockRTCPeerConnection.instances[0].ondatachannel?.({ channel: dc1 });
+    dc1.onopen?.();
+    await vi.waitFor(() => expect(dc1.sent.length).toBeGreaterThanOrEqual(3));
+    const header1 = JSON.parse(dc1.sent[0] as string);
+    expect(header1.envelopeVersion).toBe(3);
+    expect(header1.mimeType).toBe('image/png');
+    dc1.onmessage?.({ data: JSON.stringify({ type: 'ack' }) });
+
+    // 2. Explicit mimeType on file drop
+    const explicitDrop = makeDrop({
+      name: 'report.bin',
+      isFile: true,
+      size: 4,
+      text: undefined,
+      mimeType: 'application/pdf',
+    });
+    await manager.hostDrop(explicitDrop, new Uint8Array([1, 2, 3, 4]));
+    signaling.emitPeers({ peer2: { offer: { type: 'offer', sdp: 'v=0' } } });
+    await vi.waitFor(() => expect(signaling.putPeerAnswer).toHaveBeenCalledTimes(2));
+    const dc2 = new MockDataChannel();
+    MockRTCPeerConnection.instances[1].ondatachannel?.({ channel: dc2 });
+    dc2.onopen?.();
+    await vi.waitFor(() => expect(dc2.sent.length).toBeGreaterThanOrEqual(3));
+    const header2 = JSON.parse(dc2.sent[0] as string);
+    expect(header2.mimeType).toBe('application/pdf');
+    dc2.onmessage?.({ data: JSON.stringify({ type: 'ack' }) });
+
+    // 3. Recipient-encrypted age drop -> mimeType omitted
+    const ageDrop = makeDrop({
+      envelopeVersion: 3,
+      name: 'secret.png',
+      isFile: true,
+      size: pngBytes.byteLength,
+      text: undefined,
+      mimeType: 'image/png',
+      recipientEncryptionMode: 'age',
+      preparedEncryptedPayload: btoa('age-ciphertext'),
+    });
+    await manager.hostDrop(ageDrop);
+    signaling.emitPeers({ peer3: { offer: { type: 'offer', sdp: 'v=0' } } });
+    await vi.waitFor(() => expect(signaling.putPeerAnswer).toHaveBeenCalledTimes(3));
+    const dc3 = new MockDataChannel();
+    MockRTCPeerConnection.instances[2].ondatachannel?.({ channel: dc3 });
+    dc3.onopen?.();
+    await vi.waitFor(() => expect(dc3.sent.length).toBeGreaterThanOrEqual(3));
+    const header3 = JSON.parse(dc3.sent[0] as string);
+    expect(header3.mimeType).toBeUndefined();
+    dc3.onmessage?.({ data: JSON.stringify({ type: 'ack' }) });
+
+    // 4. Legacy OpenPGP-encrypted drop -> mimeType omitted
+    const gpgDrop = makeDrop({
+      name: 'secret.pdf',
+      isFile: true,
+      size: 16,
+      text: undefined,
+      mimeType: 'application/pdf',
+      gpgEncrypt: true,
+      preparedGpgPayload: '-----BEGIN PGP MESSAGE-----\nTEST\n-----END PGP MESSAGE-----',
+    });
+    await manager.hostDrop(gpgDrop);
+    signaling.emitPeers({ peer4: { offer: { type: 'offer', sdp: 'v=0' } } });
+    await vi.waitFor(() => expect(signaling.putPeerAnswer).toHaveBeenCalledTimes(4));
+    const dc4 = new MockDataChannel();
+    MockRTCPeerConnection.instances[3].ondatachannel?.({ channel: dc4 });
+    dc4.onopen?.();
+    await vi.waitFor(() => expect(dc4.sent.length).toBeGreaterThanOrEqual(3));
+    const header4 = JSON.parse(dc4.sent[0] as string);
+    expect(header4.mimeType).toBeUndefined();
+    dc4.onmessage?.({ data: JSON.stringify({ type: 'ack' }) });
+
+    manager.destroy();
+  });
 });

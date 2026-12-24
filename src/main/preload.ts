@@ -11,6 +11,8 @@ import type { VoidDropSenderSignatureLayer } from './voidDropEnvelope';
 import type { SigningAlgorithmStatus } from './crypto/signingProvider';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
+import type { TotpCodeResult, TotpConfig, TotpEncoder } from './totp';
+import type { DecodedMigrationBatch, EncodedMigrationResult } from './googleAuthMigration';
 import type {
   AgentConsentPromptPayload,
   BiometricPromptPayload,
@@ -61,6 +63,8 @@ import type {
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
   MountVaultOptions,
+  MoveBatchResult,
+  MoveOperation,
   PolicyEscalationSummary,
   RecipientInfo,
   RotateRecipientsResult,
@@ -84,6 +88,8 @@ const DEPRECATION_REPLACEMENTS: Record<string, string> = {
   'gopass.insertSecret': 'migrate to window.vault.*',
   'gopass.quickCreateSecret': 'migrate to window.vault.*',
   'gopass.deleteSecret': 'migrate to window.vault.*',
+  'gopass.moveSecret': 'migrate to window.vault.moveEntry',
+  'gopass.moveSecrets': 'migrate to window.vault.moveEntries',
   'gopass.syncSecrets': 'migrate to window.vault.*',
   'gopass.pwgen': 'migrate to window.vault.*',
   'gopass.listMounts': 'migrate to window.vault.listVaults() / multi-vault management',
@@ -134,10 +140,13 @@ contextBridge.exposeInMainWorld('gopass', {
     path: string,
     password: string,
     metadata: Record<string, string>,
-    rawBody: string
+    rawBody: string,
+    totpUri?: string
   ): Promise<void> => {
     warnDeprecated('gopass', 'insertSecret');
-    return ipcRenderer.invoke('gopass:insert', path, password, metadata, rawBody);
+    return totpUri !== undefined
+      ? ipcRenderer.invoke('gopass:insert', path, password, metadata, rawBody, totpUri)
+      : ipcRenderer.invoke('gopass:insert', path, password, metadata, rawBody);
   },
   quickCreateSecret: (
     path: string,
@@ -151,6 +160,14 @@ contextBridge.exposeInMainWorld('gopass', {
   deleteSecret: (path: string): Promise<void> => {
     warnDeprecated('gopass', 'deleteSecret');
     return ipcRenderer.invoke('gopass:delete', path);
+  },
+  moveSecret: (fromPath: string, toPath: string, force?: boolean): Promise<void> => {
+    warnDeprecated('gopass', 'moveSecret');
+    return ipcRenderer.invoke('gopass:move', fromPath, toPath, force);
+  },
+  moveSecrets: (moves: MoveOperation[], force?: boolean): Promise<MoveBatchResult> => {
+    warnDeprecated('gopass', 'moveSecrets');
+    return ipcRenderer.invoke('gopass:move-batch', moves, force);
   },
   syncSecrets: (): Promise<void> => {
     warnDeprecated('gopass', 'syncSecrets');
@@ -339,6 +356,17 @@ contextBridge.exposeInMainWorld('vault', {
     ipcRenderer.invoke('vault:put', vaultId, entry),
   deleteEntry: (vaultId: string, id: string): Promise<void> =>
     ipcRenderer.invoke('vault:delete', vaultId, id),
+  moveEntry: (
+    vaultId: string,
+    fromId: string,
+    toPath: string,
+    force?: boolean
+  ): Promise<void> => ipcRenderer.invoke('vault:move', vaultId, fromId, toPath, force),
+  moveEntries: (
+    vaultId: string,
+    moves: MoveOperation[],
+    force?: boolean
+  ): Promise<MoveBatchResult> => ipcRenderer.invoke('vault:move-batch', vaultId, moves, force),
   sync: (vaultId?: string): Promise<void> =>
     vaultId !== undefined
       ? ipcRenderer.invoke('vault:sync', vaultId)
@@ -464,6 +492,51 @@ contextBridge.exposeInMainWorld('pinentry', {
   respond: (response: PinentryResponse): Promise<void> => ipcRenderer.invoke('pinentry:respond', response),
   getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('pinentry:status'),
   testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('pinentry:test'),
+});
+
+contextBridge.exposeInMainWorld('totp', {
+  parse: (input: string, defaults?: { issuer?: string; account?: string }): Promise<TotpConfig> =>
+    ipcRenderer.invoke('totp:parse', input, defaults),
+  buildUri: (config: TotpConfig): Promise<string> =>
+    ipcRenderer.invoke('totp:build-uri', config),
+  generate: (uriOrConfig: TotpConfig | string): Promise<TotpCodeResult> =>
+    ipcRenderer.invoke('totp:generate', uriOrConfig),
+  generateQr: (text: string): Promise<string> =>
+    ipcRenderer.invoke('totp:generate-qr', text),
+  decodeMigration: (uri: string): Promise<DecodedMigrationBatch> =>
+    ipcRenderer.invoke('totp:decode-migration', uri),
+  encodeMigration: (uris: string[]): Promise<EncodedMigrationResult> =>
+    ipcRenderer.invoke('totp:encode-migration', uris),
+  decodeQrImage: (imageBase64: string): Promise<string | null> =>
+    ipcRenderer.invoke('totp:decode-qr-image', imageBase64),
+  decodeQrRgba: (data: Uint8Array, width: number, height: number): Promise<string | null> =>
+    ipcRenderer.invoke('totp:decode-qr-rgba', { data, width, height }),
+  copyCodeForSecret: (
+    secretPath: string,
+    vaultId?: string
+  ): Promise<{ copied: boolean; code?: string; remainingSeconds?: number; period?: number; reason?: string }> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('totp:copy-for-secret', secretPath, vaultId)
+      : ipcRenderer.invoke('totp:copy-for-secret', secretPath),
+  previewCodeForSecret: (
+    secretPath: string,
+    vaultId?: string
+  ): Promise<{
+    hasTotp: boolean;
+    code?: string;
+    formattedCode?: string;
+    nextCode?: string;
+    nextFormattedCode?: string;
+    remainingSeconds?: number;
+    period?: number;
+    encoder?: TotpEncoder;
+    issuer?: string;
+    account?: string;
+    reason?: string;
+  }> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('totp:preview-for-secret', secretPath, vaultId)
+      : ipcRenderer.invoke('totp:preview-for-secret', secretPath),
 });
 
 contextBridge.exposeInMainWorld('gatekeeper', {

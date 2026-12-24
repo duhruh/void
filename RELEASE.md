@@ -26,11 +26,40 @@ This document is the single source of truth for cutting, verifying, and publishi
 - **`node scripts/capture-screenshots.js`**
   Playwright script that loads the built renderer (`dist/index.html`) with mocked IPC APIs (and HiDPI dark-mode contexts) to regenerate all 9 screenshots in `docs/assets/`: `dashboard.png`, `void-drop.png`, `pinentry-settings.png`, `quick-access.png`, `pwgen.png`, `pinentry.png`, `pinentry-create.png`, `pinentry-confirm.png`, and `update-splash.png`. Run `npm run build` first whenever UI changes warrant refreshed screenshots.
 - **`.github/workflows/build-and-release.yml`**
-  GitHub Actions workflow triggered on `main` pushes, `v*` tags, pull requests, and manual `workflow_dispatch`. On routine PRs it runs `ubuntu-latest` + `windows-latest` (plus macOS `pinentry` Go cross-compilation on Ubuntu) and skips Velopack packaging/upload; add the `run-macos` label to also run `macos-15-intel` on a PR. On `main` pushes, `workflow_dispatch`, and `v*` release tags it runs all three OS runners (`windows-latest`, `macos-15-intel`, `ubuntu-latest`) across all four Velopack channels (`win`, `osx-arm64`, `osx-x64`, `linux`), running `npm run test`, building the app (`npm run build`), packaging an unpacked directory via `electron-builder --dir`, installing .NET 8 + `vpk`, pulling the previous release via `vpk download github` for binary delta patching (on `v*` tags), packing installers + `.nupkg` full/delta packages + `releases.<channel>.json` manifests via `vpk pack`, and (on `v*` tags) publishing everything atomically to GitHub Releases via `softprops/action-gh-release`.
+  GitHub Actions workflow triggered on `main` pushes, `v*` tags, pull requests, and manual `workflow_dispatch`.
+  - **Version-bump-only fast-path:** On PRs and `main` pushes that modify only `"version"` fields in `package.json` / `package-lock.json` (plus optional docs/Markdown/marketing scripts), the `changes` job verifies strict JSON equality outside version fields (failing closed on any other change) and skips the build matrix so `CI Gate` passes in ~10 seconds. Merging a version-bump release PR also cancels any still-running `push: main` build from an earlier commit via the concurrency group without starting a new build—preventing macOS runner queue collisions when pushing the `v*` tag.
+  - **Routine PRs:** Run `ubuntu-latest` + `windows-latest` (plus macOS `pinentry` Go cross-compilation on Ubuntu) and skip Velopack setup/packaging/upload; add the `run-macos` label to also run `macos-15-intel` on a PR.
+  - **`main` pushes:** Run tests, `npm run build`, and `electron-builder --dir` across all three OS runners (`windows-latest`, `macos-15-intel`, `ubuntu-latest`), skipping `.NET 8`, `vpk`, and Velopack packaging.
+  - **`v*` release tags & `workflow_dispatch`:** Run all three OS runners across all four Velopack channels (`win`, `osx-arm64`, `osx-x64`, `linux`), installing .NET 8 + `vpk`, pulling the previous release via `vpk download github` for binary delta patching (on `v*` tags), packing installers + `.nupkg` full/delta packages + `releases.<channel>.json` manifests via `vpk pack`, and (on `v*` tags) publishing everything atomically to GitHub Releases via `softprops/action-gh-release`.
 
 ---
 
-## Step-by-Step Release Process
+## Fast Patch Release Process
+
+Use this streamlined track for **patch releases (`vX.Y.Z+1`)** cut from an already-green `main` with no new code edits or screenshot refreshes.
+
+1. **Sync to `main` and confirm a patch bump** *(skip local `npm run test` / `npm run build` and skip screenshots when committing only the version bump)*:
+   - **`jj`:** `jj status`, `jj git fetch`, `jj new main@origin`, `jj tag list`, `jj log -r '<PREV_TAG>..main@origin'`
+   - **`git`:** `git status`, `git fetch origin --prune`, `git checkout -b release/vX.Y.Z origin/main` (or `git reset --hard origin/main` in a clean linked worktree), `git describe --tags --abbrev=0`, `git log <PREV_TAG>..origin/main --oneline`
+2. **Bump version, verify diff is version-only, commit, and push:**
+   ```bash
+   npm version patch --no-git-tag-version
+   ```
+   Confirm `diff` only updates `"version"` in `package.json` and `package-lock.json`, then commit `chore(release): vX.Y.Z` and push (using the Windows GPG workaround from Step 3 below only if Git signing fails).
+   - **`jj`:** `jj commit -m "chore(release): vX.Y.Z"`, `jj bookmark set release/vX.Y.Z -r @-`, `jj git push -b release/vX.Y.Z`
+   - **`git`:** `git add package.json package-lock.json`, `git commit -m "chore(release): vX.Y.Z"`, `git push -u origin <branch>`
+3. **Open the release PR, wait ~10s for `CI Gate`, squash-merge, and resync:**
+   - Open the PR targeting `main` titled `chore(release): vX.Y.Z` (using `pr-body.md` and deleting it immediately, per [PULL_REQUESTS.md](./PULL_REQUESTS.md)).
+   - **Fast-path exception to `PULL_REQUESTS.md`:** When the user explicitly requested a patch release and the diff is strictly version-only, do **not** pause at Stage 1. Immediately run `gh pr checks -R duhruh/void <number> --watch` (~10s for the version-only `CI Gate`), squash-merge (`gh pr merge -R duhruh/void <number> --squash`), verify remote deletion, and resync your branch/workspace.
+4. **Tag merged `main` & push `vX.Y.Z`:** Follow [Step 4](#4-tag-merged-main--push-vxyz) below.
+5. **Monitor CI & verify release assets:** Follow [Step 5](#5-monitor-ci--verify-release-assets) below.
+6. **Publish concise patch release notes:** Use a brief headline, 1-sentence summary, `Fixes & Improvements`, and the Full Changelog link via `gh release edit -R duhruh/void vX.Y.Z --notes-file release-notes-vX.Y.Z.md`, then delete the temporary file and confirm a clean working copy.
+
+> **Optional single-PR hotfix shortcut:** When authoring a single-PR bug fix that you already intend to ship immediately as a patch release, you may include `npm version patch --no-git-tag-version` in the fix PR itself (which runs normal CI because code changed), then tag `vX.Y.Z` on `main` right after merge—avoiding a separate release PR altogether.
+
+---
+
+## Step-by-Step Release Process (Minor, Major, or UI-Changing Releases)
 
 ### 1. Pre-flight Verification
 
@@ -106,7 +135,7 @@ Inspect the generated files in `docs/assets/` (`dashboard.png`, `void-drop.png`,
      > git commit -m "chore(release): vX.Y.Z"
      > git config commit.gpgsign true
      > ```
-3. Follow [PULL_REQUESTS.md](./PULL_REQUESTS.md) to push the release bookmark/branch, open a PR targeting `main` titled `chore(release): vX.Y.Z`, wait for `CI Gate` to pass (`ubuntu-latest` + `windows-latest` by default; add the `run-macos` label if you also want pre-merge macOS validation, noting `v*` tags always run all three OSes), squash-merge (`gh pr merge -R duhruh/void <number> --squash`), and clean up/resync the branch or workspace.
+3. Follow [PULL_REQUESTS.md](./PULL_REQUESTS.md) to push the release bookmark/branch, open a PR targeting `main` titled `chore(release): vX.Y.Z`, wait for `CI Gate` to pass (~10s for version-only bumps; otherwise `ubuntu-latest` + `windows-latest` by default, or all 3 OSes if labeled `run-macos`, noting `v*` tags always run all three OSes), squash-merge (`gh pr merge -R duhruh/void <number> --squash`), and clean up/resync the branch or workspace. If the user explicitly requested a release and the PR diff is strictly version-only, you may proceed straight through Stage 1/2 without pausing for review.
 
 ### 4. Tag Merged `main` & Push `vX.Y.Z`
 
@@ -215,4 +244,4 @@ Include only the sections that apply to the release:
 - **Unsigned build status**:
   - Builds are currently unsigned (Windows SmartScreen / macOS Gatekeeper warnings apply on initial install). Once certificates are ready (e.g., SignPath Foundation / Azure Artifact Signing for Windows, Apple Developer ID + notarization for macOS), add the signing flags right above `vpk pack` in `.github/workflows/build-and-release.yml` (commented hooks are already in place).
 - **Clean working copy**: Always remove temporary `release-notes-*.md` files after calling `gh release edit`.
-- **GitHub rulesets (`Protect main` & `Protect release tags`)**: `Protect main` allows Repository Admin bypass on pull requests only (`pull_request` mode, enabling the UI bypass checkbox and `gh pr merge -R duhruh/void <number> --squash --admin`); direct pushes, deletions, and force-pushes to `main` remain blocked. `Protect release tags` has no bypass actors, so pushed `v*` release tags cannot be deleted or force-updated. Routine PRs validate on `ubuntu-latest` and `windows-latest` (plus `macos-15-intel` when labeled `run-macos`), while `main` pushes and `v*` release tags always build across all three OS runners.
+- **GitHub rulesets (`Protect main` & `Protect release tags`)**: `Protect main` allows Repository Admin bypass on pull requests only (`pull_request` mode, enabling the UI bypass checkbox and `gh pr merge -R duhruh/void <number> --squash --admin`); direct pushes, deletions, and force-pushes to `main` remain blocked. `Protect release tags` has no bypass actors, so pushed `v*` release tags cannot be deleted or force-updated. Version-bump-only PRs and `main` pushes skip the build matrix and pass `CI Gate` in ~10s; routine code PRs validate on `ubuntu-latest` and `windows-latest` (plus `macos-15-intel` when labeled `run-macos`); `main` code pushes run tests and `electron-builder --dir` across all three OSes without Velopack packing; and `v*` release tags (and `workflow_dispatch`) always run the full build and Velopack pack across all three OS runners.
