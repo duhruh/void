@@ -40,6 +40,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('audit', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('broker', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('ai', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('totp', expect.any(Object));
   });
 
@@ -641,5 +642,54 @@ describe('Preload Bridge', () => {
     const req = { handle: 'void://work/api', method: 'GET', url: 'https://api.example.com/v1/me' };
     await brokerExposed.httpRequest(req);
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('broker:http-request', req);
+  });
+
+  it('should route window.ai methods to ipcRenderer.invoke and subscribe to stream events', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const aiExposed = mockCalls.find(call => call[0] === 'ai')?.[1] as any;
+    expect(aiExposed).toBeDefined();
+
+    await aiExposed.getStatus();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:status');
+
+    await aiExposed.listProviders();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:list-providers');
+
+    await aiExposed.getConfig();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:get-config');
+
+    const aiCfg = { enabled: true, tier1Provider: 'embedded-micro' };
+    await aiExposed.updateConfig(aiCfg);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:update-config', aiCfg);
+
+    await aiExposed.confirmCloudCapability('draft_policy');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:confirm-cloud-capability', 'draft_policy');
+
+    const ctx = { tier: 1, capability: 'embed', allowCloud: false };
+    await aiExposed.embed(['hello'], ctx);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:embed', ['hello'], ctx);
+
+    await aiExposed.completeStructured('sys', 'user', 'schema-v1', ctx);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(
+      'ai:complete-structured',
+      'sys',
+      'user',
+      'schema-v1',
+      ctx
+    );
+
+    await aiExposed.startStream('sys', 'user', ctx);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:stream-start', 'sys', 'user', ctx);
+
+    await aiExposed.cancelStream('stream-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:stream-cancel', 'stream-1');
+
+    const cb = vi.fn();
+    const unsub = aiExposed.onStreamEvent(cb);
+    expect(ipcRenderer.on).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
+    unsub();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
   });
 });

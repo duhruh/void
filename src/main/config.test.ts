@@ -650,5 +650,73 @@ describe('Config Manager', () => {
       expect(writtenJson).not.toContain('AGE-SECRET-KEY-');
       expect(writtenJson).not.toContain('secret-passphrase');
     });
+
+    it('should default ai config to disabled and strip secret/unknown fields', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          ai: {
+            enabled: true,
+            tier1Provider: 'embedded-micro',
+            tier2Provider: 'cloud-metadata',
+            apiKey: 'sk-should-never-persist',
+            secret: 'top-secret',
+            embeddedMicro: {
+              enabled: true,
+              modelId: 'minilm-l6-v2',
+              verifiedSha256: 'a'.repeat(64),
+              extraField: 'drop-me',
+            },
+            localRuntime: {
+              kind: 'ollama',
+              baseUrl: 'http://127.0.0.1:11434',
+              apiToken: 'drop-me',
+            },
+            cloudMetadata: {
+              enabled: true,
+              provider: 'openai',
+              apiKey: 'sk-cloud-drop',
+              confirmedCapabilities: ['draft_policy', 'invalid_cap', 'draft_policy'],
+            },
+          },
+        })
+      );
+
+      const config = loadConfig('/mock/dir/config.json');
+      expect(config.ai).toEqual({
+        enabled: true,
+        tier1Provider: 'embedded-micro',
+        tier2Provider: 'cloud-metadata',
+        embeddedMicro: {
+          enabled: true,
+          modelId: 'minilm-l6-v2',
+          verifiedSha256: 'a'.repeat(64),
+        },
+        localRuntime: {
+          kind: 'ollama',
+          baseUrl: 'http://127.0.0.1:11434',
+        },
+        cloudMetadata: {
+          enabled: true,
+          provider: 'openai',
+          confirmedCapabilities: ['draft_policy'],
+        },
+      });
+      expect(JSON.stringify(config.ai)).not.toContain('sk-should-never-persist');
+      expect(JSON.stringify(config.ai)).not.toContain('sk-cloud-drop');
+      expect(JSON.stringify(config.ai)).not.toContain('top-secret');
+      expect(JSON.stringify(config.ai)).not.toContain('drop-me');
+
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+      const defaults = loadConfig('/mock/dir/config.json');
+      expect(defaults.ai).toEqual({
+        enabled: false,
+        tier1Provider: 'disabled',
+        tier2Provider: 'disabled',
+        embeddedMicro: { enabled: false },
+        localRuntime: { kind: 'auto' },
+        cloudMetadata: { enabled: false, confirmedCapabilities: [] },
+      });
+    });
   });
 });

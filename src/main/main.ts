@@ -137,6 +137,15 @@ import type {
   CanonicalBrokerPolicy,
 } from './broker/types';
 import { PolicyViolationError } from './core/errors';
+import {
+  AiOrchestrator,
+  AiSecurityError,
+  type AiCapability,
+  type AiConfig,
+  type AiRequestContext,
+  type AiStreamEvent,
+} from './core/ai';
+import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
 import { AgeGitBackend, AGE_RECIPIENTS_FILENAME } from './backends/ageGitBackend';
@@ -253,6 +262,7 @@ const vaultRegistry = new VaultRegistry();
 let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
+const aiOrchestrator = new AiOrchestrator();
 
 function getBrokerPolicyStore(): BrokerPolicyStore {
   if (!brokerPolicyStore) {
@@ -1845,6 +1855,7 @@ function getClipboardPurgeDelaySeconds(): number {
 function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
   leaseManager.purgeAll();
+  aiOrchestrator.clearVolatileState();
   vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
@@ -4494,6 +4505,82 @@ function setupIpcHandlers() {
     };
     return executeBrokeredHttpRequest(request, caller, createBrokerHttpProxyDeps());
   });
+
+  ipcMain.handle('ai:status', async () => {
+    return aiOrchestrator.getStatusSnapshot();
+  });
+
+  ipcMain.handle('ai:list-providers', async () => {
+    return aiOrchestrator.listProviders();
+  });
+
+  ipcMain.handle('ai:get-config', async () => {
+    return aiOrchestrator.getConfig();
+  });
+
+  ipcMain.handle('ai:update-config', async (_, rawConfig: Partial<AiConfig>) => {
+    const sanitized = sanitizeAiConfig(rawConfig);
+    currentConfig = { ...currentConfig, ai: sanitized };
+    saveConfig(currentConfig);
+    return aiOrchestrator.updateConfig(sanitized);
+  });
+
+  ipcMain.handle('ai:confirm-cloud-capability', async (_, capability: AiCapability) => {
+    assertNonEmptyString(capability, 'capability');
+    const updated = aiOrchestrator.confirmCloudCapability(capability);
+    currentConfig = { ...currentConfig, ai: updated };
+    saveConfig(currentConfig);
+    return updated;
+  });
+
+  ipcMain.handle('ai:embed', async (_, texts: string[], ctx: AiRequestContext) => {
+    return aiOrchestrator.embed(texts, ctx);
+  });
+
+  ipcMain.handle(
+    'ai:complete-structured',
+    async (_, systemPrompt: string, userPayload: string, schemaId: string, ctx: AiRequestContext) => {
+      return aiOrchestrator.completeStructured(systemPrompt, userPayload, schemaId, ctx);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:stream-start',
+    async (event, systemPrompt: string, userPayload: string, ctx: AiRequestContext) => {
+      const { streamId, controller } = aiOrchestrator.createManagedStream();
+      const sender = event.sender;
+      const sendEvent = (payload: AiStreamEvent) => {
+        if (sender && !sender.isDestroyed()) {
+          sender.send('ai:stream-event', payload);
+        }
+      };
+
+      void (async () => {
+        try {
+          for await (const chunk of aiOrchestrator.streamText(systemPrompt, userPayload, {
+            ...ctx,
+            signal: controller.signal,
+          })) {
+            sendEvent({ streamId, type: 'chunk', chunk });
+          }
+          sendEvent({ streamId, type: 'done' });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const code = err instanceof AiSecurityError ? err.code : undefined;
+          sendEvent({ streamId, type: 'error', error: message, ...(code ? { code } : {}) });
+        } finally {
+          aiOrchestrator.releaseManagedStream(streamId);
+        }
+      })();
+
+      return { streamId };
+    }
+  );
+
+  ipcMain.handle('ai:stream-cancel', async (_, streamId: string) => {
+    assertNonEmptyString(streamId, 'streamId');
+    return aiOrchestrator.cancelStream(streamId);
+  });
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
@@ -4749,6 +4836,7 @@ if (hasSingleInstanceLock) {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
+  aiOrchestrator.updateConfig(sanitizeAiConfig(currentConfig.ai));
 
   if (!isPinentryOnly) {
     voidDropRamStore.configurePersistence({
@@ -4953,6 +5041,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   leaseManager.purgeAll();
+  aiOrchestrator.clearVolatileState();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
@@ -4960,6 +5049,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   leaseManager.purgeAll();
+  aiOrchestrator.clearVolatileState();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
