@@ -26,8 +26,10 @@ vi.mock('fs', async (importOriginal) => {
 });
 
 // Mock config
-vi.mock('./config', () => {
+vi.mock('./config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./config')>();
   return {
+    ...actual,
     loadConfig: vi.fn(() => ({
       version: '1.0.0',
       application: {

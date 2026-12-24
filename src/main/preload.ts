@@ -50,6 +50,14 @@ import type {
   CanonicalBrokerPolicy,
 } from './broker/types';
 import type {
+  AiCapability,
+  AiConfig,
+  AiProviderSummary,
+  AiRequestContext,
+  AiStatusSnapshot,
+  AiStreamEvent,
+} from './core/ai/types';
+import type {
   BrokerPolicy,
   CreateVaultOptions,
   DetachedSignature,
@@ -668,4 +676,38 @@ contextBridge.exposeInMainWorld('broker', {
     ipcRenderer.invoke('broker:revoke-all-leases'),
   httpRequest: (request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult> =>
     ipcRenderer.invoke('broker:http-request', request),
+});
+
+contextBridge.exposeInMainWorld('ai', {
+  getStatus: (): Promise<AiStatusSnapshot> => ipcRenderer.invoke('ai:status'),
+  listProviders: (): Promise<AiProviderSummary[]> => ipcRenderer.invoke('ai:list-providers'),
+  getConfig: (): Promise<AiConfig> => ipcRenderer.invoke('ai:get-config'),
+  updateConfig: (config: Partial<AiConfig>): Promise<AiConfig> =>
+    ipcRenderer.invoke('ai:update-config', config),
+  confirmCloudCapability: (capability: AiCapability): Promise<AiConfig> =>
+    ipcRenderer.invoke('ai:confirm-cloud-capability', capability),
+  embed: (texts: string[], ctx: Omit<AiRequestContext, 'signal'>): Promise<number[][]> =>
+    ipcRenderer.invoke('ai:embed', texts, ctx),
+  completeStructured: <T = unknown>(
+    systemPrompt: string,
+    userPayload: string,
+    schemaId: string,
+    ctx: Omit<AiRequestContext, 'signal'>
+  ): Promise<T> =>
+    ipcRenderer.invoke('ai:complete-structured', systemPrompt, userPayload, schemaId, ctx),
+  startStream: (
+    systemPrompt: string,
+    userPayload: string,
+    ctx: Omit<AiRequestContext, 'signal'>
+  ): Promise<{ streamId: string }> =>
+    ipcRenderer.invoke('ai:stream-start', systemPrompt, userPayload, ctx),
+  cancelStream: (streamId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:stream-cancel', streamId),
+  onStreamEvent: (callback: (event: AiStreamEvent) => void) => {
+    const listener = (_event: any, payload: AiStreamEvent) => callback(payload);
+    ipcRenderer.on('ai:stream-event', listener);
+    return () => {
+      ipcRenderer.removeListener('ai:stream-event', listener);
+    };
+  },
 });

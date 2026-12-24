@@ -49,6 +49,14 @@ import type {
   CanonicalBrokerPolicy,
 } from '../main/broker/types';
 import type {
+  AiCapability,
+  AiConfig,
+  AiProviderSummary,
+  AiRequestContext,
+  AiStatusSnapshot,
+  AiStreamEvent,
+} from '../main/core/ai/types';
+import type {
   BrokerPolicy,
   CreateVaultOptions,
   DetachedSignature,
@@ -325,6 +333,27 @@ declare global {
       revokeLease(leaseId: string): Promise<boolean>;
       revokeAllLeases(): Promise<number>;
       httpRequest(request: BrokerHttpRequestInput): Promise<BrokerHttpResponseResult>;
+    };
+    ai?: {
+      getStatus(): Promise<AiStatusSnapshot>;
+      listProviders(): Promise<AiProviderSummary[]>;
+      getConfig(): Promise<AiConfig>;
+      updateConfig(config: Partial<AiConfig>): Promise<AiConfig>;
+      confirmCloudCapability(capability: AiCapability): Promise<AiConfig>;
+      embed(texts: string[], ctx: Omit<AiRequestContext, 'signal'>): Promise<number[][]>;
+      completeStructured<T = unknown>(
+        systemPrompt: string,
+        userPayload: string,
+        schemaId: string,
+        ctx: Omit<AiRequestContext, 'signal'>
+      ): Promise<T>;
+      startStream(
+        systemPrompt: string,
+        userPayload: string,
+        ctx: Omit<AiRequestContext, 'signal'>
+      ): Promise<{ streamId: string }>;
+      cancelStream(streamId: string): Promise<boolean>;
+      onStreamEvent(callback: (event: AiStreamEvent) => void): () => void;
     };
   }
 }

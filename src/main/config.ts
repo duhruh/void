@@ -12,8 +12,130 @@ import type {
   VoidDropSenderSignatureLayer,
   VoidDropSignatureAlgorithm,
 } from './voidDropEnvelope';
+import {
+  ALL_AI_CAPABILITIES,
+  DEFAULT_AI_CONFIG,
+  type AiCapability,
+  type AiConfig,
+  type LocalRuntimeKind,
+} from './core/ai/types';
 
-export type { VoidDropMetadata, VaultConfig };
+export type { VoidDropMetadata, VaultConfig, AiConfig };
+
+const VALID_AI_CAPABILITIES = new Set<AiCapability>(ALL_AI_CAPABILITIES);
+const VALID_AI_TIER1_PROVIDERS = new Set<AiConfig['tier1Provider']>([
+  'disabled',
+  'embedded-micro',
+]);
+const VALID_AI_TIER2_PROVIDERS = new Set<AiConfig['tier2Provider']>([
+  'disabled',
+  'local-runtime',
+  'cloud-metadata',
+]);
+const VALID_LOCAL_RUNTIME_KINDS = new Set<LocalRuntimeKind>([
+  'auto',
+  'ollama',
+  'lm-studio',
+  'llama-cpp',
+  'os-npu',
+]);
+
+function sanitizeNonSecretString(value: unknown, maxLength = 256): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (CONTROL_LINE_BREAK_PATTERN.test(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return undefined;
+  if (AGE_SECRET_KEY_PATTERN.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * Strictly allowlists safe, non-secret AI configuration properties.
+ * Strips unknown keys and forbids raw API keys, tokens, headers, or private keys in config.json.
+ */
+export function sanitizeAiConfig(raw: unknown): AiConfig {
+  const base: AiConfig = {
+    ...DEFAULT_AI_CONFIG,
+    embeddedMicro: { enabled: false },
+    localRuntime: { kind: 'auto' },
+    cloudMetadata: { enabled: false, confirmedCapabilities: [] },
+  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return base;
+  }
+  const obj = raw as Record<string, unknown>;
+
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : false;
+  const tier1Provider =
+    typeof obj.tier1Provider === 'string' &&
+    VALID_AI_TIER1_PROVIDERS.has(obj.tier1Provider as AiConfig['tier1Provider'])
+      ? (obj.tier1Provider as AiConfig['tier1Provider'])
+      : 'disabled';
+  const tier2Provider =
+    typeof obj.tier2Provider === 'string' &&
+    VALID_AI_TIER2_PROVIDERS.has(obj.tier2Provider as AiConfig['tier2Provider'])
+      ? (obj.tier2Provider as AiConfig['tier2Provider'])
+      : 'disabled';
+
+  const rawMicro =
+    obj.embeddedMicro && typeof obj.embeddedMicro === 'object' && !Array.isArray(obj.embeddedMicro)
+      ? (obj.embeddedMicro as Record<string, unknown>)
+      : {};
+  const modelId = sanitizeNonSecretString(rawMicro.modelId, 128);
+  const verifiedSha256 =
+    typeof rawMicro.verifiedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(rawMicro.verifiedSha256.trim())
+      ? rawMicro.verifiedSha256.trim().toLowerCase()
+      : undefined;
+
+  const rawLocal =
+    obj.localRuntime && typeof obj.localRuntime === 'object' && !Array.isArray(obj.localRuntime)
+      ? (obj.localRuntime as Record<string, unknown>)
+      : {};
+  const localKind =
+    typeof rawLocal.kind === 'string' &&
+    VALID_LOCAL_RUNTIME_KINDS.has(rawLocal.kind as LocalRuntimeKind)
+      ? (rawLocal.kind as LocalRuntimeKind)
+      : 'auto';
+  const baseUrl = sanitizeNonSecretString(rawLocal.baseUrl, 256);
+  const localModel = sanitizeNonSecretString(rawLocal.model, 128);
+
+  const rawCloud =
+    obj.cloudMetadata && typeof obj.cloudMetadata === 'object' && !Array.isArray(obj.cloudMetadata)
+      ? (obj.cloudMetadata as Record<string, unknown>)
+      : {};
+  const cloudProvider = sanitizeNonSecretString(rawCloud.provider, 64);
+  const cloudModel = sanitizeNonSecretString(rawCloud.model, 128);
+  const confirmedSet = new Set<AiCapability>();
+  if (Array.isArray(rawCloud.confirmedCapabilities)) {
+    for (const item of rawCloud.confirmedCapabilities) {
+      if (typeof item === 'string' && VALID_AI_CAPABILITIES.has(item as AiCapability)) {
+        confirmedSet.add(item as AiCapability);
+      }
+    }
+  }
+
+  return {
+    enabled,
+    tier1Provider,
+    tier2Provider,
+    embeddedMicro: {
+      enabled: typeof rawMicro.enabled === 'boolean' ? rawMicro.enabled : false,
+      ...(modelId ? { modelId } : {}),
+      ...(verifiedSha256 ? { verifiedSha256 } : {}),
+    },
+    localRuntime: {
+      kind: localKind,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(localModel ? { model: localModel } : {}),
+    },
+    cloudMetadata: {
+      enabled: typeof rawCloud.enabled === 'boolean' ? rawCloud.enabled : false,
+      ...(cloudProvider ? { provider: cloudProvider } : {}),
+      ...(cloudModel ? { model: cloudModel } : {}),
+      confirmedCapabilities: Array.from(confirmedSet),
+    },
+  };
+}
 
 const VALID_VAULT_KINDS = new Set<VaultKind>(['gopass', 'age-git', 'void-native']);
 const VALID_VCS_KINDS = new Set<VcsKind>(['jj', 'git']);
@@ -213,6 +335,7 @@ export interface AppConfig {
     purge_on_lock_or_suspend?: boolean;
   };
   void_drop_signaling?: VoidDropSignalingConfig;
+  ai?: AiConfig;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -292,6 +415,12 @@ const DEFAULT_CONFIG: AppConfig = {
   },
   void_drop_signaling: {
     mode: 'default',
+  },
+  ai: {
+    ...DEFAULT_AI_CONFIG,
+    embeddedMicro: { enabled: false },
+    localRuntime: { kind: 'auto' },
+    cloudMetadata: { enabled: false, confirmedCapabilities: [] },
   },
 };
 
@@ -418,6 +547,7 @@ export function loadConfig(configFilePath?: string): AppConfig {
             ? { ice_servers: loaded.void_drop_signaling.ice_servers }
             : {}),
         },
+        ai: sanitizeAiConfig(loaded.ai),
       };
 
       // Immediately scrub legacy plaintext Void Drop secrets from disk on startup
@@ -465,6 +595,9 @@ export function saveConfig(config: AppConfig, configFilePath?: string): void {
         : {}),
       ...(config.vaults !== undefined
         ? { vaults: sanitizeVaultConfigs(config.vaults) }
+        : {}),
+      ...(config.ai !== undefined
+        ? { ai: sanitizeAiConfig(config.ai) }
         : {}),
       void_drops: sanitizeVoidDropsForDisk(config.void_drops),
     };
