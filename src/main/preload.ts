@@ -58,6 +58,11 @@ import type {
   AiStreamEvent,
 } from './core/ai/types';
 import type {
+  SemanticIndexProgressEvent,
+  SemanticIndexSearchResult,
+  SemanticIndexStatus,
+} from './core/ai/semanticIndexManager';
+import type {
   BrokerPolicy,
   CreateVaultOptions,
   DetachedSignature,
@@ -708,6 +713,28 @@ contextBridge.exposeInMainWorld('ai', {
     ipcRenderer.on('ai:stream-event', listener);
     return () => {
       ipcRenderer.removeListener('ai:stream-event', listener);
+    };
+  },
+  getIndexStatus: (vaultId?: string): Promise<SemanticIndexStatus> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('ai:index-status', vaultId)
+      : ipcRenderer.invoke('ai:index-status'),
+  searchIndex: (
+    query: string,
+    options?: { vaultId?: string; topK?: number }
+  ): Promise<SemanticIndexSearchResult[]> =>
+    options !== undefined
+      ? ipcRenderer.invoke('ai:index-search', query, options)
+      : ipcRenderer.invoke('ai:index-search', query),
+  rebuildIndex: (vaultId?: string): Promise<SemanticIndexStatus> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('ai:index-rebuild', vaultId)
+      : ipcRenderer.invoke('ai:index-rebuild'),
+  onIndexProgress: (callback: (event: SemanticIndexProgressEvent) => void) => {
+    const listener = (_event: any, payload: SemanticIndexProgressEvent) => callback(payload);
+    ipcRenderer.on('ai:index-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('ai:index-progress', listener);
     };
   },
 });

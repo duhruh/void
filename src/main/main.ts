@@ -138,12 +138,18 @@ import type {
 } from './broker/types';
 import { PolicyViolationError } from './core/errors';
 import {
+  AI_INDEX_FILENAME,
   AiOrchestrator,
   AiSecurityError,
+  SemanticIndexManager,
   type AiCapability,
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
+  type NonSecretIndexEntry,
+  type SemanticIndexProgressEvent,
+  type SemanticIndexSearchResult,
+  type SemanticIndexStatus,
 } from './core/ai';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
@@ -263,6 +269,49 @@ let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
+
+function resolveVaultConfigForIndex(vaultId: string): VaultConfig | undefined {
+  return getEffectiveVaultConfigs(currentConfig).find((vc) => vc.id === vaultId);
+}
+
+function getSemanticIndexFilePath(vaultId: string): string {
+  const vc = resolveVaultConfigForIndex(vaultId);
+  // Store inside void-native vault root; avoid age-git root so list() never treats ai-index.age as a secret entry.
+  if (vc?.kind === 'void-native' && vc.path) {
+    return path.join(vc.path, AI_INDEX_FILENAME);
+  }
+  const safeId = vaultId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const baseDir =
+    process.env.VITEST === 'true'
+      ? path.join(os.tmpdir(), `void-test-ai-index-${process.pid}`)
+      : path.join(app.getPath('userData'), 'ai-indices');
+  return path.join(baseDir, safeId, AI_INDEX_FILENAME);
+}
+
+const semanticIndexManager = new SemanticIndexManager({
+  getCryptoProvider: (vaultId) => {
+    const vc = resolveVaultConfigForIndex(vaultId);
+    if (vc && (vc.kind === 'void-native' || vc.kind === 'age-git')) {
+      return createVaultAgeProvider(vc, {
+        recipientsFilePath:
+          vc.kind === 'age-git' && vc.path
+            ? path.join(vc.path, AGE_RECIPIENTS_FILENAME)
+            : undefined,
+      });
+    }
+    return sharedAgeCryptoProvider;
+  },
+  getIndexFilePath: (vaultId) => getSemanticIndexFilePath(vaultId),
+  getRecipients: (vaultId) => vaultRegistry.getRecipients(vaultId),
+  onProgress: (progress: SemanticIndexProgressEvent) => {
+    const windows = [dashboardWindow, quickAccessWindow];
+    for (const win of windows) {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('ai:index-progress', progress);
+      }
+    }
+  },
+});
 
 function getBrokerPolicyStore(): BrokerPolicyStore {
   if (!brokerPolicyStore) {
@@ -1856,6 +1905,7 @@ function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
+  semanticIndexManager.purge();
   vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
@@ -4581,6 +4631,70 @@ function setupIpcHandlers() {
     assertNonEmptyString(streamId, 'streamId');
     return aiOrchestrator.cancelStream(streamId);
   });
+
+  ipcMain.handle('ai:index-status', async (_, vaultId?: string): Promise<SemanticIndexStatus> => {
+    if (vaultId !== undefined) {
+      assertNonEmptyString(vaultId, 'vaultId');
+    }
+    return semanticIndexManager.getStatus(vaultId);
+  });
+
+  ipcMain.handle(
+    'ai:index-search',
+    async (
+      _,
+      query: string,
+      options?: { vaultId?: string; topK?: number }
+    ): Promise<SemanticIndexSearchResult[]> => {
+      assertNonEmptyString(query, 'query');
+      const topK =
+        options?.topK !== undefined && Number.isFinite(options.topK) && options.topK > 0
+          ? Math.min(Math.floor(options.topK), 100)
+          : 10;
+      const targetVaultId = options?.vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        return [];
+      }
+      const status = semanticIndexManager.getStatus(targetVaultId);
+      if (!status.loadedVaultIds.includes(targetVaultId)) {
+        await semanticIndexManager.load(targetVaultId);
+      }
+      const [queryVector] = await aiOrchestrator.embed([query], {
+        tier: 1,
+        capability: 'embed',
+        allowCloud: false,
+      });
+      if (!queryVector) {
+        return [];
+      }
+      return semanticIndexManager.search(queryVector, topK);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:index-rebuild',
+    async (_, vaultId?: string): Promise<SemanticIndexStatus> => {
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No vault is available to rebuild semantic index.');
+      }
+      const summaries = await vaultRegistry.listEntries(targetVaultId);
+      const entries: NonSecretIndexEntry[] = summaries.map((summary) => ({
+        id: summary.id,
+        path: summary.path,
+        type: summary.type,
+        tags: summary.tags,
+      }));
+      await semanticIndexManager.rebuildForVault(targetVaultId, entries, (texts) =>
+        aiOrchestrator.embed(texts, {
+          tier: 1,
+          capability: 'embed',
+          allowCloud: false,
+        })
+      );
+      return semanticIndexManager.getStatus(targetVaultId);
+    }
+  );
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
@@ -5042,6 +5156,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
+  semanticIndexManager.purge();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
@@ -5050,6 +5165,7 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
+  semanticIndexManager.purge();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
