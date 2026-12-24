@@ -58,6 +58,10 @@ import type {
   AiStreamEvent,
 } from './core/ai/types';
 import type {
+  MicroModelProgressEvent,
+  MicroModelStatus,
+} from './core/ai/modelDownloader';
+import type {
   BrokerPolicy,
   CreateVaultOptions,
   DetachedSignature,
@@ -708,6 +712,33 @@ contextBridge.exposeInMainWorld('ai', {
     ipcRenderer.on('ai:stream-event', listener);
     return () => {
       ipcRenderer.removeListener('ai:stream-event', listener);
+    };
+  },
+  getMicroStatus: (modelId?: string): Promise<MicroModelStatus> =>
+    modelId !== undefined
+      ? ipcRenderer.invoke('ai:micro-status', modelId)
+      : ipcRenderer.invoke('ai:micro-status'),
+  downloadMicroModel: (modelId?: string): Promise<MicroModelStatus> =>
+    modelId !== undefined
+      ? ipcRenderer.invoke('ai:micro-download', modelId)
+      : ipcRenderer.invoke('ai:micro-download'),
+  cancelMicroDownload: (modelId?: string): Promise<boolean> =>
+    modelId !== undefined
+      ? ipcRenderer.invoke('ai:micro-cancel-download', modelId)
+      : ipcRenderer.invoke('ai:micro-cancel-download'),
+  importLocalMicroModel: (localPath?: string, modelId?: string): Promise<MicroModelStatus> =>
+    ipcRenderer.invoke('ai:micro-import-local', localPath, modelId),
+  removeMicroModel: (
+    modelId?: string
+  ): Promise<{ removed: boolean; status: MicroModelStatus }> =>
+    modelId !== undefined
+      ? ipcRenderer.invoke('ai:micro-remove', modelId)
+      : ipcRenderer.invoke('ai:micro-remove'),
+  onMicroProgress: (callback: (event: MicroModelProgressEvent) => void) => {
+    const listener = (_event: any, payload: MicroModelProgressEvent) => callback(payload);
+    ipcRenderer.on('ai:micro-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('ai:micro-progress', listener);
     };
   },
 });

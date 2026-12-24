@@ -140,10 +140,16 @@ import { PolicyViolationError } from './core/errors';
 import {
   AiOrchestrator,
   AiSecurityError,
+  EmbeddedMicroProvider,
+  ModelDownloader,
+  getDefaultMicroModel,
+  getDefaultModelsDir,
+  getMicroModelById,
   type AiCapability,
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
+  type MicroModelProgressEvent,
 } from './core/ai';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
@@ -263,6 +269,48 @@ let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
+let microModelDownloader: ModelDownloader | null = null;
+let embeddedMicroProvider: EmbeddedMicroProvider | null = null;
+const activeMicroDownloads = new Map<string, AbortController>();
+
+function getMicroModelDownloader(): ModelDownloader {
+  if (!microModelDownloader) {
+    const baseDir =
+      process.env.VITEST === 'true'
+        ? path.join(os.tmpdir(), `void-test-ai-models-${process.pid}-${randomUUID()}`)
+        : app.getPath('userData');
+    microModelDownloader = new ModelDownloader({ modelsDir: getDefaultModelsDir(baseDir) });
+  }
+  return microModelDownloader;
+}
+
+function ensureEmbeddedMicroProviderRegistered(): EmbeddedMicroProvider {
+  if (!embeddedMicroProvider) {
+    embeddedMicroProvider = new EmbeddedMicroProvider({
+      downloader: getMicroModelDownloader(),
+      manifestEntry: getDefaultMicroModel(),
+      isEnabled: () => Boolean(aiOrchestrator.getConfig().embeddedMicro?.enabled),
+    });
+    aiOrchestrator.registerProvider(embeddedMicroProvider);
+  }
+  return embeddedMicroProvider;
+}
+
+function resolveMicroManifestEntry(modelId?: string) {
+  if (!modelId) return getDefaultMicroModel();
+  const entry = getMicroModelById(modelId);
+  if (!entry) {
+    throw new AiSecurityError('INVALID_PAYLOAD', `Unknown micro model id: ${modelId}`);
+  }
+  return entry;
+}
+
+function cancelAllMicroDownloads(): void {
+  for (const controller of activeMicroDownloads.values()) {
+    controller.abort();
+  }
+  activeMicroDownloads.clear();
+}
 
 function getBrokerPolicyStore(): BrokerPolicyStore {
   if (!brokerPolicyStore) {
@@ -4581,6 +4629,132 @@ function setupIpcHandlers() {
     assertNonEmptyString(streamId, 'streamId');
     return aiOrchestrator.cancelStream(streamId);
   });
+
+  ipcMain.handle('ai:micro-status', async (_, modelId?: string) => {
+    const entry = resolveMicroManifestEntry(modelId);
+    return getMicroModelDownloader().getStatus(entry.id, entry);
+  });
+
+  ipcMain.handle('ai:micro-download', async (event, modelId?: string) => {
+    const entry = resolveMicroManifestEntry(modelId);
+    const existing = activeMicroDownloads.get(entry.id);
+    if (existing) {
+      throw new AiSecurityError('INVALID_PAYLOAD', `Download already in progress for "${entry.id}".`);
+    }
+    const controller = new AbortController();
+    activeMicroDownloads.set(entry.id, controller);
+    const sender = event.sender;
+    const sendProgress = (payload: MicroModelProgressEvent) => {
+      if (sender && !sender.isDestroyed()) {
+        sender.send('ai:micro-progress', payload);
+      }
+    };
+    try {
+      const status = await getMicroModelDownloader().downloadModel(entry, {
+        signal: controller.signal,
+        onProgress: sendProgress,
+      });
+      if (status.state === 'installed' && status.verifiedSha256) {
+        const nextAi = sanitizeAiConfig({
+          ...aiOrchestrator.getConfig(),
+          embeddedMicro: {
+            enabled: Boolean(aiOrchestrator.getConfig().embeddedMicro?.enabled),
+            modelId: entry.id,
+            verifiedSha256: status.verifiedSha256,
+          },
+        });
+        currentConfig = { ...currentConfig, ai: nextAi };
+        saveConfig(currentConfig);
+        aiOrchestrator.updateConfig(nextAi);
+      }
+      return status;
+    } finally {
+      activeMicroDownloads.delete(entry.id);
+    }
+  });
+
+  ipcMain.handle('ai:micro-cancel-download', async (_, modelId?: string) => {
+    const entry = resolveMicroManifestEntry(modelId);
+    const controller = activeMicroDownloads.get(entry.id);
+    if (!controller) return false;
+    controller.abort();
+    activeMicroDownloads.delete(entry.id);
+    return true;
+  });
+
+  ipcMain.handle('ai:micro-import-local', async (event, localPath?: string, modelId?: string) => {
+    const entry = resolveMicroManifestEntry(modelId);
+    let targetPath = typeof localPath === 'string' && localPath.trim() ? localPath.trim() : '';
+    if (!targetPath) {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+      const result = win
+        ? await dialog.showOpenDialog(win, {
+            title: 'Import Verified Micro-AI Bundle',
+            properties: ['openFile'],
+            filters: [
+              { name: 'ONNX Micro-AI Bundle', extensions: ['onnx', 'bin', 'tar', 'gz'] },
+              { name: 'All Files', extensions: ['*'] },
+            ],
+          })
+        : await dialog.showOpenDialog({
+            title: 'Import Verified Micro-AI Bundle',
+            properties: ['openFile'],
+            filters: [
+              { name: 'ONNX Micro-AI Bundle', extensions: ['onnx', 'bin', 'tar', 'gz'] },
+              { name: 'All Files', extensions: ['*'] },
+            ],
+          });
+      if (result.canceled || !result.filePaths?.[0]) {
+        return getMicroModelDownloader().getStatus(entry.id, entry);
+      }
+      targetPath = result.filePaths[0];
+    }
+    const sender = event.sender;
+    const status = await getMicroModelDownloader().importLocalBundle(targetPath, entry, {
+      onProgress: (payload) => {
+        if (sender && !sender.isDestroyed()) {
+          sender.send('ai:micro-progress', payload);
+        }
+      },
+    });
+    if (status.state === 'installed' && status.verifiedSha256) {
+      const nextAi = sanitizeAiConfig({
+        ...aiOrchestrator.getConfig(),
+        embeddedMicro: {
+          enabled: Boolean(aiOrchestrator.getConfig().embeddedMicro?.enabled),
+          modelId: entry.id,
+          verifiedSha256: status.verifiedSha256,
+        },
+      });
+      currentConfig = { ...currentConfig, ai: nextAi };
+      saveConfig(currentConfig);
+      aiOrchestrator.updateConfig(nextAi);
+    }
+    return status;
+  });
+
+  ipcMain.handle('ai:micro-remove', async (_, modelId?: string) => {
+    const entry = resolveMicroManifestEntry(modelId);
+    const controller = activeMicroDownloads.get(entry.id);
+    if (controller) {
+      controller.abort();
+      activeMicroDownloads.delete(entry.id);
+    }
+    const removed = await getMicroModelDownloader().removeModel(entry.id, entry);
+    const prevAi = aiOrchestrator.getConfig();
+    if (!prevAi.embeddedMicro?.modelId || prevAi.embeddedMicro.modelId === entry.id) {
+      const nextAi = sanitizeAiConfig({
+        ...prevAi,
+        tier1Provider: prevAi.tier1Provider === 'embedded-micro' ? 'disabled' : prevAi.tier1Provider,
+        embeddedMicro: { enabled: false },
+      });
+      currentConfig = { ...currentConfig, ai: nextAi };
+      saveConfig(currentConfig);
+      aiOrchestrator.updateConfig(nextAi);
+    }
+    const status = await getMicroModelDownloader().getStatus(entry.id, entry);
+    return { removed, status };
+  });
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
@@ -4837,6 +5011,7 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
   aiOrchestrator.updateConfig(sanitizeAiConfig(currentConfig.ai));
+  ensureEmbeddedMicroProviderRegistered();
 
   if (!isPinentryOnly) {
     voidDropRamStore.configurePersistence({
@@ -5041,6 +5216,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   leaseManager.purgeAll();
+  cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
@@ -5049,6 +5225,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   leaseManager.purgeAll();
+  cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
