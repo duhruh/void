@@ -58,6 +58,11 @@ import type {
 } from '../main/core/ai/types';
 import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
+  SemanticIndexProgressEvent,
+  SemanticIndexSearchResult,
+  SemanticIndexStatus,
+} from '../main/core/ai/semanticIndexManager';
+import type {
   BrokerPolicy,
   CreateVaultOptions,
   DetachedSignature,
@@ -360,6 +365,13 @@ declare global {
       ): Promise<{ streamId: string }>;
       cancelStream(streamId: string): Promise<boolean>;
       onStreamEvent(callback: (event: AiStreamEvent) => void): () => void;
+      getIndexStatus?(vaultId?: string): Promise<SemanticIndexStatus>;
+      searchIndex?(
+        query: string,
+        options?: { vaultId?: string; topK?: number }
+      ): Promise<SemanticIndexSearchResult[]>;
+      rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
+      onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
     };
   }
 }
