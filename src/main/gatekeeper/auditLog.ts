@@ -12,14 +12,19 @@ export type AuditEventType =
   | 'policy_deny'
   | 'void_drop_create'
   | 'void_drop_consume'
-  | 'void_drop_expire';
+  | 'void_drop_expire'
+  | 'firewall_intercept';
 
 export type AuditDecision =
   | 'approved'
   | 'approved_once'
   | 'denied'
   | 'timeout'
-  | 'error';
+  | 'error'
+  | 'redacted'
+  | 'swapped'
+  | 'allowed_once'
+  | 'allowlisted';
 
 export interface AuditCallerInfo {
   id: string;
@@ -126,6 +131,7 @@ export const VALID_AUDIT_EVENT_TYPES: ReadonlySet<AuditEventType> = new Set<Audi
   'void_drop_create',
   'void_drop_consume',
   'void_drop_expire',
+  'firewall_intercept',
 ]);
 
 const VALID_EVENT_TYPES: ReadonlySet<string> = VALID_AUDIT_EVENT_TYPES;
@@ -136,6 +142,10 @@ const VALID_DECISIONS = new Set<string>([
   'denied',
   'timeout',
   'error',
+  'redacted',
+  'swapped',
+  'allowed_once',
+  'allowlisted',
 ]);
 
 const FORBIDDEN_KEY_NORMALIZED = new Set<string>([

@@ -52,6 +52,7 @@ const EVENT_TYPE_OPTIONS: Array<{ value: '' | AuditEventType; label: string }> =
   { value: 'void_drop_create', label: 'Void Drop Create' },
   { value: 'void_drop_consume', label: 'Void Drop Consume' },
   { value: 'void_drop_expire', label: 'Void Drop Expire' },
+  { value: 'firewall_intercept', label: 'Firewall Intercept' },
 ];
 
 const DECISION_OPTIONS: Array<{ value: '' | AuditDecision; label: string }> = [
@@ -61,6 +62,10 @@ const DECISION_OPTIONS: Array<{ value: '' | AuditDecision; label: string }> = [
   { value: 'denied', label: 'Denied' },
   { value: 'timeout', label: 'Timeout' },
   { value: 'error', label: 'Error' },
+  { value: 'redacted', label: 'Redacted' },
+  { value: 'swapped', label: 'Swapped Handle' },
+  { value: 'allowed_once', label: 'Allowed Once' },
+  { value: 'allowlisted', label: 'Allowlisted' },
 ];
 
 const EVENT_TYPE_LABELS: Record<AuditEventType, string> = {
@@ -74,6 +79,7 @@ const EVENT_TYPE_LABELS: Record<AuditEventType, string> = {
   void_drop_create: 'Void Drop Create',
   void_drop_consume: 'Void Drop Consume',
   void_drop_expire: 'Void Drop Expire',
+  firewall_intercept: 'Firewall Intercept',
 };
 
 const DECISION_LABELS: Record<AuditDecision, string> = {
@@ -82,6 +88,10 @@ const DECISION_LABELS: Record<AuditDecision, string> = {
   denied: 'Denied',
   timeout: 'Timeout',
   error: 'Error',
+  redacted: 'Redacted',
+  swapped: 'Swapped Handle',
+  allowed_once: 'Allowed Once',
+  allowlisted: 'Allowlisted',
 };
 
 function formatBytes(bytes: number): string {
@@ -118,6 +128,7 @@ function getEventChipColor(
     case 'void_drop_consume':
       return 'success';
     case 'void_drop_expire':
+    case 'firewall_intercept':
       return 'warning';
     case 'vault_read':
     default:
@@ -130,10 +141,14 @@ function getDecisionChipColor(
 ): 'default' | 'success' | 'warning' | 'error' | 'info' {
   switch (decision) {
     case 'approved':
+    case 'redacted':
       return 'success';
     case 'approved_once':
+    case 'swapped':
       return 'info';
     case 'timeout':
+    case 'allowed_once':
+    case 'allowlisted':
       return 'warning';
     case 'denied':
     case 'error':

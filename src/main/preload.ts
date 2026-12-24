@@ -58,6 +58,12 @@ import type {
   AiStreamEvent,
 } from './core/ai/types';
 import type { FirewallStatusSnapshot } from './firewall/types';
+import type { FirewallAllowlistRule } from './firewall/allowlistStore';
+import type {
+  FirewallInterceptAction,
+  FirewallInterceptResolveResult,
+  FirewallInterceptView,
+} from './firewall/interceptController';
 import type { DetectedLocalRuntime } from './core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -784,4 +790,23 @@ contextBridge.exposeInMainWorld('ai', {
 
 contextBridge.exposeInMainWorld('firewall', {
   getStatus: (): Promise<FirewallStatusSnapshot> => ipcRenderer.invoke('firewall:status'),
+  getIntercept: (): Promise<FirewallInterceptView | null> =>
+    ipcRenderer.invoke('firewall:get-intercept'),
+  resolveIntercept: (
+    sessionId: string,
+    action: FirewallInterceptAction
+  ): Promise<FirewallInterceptResolveResult> =>
+    ipcRenderer.invoke('firewall:resolve-intercept', sessionId, action),
+  listAllowlist: (): Promise<FirewallAllowlistRule[]> =>
+    ipcRenderer.invoke('firewall:allowlist-list'),
+  removeAllowlistRule: (ruleId: string): Promise<boolean> =>
+    ipcRenderer.invoke('firewall:allowlist-remove', ruleId),
+  clearAllowlist: (): Promise<number> => ipcRenderer.invoke('firewall:allowlist-clear'),
+  onInterceptChanged: (callback: (intercept: FirewallInterceptView | null) => void) => {
+    const listener = (_event: any, intercept: FirewallInterceptView | null) => callback(intercept);
+    ipcRenderer.on('firewall:intercept-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('firewall:intercept-changed', listener);
+    };
+  },
 });
