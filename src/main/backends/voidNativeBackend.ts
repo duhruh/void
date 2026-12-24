@@ -86,6 +86,7 @@ export interface VoidNativeEntryPayload {
   secret: string;
   metadata: Record<string, string>;
   body: string;
+  totpUri?: string;
   attachmentRef?: string;
   blobUuid?: string;
   policy?: BrokerPolicy;
@@ -606,6 +607,7 @@ export class VoidNativeBackend implements VaultBackend {
       secret: payload.secret,
       metadata: { ...payload.metadata },
       body: payload.body,
+      ...(payload.totpUri !== undefined ? { totpUri: payload.totpUri } : {}),
       ...(payload.attachmentRef !== undefined ? { attachmentRef: payload.attachmentRef } : {}),
       ...(activePolicy !== undefined ? { policy: clonePolicy(activePolicy) } : {}),
     };
@@ -655,6 +657,7 @@ export class VoidNativeBackend implements VaultBackend {
       secret: entry.secret,
       metadata: { ...entry.metadata },
       body: entry.body,
+      ...(entry.totpUri !== undefined && entry.totpUri.trim() ? { totpUri: entry.totpUri.trim() } : {}),
       ...(entry.attachmentRef !== undefined ? { attachmentRef: entry.attachmentRef } : {}),
       ...(existing?.blobUuid !== undefined ? { blobUuid: existing.blobUuid } : {}),
       ...(effectivePolicy !== undefined ? { policy: clonePolicy(effectivePolicy) } : {}),
@@ -666,6 +669,7 @@ export class VoidNativeBackend implements VaultBackend {
       secret: payload.secret,
       metadata: payload.metadata,
       body: payload.body,
+      totpUri: payload.totpUri,
       attachmentRef: payload.attachmentRef,
       blobUuid: payload.blobUuid,
     });
@@ -1030,6 +1034,7 @@ export class VoidNativeBackend implements VaultBackend {
         secret: entryPayload.secret,
         metadata: entryPayload.metadata,
         body: entryPayload.body,
+        totpUri: entryPayload.totpUri,
         attachmentRef: entryPayload.attachmentRef,
         blobUuid,
       });
@@ -1594,6 +1599,7 @@ export class VoidNativeBackend implements VaultBackend {
         secret: rewritten.secret,
         metadata: rewritten.metadata,
         body: rewritten.body,
+        totpUri: rewritten.totpUri,
         attachmentRef: rewritten.attachmentRef,
         blobUuid: rewritten.blobUuid,
       });

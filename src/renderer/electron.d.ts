@@ -10,6 +10,8 @@ import type { VoidDropSenderSignatureLayer } from '../main/voidDropEnvelope';
 import type { SigningAlgorithmStatus } from '../main/crypto/signingProvider';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
+import type { TotpCodeResult, TotpConfig } from '../main/totp';
+import type { DecodedMigrationBatch, EncodedMigrationResult } from '../main/googleAuthMigration';
 import type {
   AgentConsentPromptPayload,
   BiometricPromptPayload,
@@ -86,7 +88,8 @@ declare global {
         path: string,
         password: string,
         metadata: Record<string, string>,
-        rawBody: string
+        rawBody: string,
+        totpUri?: string
       ): Promise<void>;
       quickCreateSecret(
         path: string,
@@ -211,6 +214,18 @@ declare global {
       respond(response: PinentryResponse): Promise<void>;
       getStatus(): Promise<PinentryStatus>;
       testPrompt(): Promise<{ ok: boolean; error?: string }>;
+    };
+    totp: {
+      parse(input: string, defaults?: { issuer?: string; account?: string }): Promise<TotpConfig>;
+      buildUri(config: TotpConfig): Promise<string>;
+      generate(uriOrConfig: TotpConfig | string): Promise<TotpCodeResult>;
+      generateQr(text: string): Promise<string>;
+      decodeMigration(uri: string): Promise<DecodedMigrationBatch>;
+      encodeMigration(uris: string[]): Promise<EncodedMigrationResult>;
+      copyCodeForSecret(
+        secretPath: string,
+        vaultId?: string
+      ): Promise<{ copied: boolean; code?: string; remainingSeconds?: number; period?: number; reason?: string }>;
     };
     gatekeeper?: {
       onPrompt(callback: (req: GatekeeperPromptRequest) => void): () => void;

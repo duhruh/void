@@ -148,6 +148,7 @@ export interface VaultEntry extends VaultEntrySummary {
   secret: string;
   metadata: Record<string, string>;
   body: string;
+  totpUri?: string;
   attachmentRef?: string;
   policy?: BrokerPolicy;
 }

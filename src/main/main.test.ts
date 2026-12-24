@@ -433,8 +433,9 @@ describe('Main Process Entry', () => {
 
     vi.mocked(showSecret).mockResolvedValue({
       password: 'top-secret-password',
-      metadata: { Username: 'alice@example.com', OTP: '654321' },
+      metadata: { Username: 'alice@example.com' },
       rawBody: '',
+      totpUri: 'otpauth://totp/Work:alice%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Work',
     });
 
     mockSpawn.mockImplementation(() => {
@@ -473,10 +474,10 @@ describe('Main Process Entry', () => {
     expect(mockSpawn).not.toHaveBeenCalled();
     expect(clipboard.writeBuffer).not.toHaveBeenCalled();
 
-    // TOTP copy should apply secret handling and be purged on lock-screen
+    // TOTP copy should compute a live 6-digit code, apply secret handling, and be purged on lock-screen
     const totpResult = await copyFieldHandler({}, 'work/email', 'totp');
     expect(totpResult).toEqual({ ok: true, copied: true });
-    expect(clipboard.writeText).toHaveBeenCalledWith('654321');
+    expect(clipboard.writeText).toHaveBeenLastCalledWith(expect.stringMatching(/^\d{6}$/));
     if (process.platform === 'win32' || process.platform === 'darwin') {
       expect(mockSpawn).toHaveBeenCalledTimes(1);
     }

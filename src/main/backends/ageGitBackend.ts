@@ -88,6 +88,7 @@ interface SerializedAgeEntry {
   body: string;
   tags: string[];
   updatedAt: number;
+  totpUri?: string;
   attachmentRef?: string;
   policy?: BrokerPolicy;
 }
@@ -130,6 +131,9 @@ function isSerializedAgeEntry(value: unknown): value is SerializedAgeEntry {
     return false;
   }
   if (!Object.values(obj.metadata as Record<string, unknown>).every((v) => typeof v === 'string')) {
+    return false;
+  }
+  if (obj.totpUri !== undefined && typeof obj.totpUri !== 'string') {
     return false;
   }
   if (obj.attachmentRef !== undefined && typeof obj.attachmentRef !== 'string') {
@@ -329,6 +333,7 @@ export class AgeGitBackend implements VaultBackend {
           secret: parsed.secret,
           metadata: { ...parsed.metadata },
           body: parsed.body,
+          ...(parsed.totpUri !== undefined ? { totpUri: parsed.totpUri } : {}),
           ...(parsed.attachmentRef !== undefined ? { attachmentRef: parsed.attachmentRef } : {}),
           ...(parsed.policy !== undefined ? { policy: { ...parsed.policy } } : {}),
         };
@@ -378,6 +383,7 @@ export class AgeGitBackend implements VaultBackend {
       body: entry.body,
       tags: [...entry.tags],
       updatedAt: entry.updatedAt || Date.now(),
+      ...(entry.totpUri !== undefined && entry.totpUri.trim() ? { totpUri: entry.totpUri.trim() } : {}),
       ...(entry.attachmentRef !== undefined ? { attachmentRef: entry.attachmentRef } : {}),
       ...(entry.policy !== undefined ? { policy: { ...entry.policy } } : {}),
     };

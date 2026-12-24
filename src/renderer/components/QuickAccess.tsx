@@ -291,15 +291,30 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
   const copyToClipboardAndClose = async (path: string, type: 'password' | 'username' | 'totp' = 'password') => {
     if (!window.windowControl) return;
-    if (!window.vault?.copyField && !window.gopass) return;
+    if (!window.vault?.copyField && !window.totp?.copyCodeForSecret && !window.gopass) return;
     try {
+      setCommandError('');
       if (window.vault?.copyField) {
         const activeVaultId = defaultVaultIdRef.current;
         const activeVaultKind = defaultVaultKindRef.current;
-        if (activeVaultId && activeVaultKind && activeVaultKind !== 'gopass') {
-          await window.vault.copyField(path, type, activeVaultId);
-        } else {
-          await window.vault.copyField(path, type);
+        const result =
+          activeVaultId && activeVaultKind && activeVaultKind !== 'gopass'
+            ? await window.vault.copyField(path, type, activeVaultId)
+            : await window.vault.copyField(path, type);
+        if (type === 'totp' && result && !result.copied) {
+          setCommandError('No TOTP configured for this secret');
+          return;
+        }
+      } else if (type === 'totp' && window.totp?.copyCodeForSecret) {
+        const activeVaultId = defaultVaultIdRef.current;
+        const activeVaultKind = defaultVaultKindRef.current;
+        const result =
+          activeVaultId && activeVaultKind && activeVaultKind !== 'gopass'
+            ? await window.totp.copyCodeForSecret(path, activeVaultId)
+            : await window.totp.copyCodeForSecret(path);
+        if (!result.copied) {
+          setCommandError(result.reason || 'No TOTP configured for this secret');
+          return;
         }
       } else if (window.gopass) {
         const data = await window.gopass.showSecret(path);
@@ -319,7 +334,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                        getMetaCaseInsensitive(data.metadata, 'user') ||
                        '';
         } else if (type === 'totp') {
-          textToCopy = getMetaCaseInsensitive(data.metadata, 'totp') ||
+          textToCopy = data.totpUri ||
+                       getMetaCaseInsensitive(data.metadata, 'totp') ||
                        getMetaCaseInsensitive(data.metadata, 'otp') ||
                        '';
         }
@@ -335,8 +351,11 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
       // Auto-close
       await window.windowControl.hideQuickAccess();
-    } catch (err) {
+    } catch (err: any) {
       console.error(`Failed to retrieve secret to copy ${type}:`, err);
+      if (type === 'totp') {
+        setCommandError(err?.message || 'Failed to generate TOTP code');
+      }
     }
   };
 
@@ -600,6 +619,16 @@ export default function QuickAccess({ config }: QuickAccessProps) {
             </List>
           )}
         </Box>
+
+        {!activeCommand && commandError && (
+          <Typography
+            variant="caption"
+            role="alert"
+            sx={{ px: 2.5, pb: 1, color: '#ff6b6b', fontWeight: 500 }}
+          >
+            {commandError}
+          </Typography>
+        )}
 
         {/* Footer shortcuts */}
         <Box

@@ -40,6 +40,36 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('audit', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('broker', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('totp', expect.any(Object));
+  });
+
+  it('should route window.totp methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const totpExposed = mockCalls.find(call => call[0] === 'totp')?.[1] as any;
+    expect(totpExposed).toBeDefined();
+
+    await totpExposed.parse('JBSWY3DPEHPK3PXP');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:parse', 'JBSWY3DPEHPK3PXP', undefined);
+
+    await totpExposed.generate('otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:generate', 'otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+
+    await totpExposed.generateQr('otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:generate-qr', 'otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+
+    await totpExposed.decodeMigration('otpauth-migration://offline?data=abc');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-migration', 'otpauth-migration://offline?data=abc');
+
+    await totpExposed.encodeMigration(['otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP']);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:encode-migration', ['otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP']);
+
+    await totpExposed.copyCodeForSecret('work/github');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:copy-for-secret', 'work/github');
+
+    await totpExposed.copyCodeForSecret('work/github', 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:copy-for-secret', 'work/github', 'vault-1');
   });
 
   it('should route expanded window.vault methods (including copyField) to ipcRenderer.invoke', async () => {
