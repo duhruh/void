@@ -29,7 +29,8 @@ import ExpandLessIcon from '@mui/icons-material/ExpandLessOutlined';
 import SecurityIcon from '@mui/icons-material/SecurityOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmberOutlined';
 import type { TotpAlgorithm, TotpCodeResult, TotpConfig } from '../../main/totp';
-import { decodeQrFromImageBlob, decodeQrFromVideoFrame } from '../utils/qrDecode';
+import { decodeQrFromImageBlob } from '../utils/qrDecode';
+import WebcamQrScanner from './WebcamQrScanner';
 
 interface TotpCardProps {
   totpUri?: string;
@@ -63,11 +64,6 @@ export default function TotpCard({
 
   // Webcam Scanner Modal
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const scanTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync raw input when selected secret changes
@@ -264,67 +260,6 @@ export default function TotpCard({
       }
     }
   };
-
-  const stopCamera = useCallback(() => {
-    if (scanTimerRef.current !== null) {
-      window.clearInterval(scanTimerRef.current);
-      scanTimerRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!cameraOpen) {
-      stopCamera();
-      return;
-    }
-
-    let cancelled = false;
-    setCameraError('');
-
-    const start = async () => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Camera access is not available in this environment.');
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment' },
-        });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        scanTimerRef.current = window.setInterval(() => {
-          if (!videoRef.current || !canvasRef.current) return;
-          const decoded = decodeQrFromVideoFrame(videoRef.current, canvasRef.current);
-          if (decoded) {
-            stopCamera();
-            setCameraOpen(false);
-            void applyTotpInput(decoded);
-          }
-        }, 250);
-      } catch (err: any) {
-        if (!cancelled) {
-          setCameraError(err?.message || 'Unable to access webcam.');
-        }
-      }
-    };
-
-    void start();
-    return () => {
-      cancelled = true;
-      stopCamera();
-    };
-  }, [cameraOpen, stopCamera, applyTotpInput]);
 
   // Hide completely in View mode if no TOTP is configured
   if (!isEditing && !totpUri) {
@@ -714,24 +649,15 @@ export default function TotpCard({
       <Dialog open={cameraOpen} onClose={() => setCameraOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle sx={{ fontWeight: 600 }}>Scan TOTP QR Code</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
-          {cameraError ? (
-            <Alert severity="error" sx={{ width: '100%' }}>
-              {cameraError}
-            </Alert>
-          ) : (
-            <>
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                style={{ width: '100%', borderRadius: '12px', backgroundColor: '#000' }}
-              />
-              <canvas ref={canvasRef} style={{ display: 'none' }} />
-              <Typography variant="caption" color="text.secondary" textAlign="center">
-                Hold your QR code in front of the camera.
-              </Typography>
-            </>
-          )}
+          <WebcamQrScanner
+            active={cameraOpen}
+            onDecode={(decoded) => {
+              setCameraOpen(false);
+              void applyTotpInput(decoded);
+            }}
+            scanIntervalMs={250}
+            helperText="Hold your QR code in front of the camera."
+          />
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setCameraOpen(false)}>Cancel</Button>

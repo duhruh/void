@@ -29,7 +29,8 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeftOutlined';
 import ChevronRightIcon from '@mui/icons-material/ChevronRightOutlined';
 import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
 import type { TotpConfig } from '../../main/totp';
-import { decodeQrFromImageBlob, decodeQrFromVideoFrame } from '../utils/qrDecode';
+import { decodeQrFromImageBlob } from '../utils/qrDecode';
+import WebcamQrScanner from './WebcamQrScanner';
 
 interface TotpMigrationDialogProps {
   open: boolean;
@@ -177,11 +178,6 @@ export default function TotpMigrationDialog({
 
   // Webcam state for Import tab
   const [scanning, setScanning] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const scanTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // --- Export State ---
@@ -194,66 +190,6 @@ export default function TotpMigrationDialog({
   const [exportSkipped, setExportSkipped] = useState<Array<{ label: string; reason: string; fallbackUri?: string }>>([]);
   const [fallbackQrUrl, setFallbackQrUrl] = useState<string | null>(null);
   const [fallbackQrTitle, setFallbackQrTitle] = useState('');
-
-  const stopCamera = useCallback(() => {
-    if (scanTimerRef.current !== null) {
-      window.clearInterval(scanTimerRef.current);
-      scanTimerRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!open || tab !== 'import' || !scanning) {
-      stopCamera();
-      return;
-    }
-
-    let cancelled = false;
-    setCameraError('');
-
-    const start = async () => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Camera access is not available in this environment.');
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment' },
-        });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        scanTimerRef.current = window.setInterval(() => {
-          if (!videoRef.current || !canvasRef.current) return;
-          const decoded = decodeQrFromVideoFrame(videoRef.current, canvasRef.current);
-          if (decoded) {
-            void ingestUriRef.current(decoded);
-          }
-        }, 300);
-      } catch (err: any) {
-        if (!cancelled) {
-          setCameraError(err?.message || 'Unable to access webcam.');
-        }
-      }
-    };
-
-    void start();
-    return () => {
-      cancelled = true;
-      stopCamera();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, tab, scanning, stopCamera]);
 
   const candidateIdsKey = useMemo(() => candidates.map((c) => c.id).join(','), [candidates]);
 
@@ -713,23 +649,14 @@ export default function TotpMigrationDialog({
             </Box>
 
             {scanning && (
-              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 }}>
-                {cameraError ? (
-                  <Alert severity="error" sx={{ width: '100%' }}>
-                    {cameraError}
-                  </Alert>
-                ) : (
-                  <>
-                    <video
-                      ref={videoRef}
-                      playsInline
-                      muted
-                      style={{ width: '100%', maxWidth: 360, borderRadius: '12px', backgroundColor: '#000' }}
-                    />
-                    <canvas ref={canvasRef} style={{ display: 'none' }} />
-                  </>
-                )}
-              </Box>
+              <WebcamQrScanner
+                active={open && tab === 'import' && scanning}
+                onDecode={(decoded) => {
+                  void ingestUriRef.current(decoded);
+                }}
+                scanIntervalMs={300}
+                maxWidth={360}
+              />
             )}
 
             <Box sx={{ display: 'flex', gap: 1 }}>
