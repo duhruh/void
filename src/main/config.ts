@@ -164,6 +164,7 @@ export interface AppConfig {
     shortcut_copy_password: string;
     shortcut_copy_username: string;
     shortcut_copy_totp: string;
+    shortcut_preview_totp?: string;
     shortcut_edit_secret: string;
     global_pwgen_hotkey: string;
     pwgen_arguments: string;
@@ -226,6 +227,7 @@ const DEFAULT_CONFIG: AppConfig = {
     shortcut_copy_password: 'Control+C',
     shortcut_copy_username: 'Alt+U',
     shortcut_copy_totp: 'Alt+O',
+    shortcut_preview_totp: 'Alt+T',
     shortcut_edit_secret: 'Alt+E',
     global_pwgen_hotkey: 'CommandOrControl+Shift+G',
     pwgen_arguments: '20',

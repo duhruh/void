@@ -71,6 +71,12 @@ describe('Preload Bridge', () => {
     await totpExposed.copyCodeForSecret('work/github', 'vault-1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:copy-for-secret', 'work/github', 'vault-1');
 
+    await totpExposed.previewCodeForSecret('work/github');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:preview-for-secret', 'work/github');
+
+    await totpExposed.previewCodeForSecret('work/github', 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:preview-for-secret', 'work/github', 'vault-1');
+
     await totpExposed.decodeQrImage('ZmFrZQ==');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-qr-image', 'ZmFrZQ==');
 

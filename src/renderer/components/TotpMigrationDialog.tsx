@@ -31,6 +31,7 @@ import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
 import type { TotpConfig } from '../../main/totp';
 import { decodeQrFromImageBlob } from '../utils/qrDecode';
 import WebcamQrScanner from './WebcamQrScanner';
+import { recordKnownTotpPath } from '../utils/totpPathCache';
 
 interface TotpMigrationDialogProps {
   open: boolean;
@@ -451,6 +452,7 @@ export default function TotpMigrationDialog({
             await window.gopass.insertSecret(path, '', metadata, '', item.uri);
           }
         }
+        recordKnownTotpPath(path, true);
       }
 
       await onImported();

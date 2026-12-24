@@ -67,6 +67,7 @@ import type { UpdateStatus } from '../../main/updater';
 import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
 import TotpCard from './TotpCard';
 import TotpMigrationDialog from './TotpMigrationDialog';
+import { recordKnownTotpPath } from '../utils/totpPathCache';
 import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { detectFileMimeType } from '../utils/mimeType';
@@ -998,6 +999,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
         const entryId = secretIdByPath[pathStr] || pathStr;
         const entry = await window.vault.getEntry(dataSourceVault.id, entryId);
+        recordKnownTotpPath(pathStr, Boolean(entry.totpUri));
         setActiveSecret({
           password: entry.secret,
           metadata: entry.metadata || {},
@@ -1007,6 +1009,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setShowPassword(false);
       } else if (window.gopass) {
         const details = await window.gopass.showSecret(pathStr);
+        recordKnownTotpPath(pathStr, Boolean(details.totpUri));
         setActiveSecret(details);
         setShowPassword(false);
       }
@@ -1430,6 +1433,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             body: activeSecret.rawBody,
             ...(activeSecret.totpUri ? { totpUri: activeSecret.totpUri } : {}),
           });
+          recordKnownTotpPath(finalPath, Boolean(activeSecret.totpUri));
         }
       } else if (window.gopass) {
         if (pendingImportFile) {
@@ -1443,6 +1447,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             activeSecret.rawBody,
             activeSecret.totpUri
           );
+          recordKnownTotpPath(finalPath, Boolean(activeSecret.totpUri));
         }
       } else {
         return;

@@ -11,7 +11,7 @@ import type { VoidDropSenderSignatureLayer } from './voidDropEnvelope';
 import type { SigningAlgorithmStatus } from './crypto/signingProvider';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import type { PinentryStatus } from './pinentryInstaller';
-import type { TotpCodeResult, TotpConfig } from './totp';
+import type { TotpCodeResult, TotpConfig, TotpEncoder } from './totp';
 import type { DecodedMigrationBatch, EncodedMigrationResult } from './googleAuthMigration';
 import type {
   AgentConsentPromptPayload,
@@ -518,6 +518,25 @@ contextBridge.exposeInMainWorld('totp', {
     vaultId !== undefined
       ? ipcRenderer.invoke('totp:copy-for-secret', secretPath, vaultId)
       : ipcRenderer.invoke('totp:copy-for-secret', secretPath),
+  previewCodeForSecret: (
+    secretPath: string,
+    vaultId?: string
+  ): Promise<{
+    hasTotp: boolean;
+    code?: string;
+    formattedCode?: string;
+    nextCode?: string;
+    nextFormattedCode?: string;
+    remainingSeconds?: number;
+    period?: number;
+    encoder?: TotpEncoder;
+    issuer?: string;
+    account?: string;
+    reason?: string;
+  }> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('totp:preview-for-secret', secretPath, vaultId)
+      : ipcRenderer.invoke('totp:preview-for-secret', secretPath),
 });
 
 contextBridge.exposeInMainWorld('gatekeeper', {
