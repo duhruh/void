@@ -1209,4 +1209,74 @@ describe('VoidNativeBackend', () => {
     expect(resurrected.updatedAt).toBe(2001);
     expect(uKeep).toBeDefined();
   });
+
+  it('moves entries in encrypted index preserving UUID and blob, with collision guard and force overwrite', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const backend = new VoidNativeBackend({
+      id: 'native-move',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      getRecipients: () => TEST_RECIPIENTS,
+      now: () => 5000,
+    });
+    await backend.init();
+
+    await backend.put(
+      {
+        id: '',
+        path: 'old/account',
+        type: 'login',
+        tags: ['finance'],
+        updatedAt: 5000,
+        brokerable: false,
+        secret: 'pw-one',
+        metadata: { username: 'alice' },
+        body: 'body-one',
+      },
+      {}
+    );
+    await backend.writeBinaryStream('old/account', Readable.from([Buffer.from('blob-one')]), {});
+    const original = (await backend.list())[0];
+
+    await backend.put(
+      {
+        id: '',
+        path: 'taken/path',
+        type: 'login',
+        tags: [],
+        updatedAt: 5000,
+        brokerable: false,
+        secret: 'pw-two',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+
+    await expect(backend.move('old/account', 'taken/path', {})).rejects.toThrow(/already exists/i);
+    await expect(backend.move('missing/path', 'new/path', {})).rejects.toThrow(EntryNotFoundError);
+
+    // Move preserves UUID and binary attachment
+    await backend.move('old/account', 'finance/account', {});
+    const moved = await backend.get('finance/account', {});
+    expect(moved.id).toBe(original.id);
+    expect(moved.path).toBe('finance/account');
+    expect(moved.secret).toBe('pw-one');
+    expect(vcs.commits.at(-1)).toBe('void: move entry');
+
+    const stream = await backend.readBinaryStream('finance/account', {});
+    const chunks: Buffer[] = [];
+    for await (const c of stream as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
+    expect(Buffer.concat(chunks).toString('utf8')).toBe('blob-one');
+
+    // Force overwrite replaces target and tombstones colliding entry
+    const takenId = (await backend.get('taken/path', {})).id;
+    await backend.move('finance/account', 'taken/path', {}, { force: true });
+    const afterOverwrite = await backend.get('taken/path', {});
+    expect(afterOverwrite.id).toBe(original.id);
+    expect(afterOverwrite.secret).toBe('pw-one');
+    await expect(backend.get(takenId, {})).rejects.toThrow(EntryNotFoundError);
+  });
 });

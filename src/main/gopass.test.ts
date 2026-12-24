@@ -9,6 +9,8 @@ import {
   showSecret,
   insertSecret,
   deleteSecret,
+  moveSecret,
+  moveSecrets,
   syncSecrets,
   generatePassword
 } from './gopass';
@@ -151,6 +153,49 @@ describe('gopass CLI wrapper', () => {
       mockSpawnSuccess('');
       await deleteSecret('my/path');
       expect(spawn).toHaveBeenCalledWith('gopass', ['rm', '--force', 'my/path'], expect.any(Object));
+    });
+
+    it('moveSecret should run mv command with optional --force', async () => {
+      mockSpawnSuccess('');
+      await moveSecret('old/path', 'new/path');
+      expect(spawn).toHaveBeenCalledWith('gopass', ['mv', 'old/path', 'new/path'], expect.any(Object));
+
+      await moveSecret('old/path', 'new/path', true);
+      expect(spawn).toHaveBeenCalledWith('gopass', ['mv', '--force', 'old/path', 'new/path'], expect.any(Object));
+    });
+
+    it('moveSecrets should move sequentially and collect partial failures', async () => {
+      let callCount = 0;
+      vi.mocked(spawn).mockImplementation((() => {
+        callCount += 1;
+        const shouldFail = callCount === 2;
+        return {
+          stdout: { on: vi.fn() },
+          stderr: {
+            on: vi.fn((event: string, cb: (buf: Buffer) => void) => {
+              if (shouldFail && event === 'data') cb(Buffer.from('permission denied'));
+            }),
+          },
+          on: vi.fn((event: string, cb: (code: number) => void) => {
+            if (event === 'close') cb(shouldFail ? 1 : 0);
+          }),
+          stdin: { write: vi.fn(), end: vi.fn() },
+        };
+      }) as any);
+
+      const result = await moveSecrets([
+        { from: 'a/one', to: 'b/one' },
+        { from: 'a/two', to: 'b/two' },
+        { from: 'a/three', to: 'b/three' },
+      ]);
+
+      expect(result.moved).toEqual([
+        { from: 'a/one', to: 'b/one' },
+        { from: 'a/three', to: 'b/three' },
+      ]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0].from).toBe('a/two');
+      expect(result.failed[0].error).toContain('permission denied');
     });
 
     it('syncSecrets should run sync command', async () => {

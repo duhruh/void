@@ -55,6 +55,7 @@ const OPAQUE_COMMIT_MESSAGES = {
   init: 'void: init vault',
   put: 'void: update entry',
   delete: 'void: remove entry',
+  move: 'void: move entry',
   binary: 'void: update binary',
   sync: 'void: sync index',
   policy: 'void: update policy',
@@ -757,6 +758,98 @@ export class VoidNativeBackend implements VaultBackend {
     }
 
     await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.delete);
+  }
+
+  async move(
+    fromId: string,
+    toPath: string,
+    ctx: AccessContext = {},
+    options?: { force?: boolean }
+  ): Promise<void> {
+    await this.ensureTrustedPoliciesLoaded();
+    const index = await this.loadIndex(ctx);
+    const uuid = this.resolveEntryUuid(index, fromId);
+    if (!uuid) {
+      throw new EntryNotFoundError(fromId, this.id);
+    }
+    assertOpaqueUuid(uuid);
+
+    const normalizedToPath = toPath
+      .replace(/\\/g, '/')
+      .trim()
+      .replace(/\/+/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    if (!normalizedToPath) {
+      throw new VaultError('Destination path cannot be empty.', 'INVALID_ENTRY_PATH');
+    }
+    for (const seg of normalizedToPath.split('/')) {
+      if (!seg.trim() || seg === '.' || seg === '..') {
+        throw new VaultError(`Invalid destination path segment: ${toPath}`, 'INVALID_ENTRY_PATH');
+      }
+    }
+
+    const existing = index.entries[uuid];
+    if (existing.path === normalizedToPath) {
+      return;
+    }
+
+    const collidingEntry = Object.values(index.entries).find(
+      (entry) => entry.uuid !== uuid && entry.path === normalizedToPath
+    );
+    if (collidingEntry && !options?.force) {
+      throw new VaultError(
+        `Entry already exists at destination: ${normalizedToPath}`,
+        'ENTRY_EXISTS'
+      );
+    }
+
+    const now = this.now();
+    const recipients = await this.resolveWriteRecipients();
+    let trustedChanged = false;
+
+    if (collidingEntry) {
+      const collideUuid = assertOpaqueUuid(collidingEntry.uuid);
+      await unlinkIfExists(this.entryPath(collideUuid));
+      if (collidingEntry.blobUuid !== undefined) {
+        const blobUuid = assertOpaqueUuid(collidingEntry.blobUuid);
+        await unlinkIfExists(this.blobPath(blobUuid));
+      }
+      delete index.entries[collideUuid];
+      index.tombstones[collideUuid] = {
+        uuid: collideUuid,
+        deletedAt: now,
+        ...(this.deviceId !== undefined ? { deviceId: this.deviceId } : {}),
+      };
+      this.pendingPolicyEscalations.delete(collideUuid);
+      if (this.trustedPolicies.delete(collideUuid)) {
+        trustedChanged = true;
+      }
+    }
+
+    const payload = await this.readEncryptedEntry(uuid, ctx);
+    const updatedPayload: VoidNativeEntryPayload = {
+      ...payload,
+      path: normalizedToPath,
+      updatedAt: now,
+    };
+    await this.writeEncryptedEntry(uuid, updatedPayload, recipients);
+
+    index.entries[uuid] = {
+      ...existing,
+      path: normalizedToPath,
+      updatedAt: now,
+      ...(this.deviceId !== undefined ? { deviceId: this.deviceId } : {}),
+    };
+    index.updatedAt = Math.max(index.updatedAt, now);
+
+    await this.writeEncryptedIndex(index, recipients);
+    this.cachedIndex = index;
+
+    if (trustedChanged) {
+      await this.persistTrustedPolicies();
+    }
+
+    await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.move);
   }
 
   async readBinaryStream(id: string, ctx: AccessContext): Promise<NodeJS.ReadableStream> {

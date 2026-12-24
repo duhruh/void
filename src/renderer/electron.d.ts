@@ -60,6 +60,8 @@ import type {
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
   MountVaultOptions,
+  MoveBatchResult,
+  MoveOperation,
   PolicyEscalationSummary,
   RecipientInfo,
   RotateRecipientsResult,
@@ -93,6 +95,8 @@ declare global {
         rawBody: string
       ): Promise<void>;
       deleteSecret(path: string): Promise<void>;
+      moveSecret?(fromPath: string, toPath: string, force?: boolean): Promise<void>;
+      moveSecrets?(moves: MoveOperation[], force?: boolean): Promise<MoveBatchResult>;
       syncSecrets(): Promise<void>;
       pwgen(argsStr: string): Promise<string>;
       listMounts(): Promise<Array<{ alias: string; path: string; isRoot: boolean }>>;
@@ -145,6 +149,12 @@ declare global {
       getEntry?(vaultId: string, id: string): Promise<VaultEntry>;
       putEntry?(vaultId: string, entry: VaultEntry): Promise<void>;
       deleteEntry?(vaultId: string, id: string): Promise<void>;
+      moveEntry?(vaultId: string, fromId: string, toPath: string, force?: boolean): Promise<void>;
+      moveEntries?(
+        vaultId: string,
+        moves: MoveOperation[],
+        force?: boolean
+      ): Promise<MoveBatchResult>;
       sync?(vaultId?: string): Promise<void>;
       getRecipients?(vaultId: string): Promise<RecipientInfo[]>;
       readBinary?(vaultId: string, id: string): Promise<string>;

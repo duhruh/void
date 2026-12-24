@@ -61,6 +61,8 @@ import type {
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
   MountVaultOptions,
+  MoveBatchResult,
+  MoveOperation,
   PolicyEscalationSummary,
   RecipientInfo,
   RotateRecipientsResult,
@@ -84,6 +86,8 @@ const DEPRECATION_REPLACEMENTS: Record<string, string> = {
   'gopass.insertSecret': 'migrate to window.vault.*',
   'gopass.quickCreateSecret': 'migrate to window.vault.*',
   'gopass.deleteSecret': 'migrate to window.vault.*',
+  'gopass.moveSecret': 'migrate to window.vault.moveEntry',
+  'gopass.moveSecrets': 'migrate to window.vault.moveEntries',
   'gopass.syncSecrets': 'migrate to window.vault.*',
   'gopass.pwgen': 'migrate to window.vault.*',
   'gopass.listMounts': 'migrate to window.vault.listVaults() / multi-vault management',
@@ -151,6 +155,14 @@ contextBridge.exposeInMainWorld('gopass', {
   deleteSecret: (path: string): Promise<void> => {
     warnDeprecated('gopass', 'deleteSecret');
     return ipcRenderer.invoke('gopass:delete', path);
+  },
+  moveSecret: (fromPath: string, toPath: string, force?: boolean): Promise<void> => {
+    warnDeprecated('gopass', 'moveSecret');
+    return ipcRenderer.invoke('gopass:move', fromPath, toPath, force);
+  },
+  moveSecrets: (moves: MoveOperation[], force?: boolean): Promise<MoveBatchResult> => {
+    warnDeprecated('gopass', 'moveSecrets');
+    return ipcRenderer.invoke('gopass:move-batch', moves, force);
   },
   syncSecrets: (): Promise<void> => {
     warnDeprecated('gopass', 'syncSecrets');
@@ -339,6 +351,17 @@ contextBridge.exposeInMainWorld('vault', {
     ipcRenderer.invoke('vault:put', vaultId, entry),
   deleteEntry: (vaultId: string, id: string): Promise<void> =>
     ipcRenderer.invoke('vault:delete', vaultId, id),
+  moveEntry: (
+    vaultId: string,
+    fromId: string,
+    toPath: string,
+    force?: boolean
+  ): Promise<void> => ipcRenderer.invoke('vault:move', vaultId, fromId, toPath, force),
+  moveEntries: (
+    vaultId: string,
+    moves: MoveOperation[],
+    force?: boolean
+  ): Promise<MoveBatchResult> => ipcRenderer.invoke('vault:move-batch', vaultId, moves, force),
   sync: (vaultId?: string): Promise<void> =>
     vaultId !== undefined
       ? ipcRenderer.invoke('vault:sync', vaultId)

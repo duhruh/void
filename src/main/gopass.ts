@@ -1,6 +1,9 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import type { MoveOperation, MoveBatchResult } from './core/types';
+
+export type { MoveOperation, MoveBatchResult };
 
 export interface SecretData {
   password: string;
@@ -179,6 +182,37 @@ export async function insertSecret(
  */
 export async function deleteSecret(secretPath: string): Promise<void> {
   await executeGopass(['rm', '--force', secretPath]);
+}
+
+/**
+ * Moves or renames a secret (or directory) using gopass mv
+ */
+export async function moveSecret(fromPath: string, toPath: string, force = false): Promise<void> {
+  const args = force ? ['mv', '--force', fromPath, toPath] : ['mv', fromPath, toPath];
+  await executeGopass(args);
+}
+
+/**
+ * Sequentially moves multiple secrets, capturing per-item failures
+ */
+export async function moveSecrets(moves: MoveOperation[], force = false): Promise<MoveBatchResult> {
+  const moved: MoveOperation[] = [];
+  const failed: Array<{ from: string; to: string; error: string }> = [];
+
+  for (const op of moves) {
+    try {
+      await moveSecret(op.from, op.to, force);
+      moved.push(op);
+    } catch (err: any) {
+      failed.push({
+        from: op.from,
+        to: op.to,
+        error: err?.message || String(err),
+      });
+    }
+  }
+
+  return { moved, failed };
 }
 
 /**

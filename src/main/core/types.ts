@@ -152,6 +152,16 @@ export interface VaultEntry extends VaultEntrySummary {
   policy?: BrokerPolicy;
 }
 
+export interface MoveOperation {
+  from: string;
+  to: string;
+}
+
+export interface MoveBatchResult {
+  moved: MoveOperation[];
+  failed: Array<{ from: string; to: string; error: string }>;
+}
+
 export interface VaultBackend {
   readonly id: string;
   readonly kind: VaultKind;
@@ -161,6 +171,12 @@ export interface VaultBackend {
   get(id: string, ctx: AccessContext): Promise<VaultEntry>;
   put(entry: VaultEntry, ctx: AccessContext): Promise<void>;
   delete(id: string, ctx: AccessContext): Promise<void>;
+  move?(
+    fromId: string,
+    toPath: string,
+    ctx: AccessContext,
+    options?: { force?: boolean }
+  ): Promise<void>;
   readBinaryStream(id: string, ctx: AccessContext): Promise<NodeJS.ReadableStream>;
   writeBinaryStream(id: string, stream: NodeJS.ReadableStream, ctx: AccessContext): Promise<void>;
   sync(): Promise<void>;

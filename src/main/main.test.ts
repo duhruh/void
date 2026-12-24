@@ -63,6 +63,8 @@ vi.mock('./gopass', () => {
     showSecret: vi.fn(),
     insertSecret: vi.fn(),
     deleteSecret: vi.fn(),
+    moveSecret: vi.fn(),
+    moveSecrets: vi.fn(),
     syncSecrets: vi.fn(),
     setGopassPath: vi.fn(),
     executeGopassBinary: vi.fn(),
@@ -290,6 +292,8 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:insert', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:quick-create', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:delete', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:move', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:move-batch', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:sync', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('config:load', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('config:save', expect.any(Function));
@@ -327,6 +331,8 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:get', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:put', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:delete', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:move', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:move-batch', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:sync', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:recipients', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:pwgen', expect.any(Function));
