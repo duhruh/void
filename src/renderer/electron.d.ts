@@ -33,6 +33,7 @@ import type {
 import type { UpdateStatus } from '../main/updater';
 import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
+import type { ParsedIntentCommand } from '../main/core/ai/intentCommandParser';
 import type { SecretField } from '../main/clipboardSecurity';
 import type {
   AuditChainVerificationResult,
@@ -402,6 +403,12 @@ declare global {
         query: string,
         options?: { vaultId?: string; topK?: number }
       ): Promise<SemanticIndexSearchResult[]>;
+      semanticSearch?(
+        query: string,
+        topK?: number,
+        vaultId?: string
+      ): Promise<SemanticIndexSearchResult[]>;
+      parseIntentCommand?(query: string): Promise<ParsedIntentCommand | null>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
       ingestParse?(

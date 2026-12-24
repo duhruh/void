@@ -2,8 +2,10 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import Fuse from 'fuse.js';
 import QuickAccess from './QuickAccess';
 import { recordKnownTotpPath } from '../utils/totpPathCache';
+import { boostPathsByLocalContext } from '../../main/core/ai/intentCommandParser';
 
 describe('QuickAccess Component', () => {
   const mockConfig = {
@@ -622,5 +624,299 @@ describe('QuickAccess Component', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     });
     expect(ingestCancel).toHaveBeenCalledWith('sess-123');
+  });
+
+  it('keeps deterministic fuzzy search <50ms over 1,200 paths with AI disabled, loading, and enabled', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const largePaths = Array.from({ length: 1200 }, (_, i) => {
+        const team = i % 3 === 0 ? 'work' : i % 3 === 1 ? 'personal' : 'infra';
+        return `${team}/service-${i}/env-${i % 7}/secret-${i}`;
+      });
+      largePaths.push('infra/austin/staging/postgres-primary');
+
+      // Direct search benchmark over 1,200 paths (Fuse.js + context boosting)
+      const fuse = new Fuse(largePaths, { threshold: 0.4, distance: 100 });
+      const benchStart = performance.now();
+      const benchMatches = fuse.search('postgres-primary').map((r) => r.item);
+      const benchBoosted = boostPathsByLocalContext(benchMatches, null).orderedPaths;
+      const benchElapsed = performance.now() - benchStart;
+      expect(benchElapsed).toBeLessThan(50);
+      expect(benchBoosted).toContain('infra/austin/staging/postgres-primary');
+
+      const broadStart = performance.now();
+      const broadMatches = fuse.search('service-42').map((r) => r.item);
+      expect(performance.now() - broadStart).toBeLessThan(50);
+      expect(broadMatches.length).toBeGreaterThan(0);
+
+      window.gopass.listSecrets = vi.fn().mockResolvedValue(largePaths);
+
+      // 1. AI disabled
+      window.ai = undefined;
+      window.firewall = undefined;
+      let disabledRender!: ReturnType<typeof render>;
+      await act(async () => {
+        disabledRender = render(<QuickAccess config={mockConfig} />);
+      });
+
+      const inputDisabled = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.change(inputDisabled, { target: { value: 'postgres-primary' } });
+      });
+      expect(screen.getByText('postgres-primary')).toBeInTheDocument();
+      disabledRender.unmount();
+
+      // 2. AI loading (unresolved promise)
+      let resolveSemantic!: (hits: Array<{ entryId: string; score: number }>) => void;
+      window.ai = {
+        semanticSearch: vi.fn().mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              resolveSemantic = resolve;
+            })
+        ),
+      } as any;
+
+      let loadingRender!: ReturnType<typeof render>;
+      await act(async () => {
+        loadingRender = render(<QuickAccess config={mockConfig} />);
+      });
+
+      const inputLoading = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.change(inputLoading, { target: { value: 'postgres-primary' } });
+      });
+      expect(screen.getByText('postgres-primary')).toBeInTheDocument();
+
+      // Trigger debounced semantic call -> loading indicator appears
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(screen.getByTestId('semantic-search-indicator')).toBeInTheDocument();
+
+      // 3. AI enabled (resolves cleanly)
+      await act(async () => {
+        resolveSemantic([{ entryId: 'infra/texas-backup-db', score: 0.91 }]);
+      });
+      expect(screen.getByText('texas-backup-db')).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.change(inputLoading, { target: { value: 'service-42' } });
+      });
+      loadingRender.unmount();
+
+      // Verify QuickAccess never crossed its internal 50ms search latency budget in any AI state
+      const latencyWarnings = warnSpy.mock.calls.filter(([msg]) =>
+        String(msg).includes('Fuzzy search latency exceeded 50ms')
+      );
+      expect(latencyWarnings).toHaveLength(0);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('layers semantic matches beneath deterministic results with Semantic pill and aurora-tide indicator', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveSemantic!: (hits: Array<{ entryId: string; score: number }>) => void;
+      window.ai = {
+        semanticSearch: vi.fn().mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              resolveSemantic = resolve;
+            })
+        ),
+      } as any;
+
+      await act(async () => {
+        render(<QuickAccess config={mockConfig} />);
+      });
+
+      const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'banking' } });
+      });
+
+      // Deterministic match appears immediately
+      expect(screen.getByText('chase')).toBeInTheDocument();
+
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(window.ai!.semanticSearch).toHaveBeenCalledWith('banking', 8, undefined);
+      expect(screen.getByTestId('semantic-search-indicator')).toBeInTheDocument();
+
+      await act(async () => {
+        resolveSemantic([
+          { entryId: 'personal/banking/chase', score: 0.98 }, // duplicate -> deduped
+          { entryId: 'personal/finance/fidelity-roth', score: 0.84 },
+        ]);
+      });
+
+      expect(screen.queryByTestId('semantic-search-indicator')).not.toBeInTheDocument();
+      expect(screen.getByText('Semantic Matches')).toBeInTheDocument();
+      expect(screen.getAllByTestId('semantic-result-row')).toHaveLength(1);
+      expect(screen.getByText('fidelity-roth')).toBeInTheDocument();
+      expect(screen.getByText('Semantic', { selector: '.MuiChip-label' })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches local context on open, boosts matching entries with Context pill, and clears on purge', async () => {
+    let purgeCallback: (() => void) | null = null;
+    window.windowControl.onPurgeVolatileState = vi.fn((cb: () => void) => {
+      purgeCallback = cb;
+      return vi.fn();
+    });
+    window.firewall = {
+      getContext: vi.fn().mockResolvedValue({
+        app: { appName: 'Code', source: 'windows' },
+        origin: { origin: 'https://github.com', hostname: 'github.com', reportedAt: Date.now(), source: 'extension' },
+        repo: { name: 'void', rootPath: 'C:/dev/void', vcs: 'jj', source: 'window-title' },
+        capturedAt: Date.now(),
+      }),
+    } as any;
+    window.gopass.listSecrets = vi.fn().mockResolvedValue([
+      'personal/entertainment/netflix',
+      'websites/github.com/alice',
+      'work/void/signing-key',
+    ]);
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    expect(window.firewall!.getContext).toHaveBeenCalled();
+    const contextPills = screen.getAllByText('Context', { selector: '.MuiChip-label' });
+    expect(contextPills).toHaveLength(2);
+
+    const listItems = screen.getAllByRole('listitem');
+    expect(listItems[0]).toHaveTextContent('alice');
+    expect(listItems[1]).toHaveTextContent('signing-key');
+
+    await act(async () => {
+      purgeCallback!();
+    });
+    expect(screen.queryByText('Context', { selector: '.MuiChip-label' })).not.toBeInTheDocument();
+  });
+
+  it('renders explicit / intent command confirmation card and opens confirmation UI on Enter without mutating', async () => {
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: '/share work/infra/aws-root for 1h signed' } });
+    });
+
+    expect(screen.getByTestId('intent-command-card')).toBeInTheDocument();
+    expect(screen.getByText('Share work/infra/aws-root via Void Drop')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    });
+
+    expect(window.windowControl.openDashboard).toHaveBeenCalledWith({
+      action: 'intent',
+      intent: 'share',
+      entry: 'work/infra/aws-root',
+      duration: '1h',
+      durationSeconds: 3600,
+      signed: true,
+    });
+    expect(window.gopass.quickCreateSecret).not.toHaveBeenCalled();
+    expect(window.gopass.insertSecret).not.toHaveBeenCalled();
+    expect(window.windowControl.hideQuickAccess).toHaveBeenCalled();
+  });
+
+  it('renders bare verb phrases as secondary Action row and never hijacks Enter when a secret matches', async () => {
+    window.gopass.listSecrets = vi.fn().mockResolvedValue([
+      'share aws notes',
+      'personal/banking/chase',
+    ]);
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'share aws' } });
+    });
+
+    // Deterministic matching secret and secondary suggestion row are both shown
+    expect(screen.getByText('share aws notes')).toBeInTheDocument();
+    expect(screen.getByTestId('intent-suggestion-row')).toBeInTheDocument();
+    expect(screen.getByText('Action', { selector: '.MuiChip-label' })).toBeInTheDocument();
+
+    // Enter MUST copy the matching secret, NOT open the intent confirmation UI
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    });
+    expect(window.gopass.showSecret).toHaveBeenCalledWith('share aws notes');
+    expect(window.windowControl.openDashboard).not.toHaveBeenCalled();
+
+    // Clicking the Action row explicitly opens the confirmation UI
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('intent-suggestion-row'));
+    });
+    expect(window.windowControl.openDashboard).toHaveBeenCalledWith({
+      action: 'intent',
+      intent: 'share',
+      entry: 'aws',
+      duration: undefined,
+      durationSeconds: undefined,
+      signed: false,
+    });
+  });
+
+  it('drops in-flight semantic search results arriving after security purge', async () => {
+    vi.useFakeTimers();
+    try {
+      let purgeCallback: (() => void) | null = null;
+      window.windowControl.onPurgeVolatileState = vi.fn((cb: () => void) => {
+        purgeCallback = cb;
+        return vi.fn();
+      });
+
+      let resolveSemantic!: (hits: Array<{ entryId: string; score: number }>) => void;
+      window.ai = {
+        semanticSearch: vi.fn().mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              resolveSemantic = resolve;
+            })
+        ),
+      } as any;
+
+      await act(async () => {
+        render(<QuickAccess config={mockConfig} />);
+      });
+
+      const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'router wifi' } });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(screen.getByTestId('semantic-search-indicator')).toBeInTheDocument();
+
+      await act(async () => {
+        purgeCallback!();
+      });
+      expect(screen.queryByTestId('semantic-search-indicator')).not.toBeInTheDocument();
+
+      await act(async () => {
+        resolveSemantic([{ entryId: 'home/router/wifi-password', score: 0.92 }]);
+      });
+      expect(screen.queryByText('wifi-password')).not.toBeInTheDocument();
+      expect(screen.queryByText('Semantic Matches')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

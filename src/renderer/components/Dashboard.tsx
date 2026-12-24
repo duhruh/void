@@ -630,6 +630,38 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
     if (window.windowControl?.onDashboardAction) {
       const unsubscribeAction = window.windowControl.onDashboardAction((action) => {
+        if (action.action === 'intent') {
+          if (action.intent === 'share') {
+            setVoidDropPrefill({
+              id: Date.now(),
+              text: '',
+              name: action.entry || 'Void Drop',
+              quickPreset: true,
+            });
+            setActiveTab('drop');
+          } else if (action.intent === 'redact-drop') {
+            setVoidDropPrefill({
+              id: Date.now(),
+              text: '',
+              name: 'Redacted Drop',
+            });
+            setActiveTab('drop');
+          } else if (action.intent === 'audit') {
+            setActiveTab('audit');
+          } else if (action.intent === 'lease') {
+            if (configRef.current.developer?.enabled) {
+              setActiveTab('developer');
+            } else {
+              setActiveTab('vault');
+              if (action.handle) {
+                selectSecret(action.handle);
+              }
+            }
+          } else if (action.intent === 'ask') {
+            setActiveTab('vault');
+          }
+          return;
+        }
         setActiveTab('vault');
         if (action.action === 'edit') {
           selectSecret(action.path);

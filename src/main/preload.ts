@@ -80,6 +80,7 @@ import type {
   SemanticIndexSearchResult,
   SemanticIndexStatus,
 } from './core/ai/semanticIndexManager';
+import type { ParsedIntentCommand } from './core/ai/intentCommandParser';
 import type {
   MicroModelProgressEvent,
   MicroModelStatus,
@@ -791,6 +792,20 @@ contextBridge.exposeInMainWorld('ai', {
     options !== undefined
       ? ipcRenderer.invoke('ai:index-search', query, options)
       : ipcRenderer.invoke('ai:index-search', query),
+  semanticSearch: (
+    query: string,
+    topK?: number,
+    vaultId?: string
+  ): Promise<SemanticIndexSearchResult[]> => {
+    const options: { vaultId?: string; topK?: number } = {};
+    if (topK !== undefined) options.topK = topK;
+    if (vaultId !== undefined) options.vaultId = vaultId;
+    return Object.keys(options).length > 0
+      ? ipcRenderer.invoke('ai:index-search', query, options)
+      : ipcRenderer.invoke('ai:index-search', query);
+  },
+  parseIntentCommand: (query: string): Promise<ParsedIntentCommand | null> =>
+    ipcRenderer.invoke('ai:parse-intent-command', query),
   rebuildIndex: (vaultId?: string): Promise<SemanticIndexStatus> =>
     vaultId !== undefined
       ? ipcRenderer.invoke('ai:index-rebuild', vaultId)

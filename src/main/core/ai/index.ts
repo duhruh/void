@@ -83,3 +83,18 @@ export {
   type IngestParseSource,
   type IngestionServiceOptions,
 } from './ingestionService';
+export {
+  boostPathsByLocalContext,
+  parseDurationSeconds,
+  parseIntentCommand,
+  toDashboardAction,
+  type AskIntentCommand,
+  type AuditIntentCommand,
+  type ContextBoostResult,
+  type IntentCommandKind,
+  type IntentCommandMode,
+  type LeaseIntentCommand,
+  type ParsedIntentCommand,
+  type RedactDropIntentCommand,
+  type ShareIntentCommand,
+} from './intentCommandParser';
