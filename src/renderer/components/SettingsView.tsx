@@ -42,6 +42,7 @@ import {
 } from '../utils/voidDropSignaling';
 import SecurityPostureCard from './SecurityPostureCard';
 import EmbeddedMicroSettingsCard from './EmbeddedMicroSettingsCard';
+import AiIntelligenceSettingsPanel from './AiIntelligenceSettingsPanel';
 import { VoidLockup } from './motion';
 
 export type SettingsCategory =
@@ -1051,6 +1052,11 @@ export default function SettingsView({
                 config={config}
                 onUpdateConfig={onUpdateConfig}
                 isDarkMode={isDarkMode}
+              />
+
+              <AiIntelligenceSettingsPanel
+                config={config}
+                onUpdateConfig={onUpdateConfig}
               />
 
               <Box sx={CARD_SX}>

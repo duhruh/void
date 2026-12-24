@@ -56,6 +56,12 @@ import type {
   AiStatusSnapshot,
   AiStreamEvent,
 } from '../main/core/ai/types';
+import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
+import type {
+  SemanticIndexProgressEvent,
+  SemanticIndexSearchResult,
+  SemanticIndexStatus,
+} from '../main/core/ai/semanticIndexManager';
 import type {
   MicroModelProgressEvent,
   MicroModelStatus,
@@ -344,6 +350,11 @@ declare global {
       getConfig(): Promise<AiConfig>;
       updateConfig(config: Partial<AiConfig>): Promise<AiConfig>;
       confirmCloudCapability(capability: AiCapability): Promise<AiConfig>;
+      revokeCloudCapability(capability: AiCapability): Promise<AiConfig>;
+      detectLocalRuntimes(): Promise<DetectedLocalRuntime[]>;
+      setCloudKey(providerId: string, apiKey: string): Promise<{ configured: boolean }>;
+      hasCloudKey(providerId: string): Promise<boolean>;
+      clearCloudKey(providerId: string): Promise<boolean>;
       embed(texts: string[], ctx: Omit<AiRequestContext, 'signal'>): Promise<number[][]>;
       completeStructured<T = unknown>(
         systemPrompt: string,
@@ -366,6 +377,13 @@ declare global {
         modelId?: string
       ): Promise<{ removed: boolean; status: MicroModelStatus }>;
       onMicroProgress?(callback: (event: MicroModelProgressEvent) => void): () => void;
+      getIndexStatus?(vaultId?: string): Promise<SemanticIndexStatus>;
+      searchIndex?(
+        query: string,
+        options?: { vaultId?: string; topK?: number }
+      ): Promise<SemanticIndexSearchResult[]>;
+      rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
+      onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
     };
   }
 }
