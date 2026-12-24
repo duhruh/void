@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import QuickAccess from './QuickAccess';
+import { recordKnownTotpPath } from '../utils/totpPathCache';
 
 describe('QuickAccess Component', () => {
   const mockConfig = {
@@ -24,6 +25,26 @@ describe('QuickAccess Component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+
+    const store: Record<string, string> = {};
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: vi.fn((key: string) => store[key] ?? null),
+        setItem: vi.fn((key: string, value: string) => {
+          store[key] = String(value);
+        }),
+        removeItem: vi.fn((key: string) => {
+          delete store[key];
+        }),
+        clear: vi.fn(() => {
+          for (const k of Object.keys(store)) delete store[k];
+        }),
+        length: 0,
+        key: vi.fn((idx: number) => Object.keys(store)[idx] ?? null),
+      },
+    });
 
     window.gopass = {
       listSecrets: vi.fn().mockResolvedValue([
@@ -353,5 +374,168 @@ describe('QuickAccess Component', () => {
 
     expect(input.value).toBe('');
     expect(screen.queryByText('chase')).not.toBeInTheDocument();
+  });
+
+  it('copies TOTP when clicking the row action button without copying password', async () => {
+    window.vault = {
+      copyField: vi.fn().mockResolvedValue({ ok: true, copied: true }),
+    };
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const copyTotpBtn = screen.getByRole('button', { name: 'Copy TOTP for chase' });
+    await act(async () => {
+      fireEvent.click(copyTotpBtn);
+    });
+
+    expect(window.vault.copyField).toHaveBeenCalledWith('personal/banking/chase', 'totp');
+    expect(window.vault.copyField).not.toHaveBeenCalledWith('personal/banking/chase', 'password');
+    expect(window.windowControl.hideQuickAccess).toHaveBeenCalled();
+  });
+
+  it('shows 2FA badge on unselected known TOTP rows and hides actions on confirmed absent rows', async () => {
+    vi.mocked(window.gopass.listSecrets).mockResolvedValueOnce([
+      'personal/banking/chase',
+      'totp/github',
+      'personal/entertainment/netflix',
+    ]);
+    recordKnownTotpPath('personal/banking/chase', false);
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    // Selected row is chase (confirmed absent) -> row action buttons hidden
+    expect(screen.queryByRole('button', { name: 'Copy TOTP for chase' })).not.toBeInTheDocument();
+    // Unselected heuristic row totp/github shows quiet 2FA badge
+    expect(screen.getByText('2FA', { selector: '.MuiChip-label' })).toBeInTheDocument();
+  });
+
+  it('toggles inline live TOTP preview on Alt+T, rolls over code, copies live code, and clears on purge', async () => {
+    vi.useFakeTimers();
+    try {
+      let purgeCallback: (() => void) | null = null;
+      window.windowControl.onPurgeVolatileState = vi.fn((cb: () => void) => {
+        purgeCallback = cb;
+        return vi.fn();
+      });
+      window.clipboard = {
+        writeText: vi.fn().mockResolvedValue(undefined),
+      };
+      window.totp = {
+        previewCodeForSecret: vi.fn().mockResolvedValue({
+          hasTotp: true,
+          code: '482913',
+          formattedCode: '482 913',
+          nextCode: '731046',
+          nextFormattedCode: '731 046',
+          remainingSeconds: 2,
+          period: 30,
+          encoder: 'default',
+        }),
+      } as any;
+
+      await act(async () => {
+        render(<QuickAccess config={mockConfig} />);
+      });
+
+      const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 't', code: 'KeyT', altKey: true });
+      });
+
+      expect(window.totp.previewCodeForSecret).toHaveBeenCalledWith('personal/banking/chase');
+      expect(screen.getByText('482 913')).toBeInTheDocument();
+      expect(window.windowControl.hideQuickAccess).not.toHaveBeenCalled();
+
+      // Advance 2 seconds -> rolls over to next code
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByText('731 046')).toBeInTheDocument();
+
+      // Purge clears preview immediately
+      await act(async () => {
+        purgeCallback!();
+      });
+      expect(screen.queryByLabelText('Live TOTP preview')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('copies live preview code with secret flag and closes on Copy button click', async () => {
+    window.clipboard = {
+      writeText: vi.fn().mockResolvedValue(undefined),
+    };
+    window.totp = {
+      previewCodeForSecret: vi.fn().mockResolvedValue({
+        hasTotp: true,
+        code: '482913',
+        formattedCode: '482 913',
+        nextCode: '731046',
+        nextFormattedCode: '731 046',
+        remainingSeconds: 18,
+        period: 30,
+        encoder: 'default',
+      }),
+    } as any;
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const previewBtn = screen.getByRole('button', { name: 'Preview TOTP for chase' });
+    await act(async () => {
+      fireEvent.click(previewBtn);
+    });
+
+    expect(screen.getByText('482 913')).toBeInTheDocument();
+    const copyPreviewBtn = screen.getByRole('button', { name: 'Copy' });
+    await act(async () => {
+      fireEvent.click(copyPreviewBtn);
+    });
+
+    expect(window.clipboard.writeText).toHaveBeenCalledWith('482913', true);
+    expect(window.windowControl.hideQuickAccess).toHaveBeenCalled();
+  });
+
+  it('enters 2FA Mode on /totp and /otp, prioritizes known TOTP entries, and copies TOTP on Enter', async () => {
+    vi.mocked(window.gopass.listSecrets).mockResolvedValueOnce([
+      'personal/entertainment/netflix',
+      'websites/github.com/me',
+      'totp/github',
+    ]);
+    window.vault = {
+      copyField: vi.fn().mockResolvedValue({ ok: true, copied: true }),
+    };
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: '/totp' } });
+    });
+
+    expect(screen.getByText('2FA Mode')).toBeInTheDocument();
+    expect(screen.getByText('github')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    });
+
+    expect(window.vault.copyField).toHaveBeenCalledWith('totp/github', 'totp');
+    expect(window.windowControl.hideQuickAccess).toHaveBeenCalled();
+
+    // Verify /otp alias works too
+    await act(async () => {
+      fireEvent.change(input, { target: { value: '/otp git' } });
+    });
+    expect(screen.getByText('2FA Mode')).toBeInTheDocument();
+    expect(screen.getByText('github')).toBeInTheDocument();
   });
 });

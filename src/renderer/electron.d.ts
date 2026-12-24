@@ -10,7 +10,7 @@ import type { VoidDropSenderSignatureLayer } from '../main/voidDropEnvelope';
 import type { SigningAlgorithmStatus } from '../main/crypto/signingProvider';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
-import type { TotpCodeResult, TotpConfig } from '../main/totp';
+import type { TotpCodeResult, TotpConfig, TotpEncoder } from '../main/totp';
 import type { DecodedMigrationBatch, EncodedMigrationResult } from '../main/googleAuthMigration';
 import type {
   AgentConsentPromptPayload,
@@ -228,6 +228,22 @@ declare global {
         secretPath: string,
         vaultId?: string
       ): Promise<{ copied: boolean; code?: string; remainingSeconds?: number; period?: number; reason?: string }>;
+      previewCodeForSecret?(
+        secretPath: string,
+        vaultId?: string
+      ): Promise<{
+        hasTotp: boolean;
+        code?: string;
+        formattedCode?: string;
+        nextCode?: string;
+        nextFormattedCode?: string;
+        remainingSeconds?: number;
+        period?: number;
+        encoder?: TotpEncoder;
+        issuer?: string;
+        account?: string;
+        reason?: string;
+      }>;
     };
     gatekeeper?: {
       onPrompt(callback: (req: GatekeeperPromptRequest) => void): () => void;

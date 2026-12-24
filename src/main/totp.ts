@@ -316,7 +316,7 @@ export function buildTotpUri(config: TotpConfig): string {
   return `otpauth://totp/${label}?${params.toString()}`;
 }
 
-function formatCode(code: string, encoder: TotpEncoder): string {
+export function formatTotpCode(code: string, encoder: TotpEncoder): string {
   if (encoder === 'steam') {
     return code;
   }
@@ -375,7 +375,7 @@ export function generateTotpCode(configOrUri: TotpConfig | string, nowMs = Date.
 
   return {
     code,
-    formattedCode: formatCode(code, config.encoder),
+    formattedCode: formatTotpCode(code, config.encoder),
     nextCode,
     remainingSeconds,
     period,

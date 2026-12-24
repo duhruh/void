@@ -95,6 +95,7 @@ import {
   TotpConfig,
   buildTotpUri,
   extractTotpFromSecret,
+  formatTotpCode,
   generateTotpCode,
   parseTotpInput,
 } from './totp';
@@ -2851,6 +2852,67 @@ function setupIpcHandlers() {
       code: res.code,
       remainingSeconds: res.remainingSeconds,
       period: res.period,
+    };
+  });
+
+  ipcMain.handle('totp:preview-for-secret', async (event, secretPath: string, vaultId?: string) => {
+    assertNonEmptyString(secretPath, 'secretPath');
+    assertOptionalString(vaultId, 'vaultId');
+
+    const ctx = buildRendererAccessContext(event);
+    let auditVaultId = vaultId || 'gopass';
+    let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
+    const registeredVaults = vaultRegistry.listVaults();
+    if (registeredVaults.length > 0) {
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No default vault is registered.');
+      }
+      auditVaultId = targetVaultId;
+      const entry = await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
+      data = {
+        password: entry.secret,
+        metadata: entry.metadata,
+        rawBody: entry.body,
+        ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
+      };
+    } else {
+      data = await showSecret(secretPath);
+    }
+
+    const uri = extractTotpFromSecret(data);
+    if (!uri) {
+      recordAuditEvent({
+        eventType: 'vault_read',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://${auditVaultId}/${secretPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { field: 'totp_preview', hasTotp: false },
+      });
+      return { hasTotp: false, reason: 'No TOTP configured for this secret' };
+    }
+
+    const res = generateTotpCode(uri);
+    recordAuditEvent({
+      eventType: 'vault_read',
+      caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+      targetHandle: `void://${auditVaultId}/${secretPath}`,
+      decision: 'approved',
+      touchVerified: false,
+      metadata: { field: 'totp_preview', hasTotp: true },
+    });
+    return {
+      hasTotp: true,
+      code: res.code,
+      formattedCode: res.formattedCode,
+      nextCode: res.nextCode,
+      nextFormattedCode: formatTotpCode(res.nextCode, res.config.encoder),
+      remainingSeconds: res.remainingSeconds,
+      period: res.period,
+      encoder: res.config.encoder,
+      issuer: res.config.issuer,
+      account: res.config.account,
     };
   });
 
