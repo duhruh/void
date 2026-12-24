@@ -38,6 +38,7 @@ import BuildIcon from '@mui/icons-material/BuildOutlined';
 import SendIcon from '@mui/icons-material/SwapHorizOutlined';
 import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
 import RocketLaunchIcon from '@mui/icons-material/RocketLaunchOutlined';
+import CloseIcon from '@mui/icons-material/CloseOutlined';
 import { AppConfig, VoidDropRecord } from '../../main/config';
 import type { FileTokenInfo } from '../../main/fileTokenStore';
 import type {
@@ -863,6 +864,7 @@ export default function VoidDrop({
     const next = activeDropsRef.current.filter((d) => d.sessionId !== sessionId);
     activeDropsRef.current = next;
     setActiveDrops(next);
+    setHandoffDropId((prev) => (prev === sessionId ? null : prev));
     if (removed?.fileToken) {
       releaseUnusedToken(removed.fileToken, next);
     }
@@ -1279,17 +1281,23 @@ export default function VoidDrop({
       ) || null
     : null;
   const handoffQr = useMemo(() => {
-    if (!handoffDrop?.url) return null;
+    if (!handoffDrop?.url) return { qr: null, error: null as string | null };
     try {
       const matrix = encodeQrMatrix(handoffDrop.url, 'L');
       const margin = 4;
       return {
-        viewBoxSize: matrix.size + margin * 2,
-        pathData: getQrSvgPathData(matrix.modules, margin),
-        version: matrix.version,
+        qr: {
+          viewBoxSize: matrix.size + margin * 2,
+          pathData: getQrSvgPathData(matrix.modules, margin),
+          version: matrix.version,
+        },
+        error: null as string | null,
       };
-    } catch {
-      return null;
+    } catch (err: any) {
+      return {
+        qr: null,
+        error: err?.message || 'This Void Drop URL is too long to encode as a QR code.',
+      };
     }
   }, [handoffDrop?.url]);
 
@@ -1481,21 +1489,19 @@ export default function VoidDrop({
                           {copiedId === drop.sessionId ? 'Copied!' : 'Copy Link'}
                         </Button>
 
-                        {drop.status !== 'consumed' && !isExpired && drop.url && (
+                        {drop.status !== 'consumed' && drop.status !== 'failed' && !isExpired && drop.url && (
                           <Button
                             variant="text"
                             size="small"
                             startIcon={<QrCodeIcon sx={{ fontSize: '12px !important' }} />}
-                            onClick={() =>
-                              setHandoffDropId((prev) => (prev === drop.sessionId ? null : drop.sessionId))
-                            }
+                            onClick={() => setHandoffDropId(drop.sessionId)}
                             sx={{
                               fontSize: '11px',
                               height: '24px',
                               p: 0,
                               minWidth: 'auto',
                               textTransform: 'none',
-                              color: handoffDropId === drop.sessionId ? 'var(--color-primary)' : 'var(--color-on-surface-variant)',
+                              color: handoffDrop?.sessionId === drop.sessionId ? 'var(--color-primary)' : 'var(--color-on-surface-variant)',
                             }}
                           >
                             QR
@@ -1975,134 +1981,161 @@ export default function VoidDrop({
             </Button>
           </Box>
         </Paper>
+      </Box>
 
+      {/* Share Link & QR Handoff Dialog */}
+      <Dialog
+        open={Boolean(handoffDrop && handoffDrop.url)}
+        onClose={() => setHandoffDropId(null)}
+        maxWidth="sm"
+        fullWidth
+        data-testid="drop-handoff-panel"
+        PaperProps={{
+          sx: {
+            borderRadius: '20px',
+          },
+        }}
+      >
         {handoffDrop && handoffDrop.url && (
-          <Paper
-            elevation={0}
-            data-testid="drop-handoff-panel"
-            sx={{
-              mt: 2.5,
-              p: 2.5,
-              maxWidth: '700px',
-              borderRadius: '20px',
-              border: '1px solid var(--color-surface-variant)',
-              backgroundColor: 'rgba(103, 80, 164, 0.03)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 2,
-            }}
-          >
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
-              <Box>
-                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+          <>
+            <DialogTitle
+              sx={{
+                fontFamily: 'var(--font-heading)',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'space-between',
+                gap: 1.5,
+                pb: 1,
+              }}
+            >
+              <Box sx={{ minWidth: 0 }}>
+                <Typography
+                  variant="h6"
+                  component="div"
+                  sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600, wordBreak: 'break-word' }}
+                >
                   Share Link & Phone QR — {handoffDrop.name}
                 </Typography>
-                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                <Typography
+                  variant="caption"
+                  sx={{ color: 'var(--color-on-surface-variant)', display: 'block', mt: 0.25 }}
+                >
                   Scan on your phone or copy the one-time link to send to another device, VM, or container. Plaintext is never written to disk.
                 </Typography>
               </Box>
-              <Button
+              <IconButton
+                aria-label="Close QR dialog"
                 size="small"
-                variant="text"
                 onClick={() => setHandoffDropId(null)}
-                sx={{ textTransform: 'none' }}
+                sx={{ mt: -0.5, mr: -0.5, flexShrink: 0 }}
               >
-                Hide
-              </Button>
-            </Box>
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </DialogTitle>
 
-            <Box sx={{ display: 'flex', gap: 2.5, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-              {handoffQr && (
+            <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '8px !important' }}>
+              {handoffQr.qr ? (
                 <Box
                   sx={{
-                    p: 1.25,
-                    borderRadius: '12px',
+                    alignSelf: 'center',
+                    p: 1.5,
+                    borderRadius: '14px',
                     backgroundColor: '#FFFFFF',
                     border: '1px solid var(--color-surface-variant)',
-                    flexShrink: 0,
                   }}
                 >
                   <svg
                     data-testid="handoff-qr-svg"
                     xmlns="http://www.w3.org/2000/svg"
-                    viewBox={`0 0 ${handoffQr.viewBoxSize} ${handoffQr.viewBoxSize}`}
-                    width={168}
-                    height={168}
+                    viewBox={`0 0 ${handoffQr.qr.viewBoxSize} ${handoffQr.qr.viewBoxSize}`}
+                    width={200}
+                    height={200}
                     shapeRendering="crispEdges"
                     role="img"
                     aria-label={`QR code for ${handoffDrop.name}`}
                   >
-                    <rect width={handoffQr.viewBoxSize} height={handoffQr.viewBoxSize} fill="#FFFFFF" />
-                    <path d={handoffQr.pathData} fill="#000000" />
+                    <rect width={handoffQr.qr.viewBoxSize} height={handoffQr.qr.viewBoxSize} fill="#FFFFFF" />
+                    <path d={handoffQr.qr.pathData} fill="#000000" />
                   </svg>
                 </Box>
-              )}
+              ) : handoffQr.error ? (
+                <Alert severity="warning" data-testid="handoff-qr-unavailable">
+                  QR code unavailable: {handoffQr.error} Copy the one-time link or CLI snippet below instead.
+                </Alert>
+              ) : null}
 
-              <Box sx={{ flex: 1, minWidth: '240px', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
-                <TextField
-                  fullWidth
+              <TextField
+                fullWidth
+                size="small"
+                label="One-Time Drop URL"
+                value={handoffDrop.url}
+                InputProps={{
+                  readOnly: true,
+                  sx: { fontFamily: 'var(--font-mono)', fontSize: '11px' },
+                }}
+              />
+
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                <Button
                   size="small"
-                  label="One-Time Drop URL"
-                  value={handoffDrop.url}
-                  InputProps={{
-                    readOnly: true,
-                    sx: { fontFamily: 'var(--font-mono)', fontSize: '11px' },
+                  variant="outlined"
+                  startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
+                  onClick={async () => {
+                    if (!handoffDrop.url) return;
+                    await window.clipboard?.writeText(handoffDrop.url);
+                    setCopiedId(handoffDrop.sessionId);
+                    setTimeout(() => setCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)), 1500);
                   }}
-                />
-                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
-                    onClick={async () => {
-                      if (!handoffDrop.url) return;
-                      await window.clipboard?.writeText(handoffDrop.url);
-                      setCopiedId(handoffDrop.sessionId);
-                      setTimeout(() => setCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)), 1500);
-                    }}
-                    sx={{ textTransform: 'none', borderRadius: '8px' }}
-                  >
-                    {copiedId === handoffDrop.sessionId ? 'Copied URL!' : 'Copy URL'}
-                  </Button>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
-                    onClick={async () => {
-                      await window.clipboard?.writeText(buildCliHandoffSnippet(handoffDrop));
-                      setSnippetCopiedId(handoffDrop.sessionId);
-                      setTimeout(
-                        () => setSnippetCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)),
-                        1500
-                      );
-                    }}
-                    sx={{ textTransform: 'none', borderRadius: '8px' }}
-                  >
-                    {snippetCopiedId === handoffDrop.sessionId ? 'Copied Snippet!' : 'Copy CLI Snippet'}
-                  </Button>
-                </Box>
-                <Box
-                  component="pre"
-                  data-testid="handoff-cli-snippet"
-                  sx={{
-                    m: 0,
-                    p: 1.25,
-                    borderRadius: '10px',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '11px',
-                    backgroundColor: 'rgba(0, 0, 0, 0.2)',
-                    overflowX: 'auto',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-all',
-                  }}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
                 >
-                  {buildCliHandoffSnippet(handoffDrop)}
-                </Box>
+                  {copiedId === handoffDrop.sessionId ? 'Copied URL!' : 'Copy URL'}
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
+                  onClick={async () => {
+                    await window.clipboard?.writeText(buildCliHandoffSnippet(handoffDrop));
+                    setSnippetCopiedId(handoffDrop.sessionId);
+                    setTimeout(
+                      () => setSnippetCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)),
+                      1500
+                    );
+                  }}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
+                >
+                  {snippetCopiedId === handoffDrop.sessionId ? 'Copied Snippet!' : 'Copy CLI Snippet'}
+                </Button>
               </Box>
-            </Box>
-          </Paper>
+
+              <Box
+                component="pre"
+                data-testid="handoff-cli-snippet"
+                sx={{
+                  m: 0,
+                  p: 1.25,
+                  borderRadius: '10px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '11px',
+                  backgroundColor: 'rgba(0, 0, 0, 0.2)',
+                  overflowX: 'auto',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all',
+                }}
+              >
+                {buildCliHandoffSnippet(handoffDrop)}
+              </Box>
+            </DialogContent>
+
+            <DialogActions sx={{ px: 3, pb: 2 }}>
+              <Button variant="contained" onClick={() => setHandoffDropId(null)}>
+                Close
+              </Button>
+            </DialogActions>
+          </>
         )}
-      </Box>
+      </Dialog>
 
       {/* Diagnostics & Recovery Dialog (Developer Mode only) */}
       {devModeEnabled && (
