@@ -141,6 +141,7 @@ import {
   AI_INDEX_FILENAME,
   AiOrchestrator,
   AiSecurityError,
+  DocQaService,
   EmbeddedMicroProvider,
   ModelDownloader,
   SemanticIndexManager,
@@ -418,6 +419,24 @@ const semanticIndexManager = new SemanticIndexManager({
         win.webContents.send('ai:index-progress', progress);
       }
     }
+  },
+});
+
+const docQaService = new DocQaService({
+  aiOrchestrator,
+  vaultReader: {
+    getEntry: (vaultId, entryId) =>
+      vaultRegistry.getEntry(vaultId, entryId, {
+        caller: 'void-doc-qa',
+        purpose: 'ram-only-doc-qa',
+        userInitiated: true,
+      }),
+    readBinaryStream: (vaultId, entryId) =>
+      vaultRegistry.readBinaryStream(vaultId, entryId, {
+        caller: 'void-doc-qa',
+        purpose: 'ram-only-doc-qa',
+        userInitiated: true,
+      }),
   },
 });
 
@@ -2111,6 +2130,7 @@ function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
+  docQaService.purgeAll();
   semanticIndexManager.purge();
   pasteGuard.purge();
   firewallInterceptController?.clear();
@@ -5097,6 +5117,66 @@ function setupIpcHandlers() {
     }
   );
 
+  ipcMain.handle(
+    'ai:doc-qa-open-session',
+    async (_, vaultId: string, entryIds: string[]) => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      return docQaService.openSession(vaultId, entryIds);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:doc-qa-set-entries',
+    async (_, sessionId: string, entryIds: string[]) => {
+      assertNonEmptyString(sessionId, 'sessionId');
+      return docQaService.setEntries(sessionId, entryIds);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:doc-qa-ask-stream',
+    async (event, sessionId: string, question: string) => {
+      assertNonEmptyString(sessionId, 'sessionId');
+      assertNonEmptyString(question, 'question');
+      const { streamId, controller } = aiOrchestrator.createManagedStream();
+      const sender = event.sender;
+      const sendEvent = (payload: AiStreamEvent) => {
+        if (sender && !sender.isDestroyed()) {
+          sender.send('ai:stream-event', payload);
+        }
+      };
+
+      void (async () => {
+        try {
+          for await (const chunk of docQaService.askStream(sessionId, question, {
+            signal: controller.signal,
+          })) {
+            sendEvent({ streamId, type: 'chunk', chunk });
+          }
+          sendEvent({ streamId, type: 'done' });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const code = err instanceof AiSecurityError ? err.code : undefined;
+          sendEvent({ streamId, type: 'error', error: message, ...(code ? { code } : {}) });
+        } finally {
+          aiOrchestrator.releaseManagedStream(streamId);
+        }
+      })();
+
+      return { streamId };
+    }
+  );
+
+  ipcMain.handle('ai:doc-qa-cancel-stream', async (_, streamId: string) => {
+    assertNonEmptyString(streamId, 'streamId');
+    return aiOrchestrator.cancelStream(streamId);
+  });
+
+  ipcMain.handle('ai:doc-qa-close-session', async (_, sessionId: string) => {
+    assertNonEmptyString(sessionId, 'sessionId');
+    return docQaService.closeSession(sessionId);
+  });
+
   ipcMain.handle('firewall:status', async () => {
     return pasteGuard.getStatus();
   });
@@ -5632,6 +5712,7 @@ app.on('before-quit', () => {
   leaseManager.purgeAll();
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
+  docQaService.purgeAll();
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
@@ -5647,6 +5728,7 @@ app.on('will-quit', () => {
   leaseManager.purgeAll();
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
+  docQaService.purgeAll();
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();

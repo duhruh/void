@@ -11,7 +11,8 @@ export interface QuickCreateDraft {
 
 export type DashboardAction =
   | { action: 'create'; draft?: QuickCreateDraft }
-  | { action: 'edit'; path: string };
+  | { action: 'edit'; path: string }
+  | { action: 'ask'; path: string; vaultId?: string };
 
 export type QuickAccessCommand =
   | {

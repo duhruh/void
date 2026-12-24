@@ -77,6 +77,7 @@ import type {
   SemanticIndexSearchResult,
   SemanticIndexStatus,
 } from '../main/core/ai/semanticIndexManager';
+import type { DocQaSessionSnapshot } from '../main/core/ai/docQaService';
 import type {
   MicroModelProgressEvent,
   MicroModelStatus,
@@ -402,6 +403,11 @@ declare global {
       ): Promise<SemanticIndexSearchResult[]>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
+      docQaOpenSession?(vaultId: string, entryIds: string[]): Promise<DocQaSessionSnapshot>;
+      docQaSetEntries?(sessionId: string, entryIds: string[]): Promise<DocQaSessionSnapshot>;
+      docQaAskStream?(sessionId: string, question: string): Promise<{ streamId: string }>;
+      docQaCancelStream?(streamId: string): Promise<boolean>;
+      docQaCloseSession?(sessionId: string): Promise<boolean>;
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;

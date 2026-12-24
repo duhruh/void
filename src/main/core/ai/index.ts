@@ -63,3 +63,23 @@ export {
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
 } from './semanticIndexManager';
+export {
+  DOC_QA_MAX_ENTRIES,
+  DOC_QA_MIN_ENTRIES,
+  MAX_DOC_QA_CONTEXT_CHARS,
+  MAX_DOC_QA_HISTORY_MESSAGES,
+  MAX_DOC_QA_PDF_BYTES,
+  MAX_DOC_QA_QUESTION_CHARS,
+  DocQaService,
+  extractPdfTextInMemory,
+  isDocQaEligibleSummary,
+  zeroizeBytes,
+  type DocQaChatMessage,
+  type DocQaDocumentKind,
+  type DocQaDocumentSummary,
+  type DocQaEligibleEntryOption,
+  type DocQaServiceOptions,
+  type DocQaSessionSnapshot,
+  type DocQaStreamRequestOptions,
+  type DocQaVaultReader,
+} from './docQaService';

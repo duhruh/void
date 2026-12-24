@@ -58,8 +58,10 @@ const ALLOWED_ATTR = [
 ];
 
 const ALLOWED_URI_REGEXP = /^(?:https?:|mailto:)/i;
+const HTTPS_ONLY_URI_REGEXP = /^https:/i;
 
 let hooksInstalled = false;
+let activeHttpsOnly = false;
 
 function ensurePurifyHooks(): void {
   if (hooksInstalled) return;
@@ -68,7 +70,8 @@ function ensurePurifyHooks(): void {
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'A') {
       const href = node.getAttribute('href');
-      if (href && !ALLOWED_URI_REGEXP.test(href.trim())) {
+      const allowlist = activeHttpsOnly ? HTTPS_ONLY_URI_REGEXP : ALLOWED_URI_REGEXP;
+      if (href && !allowlist.test(href.trim())) {
         node.removeAttribute('href');
       }
       node.setAttribute('rel', 'noopener noreferrer');
@@ -97,22 +100,52 @@ export function isSafeExternalUrl(url: string): boolean {
 }
 
 /**
+ * Strictly validates that a URL uses the https: scheme only (used for Document Q&A links).
+ */
+export function isSafeHttpsUrl(url: string): boolean {
+  if (typeof url !== 'string' || !url.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export interface RenderSafeMarkdownOptions {
+  /** When true, strips all anchor hrefs that are not strictly https: (blocks http:, mailto:, etc.). */
+  httpsOnly?: boolean;
+}
+
+/**
  * Parses Markdown into HTML and sanitizes it with a strict DOMPurify allowlist.
  * Blocks scripts, frames, embedded objects, forms, styles, SVG/MathML, all event
- * handlers, and non-http(s)/mailto URIs. Anchor tags receive rel="noopener noreferrer".
+ * handlers, and non-http(s)/mailto URIs (or non-https: URIs when httpsOnly is true).
+ * Anchor tags receive rel="noopener noreferrer".
  */
-export function renderSafeMarkdown(markdown: string): string {
+export function renderSafeMarkdown(
+  markdown: string,
+  options?: RenderSafeMarkdownOptions
+): string {
   ensurePurifyHooks();
   const rawHtml = marked.parse(markdown || '', { async: false }) as string;
+  const httpsOnly = Boolean(options?.httpsOnly);
 
-  return DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS,
-    FORBID_TAGS,
-    ALLOWED_ATTR,
-    ALLOWED_URI_REGEXP,
-    ALLOW_DATA_ATTR: false,
-    ALLOW_ARIA_ATTR: false,
-    ALLOW_UNKNOWN_PROTOCOLS: false,
-    RETURN_TRUSTED_TYPE: false,
-  });
+  activeHttpsOnly = httpsOnly;
+  try {
+    return DOMPurify.sanitize(rawHtml, {
+      ALLOWED_TAGS,
+      FORBID_TAGS,
+      ALLOWED_ATTR,
+      ALLOWED_URI_REGEXP: httpsOnly ? HTTPS_ONLY_URI_REGEXP : ALLOWED_URI_REGEXP,
+      ALLOW_DATA_ATTR: false,
+      ALLOW_ARIA_ATTR: false,
+      ALLOW_UNKNOWN_PROTOCOLS: false,
+      RETURN_TRUSTED_TYPE: false,
+    });
+  } finally {
+    activeHttpsOnly = false;
+  }
 }
