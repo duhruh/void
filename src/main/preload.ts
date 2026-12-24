@@ -58,6 +58,11 @@ import type {
   AiStreamEvent,
 } from './core/ai/types';
 import type { FirewallStatusSnapshot } from './firewall/types';
+import type {
+  DropPreflightRedactionResult,
+  DropPreflightResult,
+  DropPreflightScanInput,
+} from './firewall/dropPreflightScanner';
 import type { DetectedLocalRuntime } from './core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -636,6 +641,12 @@ contextBridge.exposeInMainWorld('voidDrop', {
     ipcRenderer.invoke('voidDrop:encrypt-recipient', request),
   signOpenPgp: (request: VoidDropSignOpenPgpRequest): Promise<DetachedSignature> =>
     ipcRenderer.invoke('voidDrop:sign-openpgp', request),
+  preflightScan: (input: DropPreflightScanInput): Promise<DropPreflightResult> =>
+    ipcRenderer.invoke('voidDrop:preflight-scan', input),
+  preflightApplyRedaction: (scanId: string): Promise<DropPreflightRedactionResult> =>
+    ipcRenderer.invoke('voidDrop:preflight-apply-redaction', scanId),
+  preflightClear: (scanId: string): Promise<boolean> =>
+    ipcRenderer.invoke('voidDrop:preflight-clear', scanId),
   onChanged: (callback: (drops: VoidDropRecord[]) => void) => {
     const listener = (_event: any, drops: VoidDropRecord[]) => callback(drops);
     ipcRenderer.on('void-drop:changed', listener);
