@@ -151,6 +151,15 @@ import {
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
 } from './core/ai';
+import {
+  CloudKeyStore,
+  DEFAULT_CLOUD_KEYS_FILENAME,
+} from './core/ai/cloudKeyStore';
+import { CloudMetadataOnlyProvider } from './core/ai/cloudMetadataOnlyProvider';
+import {
+  LocalRuntimeProvider,
+  detectLocalRuntimes,
+} from './core/ai/localRuntimeProvider';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -269,6 +278,18 @@ let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
+let cloudKeyStore: CloudKeyStore | null = null;
+
+function getCloudKeyStore(): CloudKeyStore {
+  if (!cloudKeyStore) {
+    const filePath =
+      process.env.VITEST === 'true'
+        ? path.join(os.tmpdir(), `void-test-ai-cloud-keys-${process.pid}-${randomUUID()}.enc`)
+        : path.join(app.getPath('userData'), DEFAULT_CLOUD_KEYS_FILENAME);
+    cloudKeyStore = new CloudKeyStore({ filePath, safeStorage });
+  }
+  return cloudKeyStore;
+}
 
 function resolveVaultConfigForIndex(vaultId: string): VaultConfig | undefined {
   return getEffectiveVaultConfigs(currentConfig).find((vc) => vc.id === vaultId);
@@ -4583,6 +4604,35 @@ function setupIpcHandlers() {
     return updated;
   });
 
+  ipcMain.handle('ai:revoke-cloud-capability', async (_, capability: AiCapability) => {
+    assertNonEmptyString(capability, 'capability');
+    const updated = aiOrchestrator.revokeCloudCapability(capability);
+    currentConfig = { ...currentConfig, ai: updated };
+    saveConfig(currentConfig);
+    return updated;
+  });
+
+  ipcMain.handle('ai:local-detect', async () => {
+    return detectLocalRuntimes();
+  });
+
+  ipcMain.handle('ai:cloud-set-key', async (_, providerId: string, apiKey: string) => {
+    assertNonEmptyString(providerId, 'providerId');
+    assertNonEmptyString(apiKey, 'apiKey');
+    getCloudKeyStore().setKey(providerId, apiKey);
+    return { configured: true };
+  });
+
+  ipcMain.handle('ai:cloud-has-key', async (_, providerId: string) => {
+    assertNonEmptyString(providerId, 'providerId');
+    return getCloudKeyStore().hasKey(providerId);
+  });
+
+  ipcMain.handle('ai:cloud-clear-key', async (_, providerId: string) => {
+    assertNonEmptyString(providerId, 'providerId');
+    return getCloudKeyStore().clearKey(providerId);
+  });
+
   ipcMain.handle('ai:embed', async (_, texts: string[], ctx: AiRequestContext) => {
     return aiOrchestrator.embed(texts, ctx);
   });
@@ -4951,6 +5001,17 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   currentConfig = loadConfig();
   aiOrchestrator.updateConfig(sanitizeAiConfig(currentConfig.ai));
+  aiOrchestrator.registerProvider(
+    new LocalRuntimeProvider({
+      getConfig: () => aiOrchestrator.getConfig().localRuntime,
+    })
+  );
+  aiOrchestrator.registerProvider(
+    new CloudMetadataOnlyProvider({
+      keyStore: getCloudKeyStore(),
+      getConfig: () => aiOrchestrator.getConfig().cloudMetadata,
+    })
+  );
 
   if (!isPinentryOnly) {
     voidDropRamStore.configurePersistence({

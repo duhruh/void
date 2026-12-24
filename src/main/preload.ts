@@ -57,6 +57,7 @@ import type {
   AiStatusSnapshot,
   AiStreamEvent,
 } from './core/ai/types';
+import type { DetectedLocalRuntime } from './core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
   SemanticIndexSearchResult,
@@ -691,6 +692,16 @@ contextBridge.exposeInMainWorld('ai', {
     ipcRenderer.invoke('ai:update-config', config),
   confirmCloudCapability: (capability: AiCapability): Promise<AiConfig> =>
     ipcRenderer.invoke('ai:confirm-cloud-capability', capability),
+  revokeCloudCapability: (capability: AiCapability): Promise<AiConfig> =>
+    ipcRenderer.invoke('ai:revoke-cloud-capability', capability),
+  detectLocalRuntimes: (): Promise<DetectedLocalRuntime[]> =>
+    ipcRenderer.invoke('ai:local-detect'),
+  setCloudKey: (providerId: string, apiKey: string): Promise<{ configured: boolean }> =>
+    ipcRenderer.invoke('ai:cloud-set-key', providerId, apiKey),
+  hasCloudKey: (providerId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:cloud-has-key', providerId),
+  clearCloudKey: (providerId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:cloud-clear-key', providerId),
   embed: (texts: string[], ctx: Omit<AiRequestContext, 'signal'>): Promise<number[][]> =>
     ipcRenderer.invoke('ai:embed', texts, ctx),
   completeStructured: <T = unknown>(

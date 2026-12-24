@@ -56,6 +56,7 @@ import type {
   AiStatusSnapshot,
   AiStreamEvent,
 } from '../main/core/ai/types';
+import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
   SemanticIndexSearchResult,
@@ -345,6 +346,11 @@ declare global {
       getConfig(): Promise<AiConfig>;
       updateConfig(config: Partial<AiConfig>): Promise<AiConfig>;
       confirmCloudCapability(capability: AiCapability): Promise<AiConfig>;
+      revokeCloudCapability(capability: AiCapability): Promise<AiConfig>;
+      detectLocalRuntimes(): Promise<DetectedLocalRuntime[]>;
+      setCloudKey(providerId: string, apiKey: string): Promise<{ configured: boolean }>;
+      hasCloudKey(providerId: string): Promise<boolean>;
+      clearCloudKey(providerId: string): Promise<boolean>;
       embed(texts: string[], ctx: Omit<AiRequestContext, 'signal'>): Promise<number[][]>;
       completeStructured<T = unknown>(
         systemPrompt: string,
