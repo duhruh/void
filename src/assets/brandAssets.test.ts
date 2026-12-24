@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const ASSETS_DIR = path.join(REPO_ROOT, 'src/assets');
+const DOCS_DIR = path.join(REPO_ROOT, 'docs');
+const DOCS_ASSETS_DIR = path.join(DOCS_DIR, 'assets');
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function readPngDimensions(filePath: string): { width: number; height: number } {
+  const buf = fs.readFileSync(filePath);
+  expect(buf.length, `${filePath} should be larger than PNG header`).toBeGreaterThan(24);
+  expect(buf.subarray(0, 8).equals(PNG_SIGNATURE), `${filePath} should have valid PNG signature`).toBe(true);
+  const chunkType = buf.subarray(12, 16).toString('ascii');
+  expect(chunkType, `${filePath} should start with IHDR chunk`).toBe('IHDR');
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+function collectSvgIds(svg: string): string[] {
+  return Array.from(svg.matchAll(/\bid="([^"]+)"/g), (m) => m[1]);
+}
+
+function collectSvgUrlRefs(svg: string): string[] {
+  return Array.from(svg.matchAll(/url\(#([^)]+)\)/g), (m) => m[1]);
+}
+
+function assertWellFormedSvg(svg: string, expectedViewBox: string, label: string): void {
+  expect(svg, `${label} should start with <svg>`).toMatch(/^\s*<svg\b/);
+  expect(svg, `${label} should end with </svg>`).toMatch(/<\/svg>\s*$/);
+  expect(svg, `${label} should have xmlns`).toContain('xmlns="http://www.w3.org/2000/svg"');
+  expect(svg, `${label} should have viewBox="${expectedViewBox}"`).toContain(`viewBox="${expectedViewBox}"`);
+
+  const ids = collectSvgIds(svg);
+  const uniqueIds = new Set(ids);
+  expect(uniqueIds.size, `${label} should not have duplicate id attributes`).toBe(ids.length);
+
+  const refs = collectSvgUrlRefs(svg);
+  for (const ref of refs) {
+    expect(uniqueIds.has(ref), `${label} url(#${ref}) should resolve to a defined id`).toBe(true);
+  }
+}
+
+describe('brand assets (Silver Core Mist & monoline VOID lockups)', () => {
+  it('ships valid 128x128 dark and light mark SVGs synced with repository root', () => {
+    const darkSvg = fs.readFileSync(path.join(ASSETS_DIR, 'dark.svg'), 'utf8');
+    const lightSvg = fs.readFileSync(path.join(ASSETS_DIR, 'light.svg'), 'utf8');
+    const rootDarkSvg = fs.readFileSync(path.join(REPO_ROOT, 'dark.svg'), 'utf8');
+    const rootLightSvg = fs.readFileSync(path.join(REPO_ROOT, 'light.svg'), 'utf8');
+
+    assertWellFormedSvg(darkSvg, '0 0 128 128', 'src/assets/dark.svg');
+    assertWellFormedSvg(lightSvg, '0 0 128 128', 'src/assets/light.svg');
+
+    // Synced with repo root copies
+    expect(rootDarkSvg).toBe(darkSvg);
+    expect(rootLightSvg).toBe(lightSvg);
+
+    // Geometry invariants: r=44 photon ring (~69% occupancy) & r=42.5 inner caustic rim
+    for (const [label, svg] of [
+      ['dark.svg', darkSvg],
+      ['light.svg', lightSvg],
+    ] as const) {
+      expect(svg, `${label} photon ring`).toContain('r="44"');
+      expect(svg, `${label} inner caustic rim`).toContain('r="42.5"');
+      expect(svg, `${label} retired legacy keyhole polygon`).not.toContain('<polygon');
+    }
+
+    // Dark spectral + abyss stops
+    for (const color of ['#7C3AED', '#B599FF', '#38BDF8', '#3CD3C1', '#020105', '#F8FAFC', '#CBD5E1', '#64748B']) {
+      expect(darkSvg.toUpperCase()).toContain(color);
+    }
+
+    // Light deepened spectral + outer abyss edge stops
+    for (const color of ['#5B21B6', '#7C3AED', '#0284C7', '#0D9488', '#070510', '#F8FAFC', '#CBD5E1', '#64748B']) {
+      expect(lightSvg.toUpperCase()).toContain(color);
+    }
+  });
+
+  it('ships adaptive docs/assets/favicon.svg with 128x128 viewBox and non-colliding IDs', () => {
+    const faviconSvg = fs.readFileSync(path.join(DOCS_ASSETS_DIR, 'favicon.svg'), 'utf8');
+    assertWellFormedSvg(faviconSvg, '0 0 128 128', 'docs/assets/favicon.svg');
+    expect(faviconSvg).toContain('class="theme-light"');
+    expect(faviconSvg).toContain('class="theme-dark"');
+    expect(faviconSvg).toContain('prefers-color-scheme: dark');
+
+    const ids = collectSvgIds(faviconSvg);
+    expect(ids.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it.each([
+    ['lockup-integrated-dark.svg', '0 0 202 88', 22],
+    ['lockup-integrated-light.svg', '0 0 202 88', 22],
+    ['lockup-horizontal-dark.svg', '0 0 248 88', 22],
+    ['lockup-horizontal-light.svg', '0 0 248 88', 22],
+  ])('ships valid monoline lockup %s with optical ratio inside 1.05x-1.12x', (fileName, viewBox, ringRadius) => {
+    const svg = fs.readFileSync(path.join(ASSETS_DIR, fileName), 'utf8');
+    assertWellFormedSvg(svg, viewBox, `src/assets/${fileName}`);
+    expect(svg).toContain('stroke-linecap="round"');
+    expect(svg).toContain('stroke-linejoin="round"');
+    expect(svg).toContain(`r="${ringRadius}"`);
+
+    // Cap height of the monoline uppercase letterforms spans y=24..64 (40px)
+    const capHeight = 40;
+    const ratio = (ringRadius * 2) / capHeight;
+    expect(ratio).toBeGreaterThanOrEqual(1.05);
+    expect(ratio).toBeLessThanOrEqual(1.12);
+    expect(ratio).toBeCloseTo(1.1, 2);
+  });
+
+  it('ships all generated PNG app/tray icons and apple-touch-icon with exact dimensions', () => {
+    const expectedPngs: Array<[string, number]> = [
+      [path.join(ASSETS_DIR, 'dark_16.png'), 16],
+      [path.join(ASSETS_DIR, 'dark_32.png'), 32],
+      [path.join(ASSETS_DIR, 'dark_256.png'), 256],
+      [path.join(ASSETS_DIR, 'dark_512.png'), 512],
+      [path.join(ASSETS_DIR, 'light_16.png'), 16],
+      [path.join(ASSETS_DIR, 'light_32.png'), 32],
+      [path.join(ASSETS_DIR, 'light_256.png'), 256],
+      [path.join(ASSETS_DIR, 'light_512.png'), 512],
+      [path.join(DOCS_ASSETS_DIR, 'apple-touch-icon.png'), 180],
+    ];
+
+    for (const [filePath, size] of expectedPngs) {
+      expect(fs.existsSync(filePath), `${filePath} should exist`).toBe(true);
+      const dims = readPngDimensions(filePath);
+      expect(dims, `${filePath} dimensions`).toEqual({ width: size, height: size });
+    }
+  });
+
+  it('ships valid multi-size docs/favicon.ico (16x16 and 32x32)', () => {
+    const icoPath = path.join(DOCS_DIR, 'favicon.ico');
+    expect(fs.existsSync(icoPath)).toBe(true);
+    const buf = fs.readFileSync(icoPath);
+    expect(buf.length).toBeGreaterThan(38);
+    expect(buf.readUInt16LE(0)).toBe(0); // reserved
+    expect(buf.readUInt16LE(2)).toBe(1); // icon type
+    expect(buf.readUInt16LE(4)).toBe(2); // 16x16 and 32x32 entries
+    expect(buf.readUInt8(6)).toBe(16);
+    expect(buf.readUInt8(7)).toBe(16);
+    expect(buf.readUInt8(22)).toBe(32);
+    expect(buf.readUInt8(23)).toBe(32);
+  });
+
+  it('updates README.md header to feature the integrated V[◉]ID lockup', () => {
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    expect(readme).toContain('src/assets/lockup-integrated-dark.svg');
+    expect(readme).toContain('src/assets/lockup-integrated-light.svg');
+    expect(readme).not.toContain('src/assets/light.svg');
+  });
+});
