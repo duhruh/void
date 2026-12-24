@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useTheme } from '@mui/material/styles';
 import {
   Box,
   Typography,
@@ -68,6 +69,7 @@ import {
   VoidDropManager,
 } from '../utils/voidDropManager';
 import { encodeQrMatrix, getQrSvgPathData } from '../utils/qrCode';
+import { VoidSingularity } from './motion';
 
 export const QUICK_DROP_TTL_MS = 300_000; // 5 minutes
 
@@ -187,6 +189,8 @@ export default function VoidDrop({
   prefillRequest,
   onPrefillConsumed,
 }: VoidDropProps) {
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
   const [mode, setMode] = useState<'text' | 'file'>('text');
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -1415,21 +1419,29 @@ export default function VoidDrop({
 
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.25 }}>
                         {drop.status === 'pending' && (
-                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                            Waiting for recipient...
-                          </Typography>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                            <VoidSingularity variant="standing-wave" size={16} isDarkMode={isDarkMode} />
+                            <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                              Waiting for recipient...
+                            </Typography>
+                          </Box>
                         )}
                         {drop.status === 'connecting' && (
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <CircularProgress size={10} thickness={6} />
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                            <VoidSingularity variant="standing-wave" size={16} speed="hyper" isDarkMode={isDarkMode} />
                             <Typography variant="caption" sx={{ color: 'var(--color-primary)' }}>
                               Connecting tunnel...
                             </Typography>
                           </Box>
                         )}
                         {drop.status === 'sending' && (
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
-                            <CircularProgress variant="determinate" value={drop.progress || 0} size={10} thickness={6} />
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, width: '100%' }}>
+                            <VoidSingularity
+                              variant="horizon-progress"
+                              size={16}
+                              progress={(drop.progress || 0) / 100}
+                              isDarkMode={isDarkMode}
+                            />
                             <Typography variant="caption" sx={{ color: 'var(--color-primary)', fontWeight: 600 }}>
                               Streaming: {drop.progress || 0}%
                             </Typography>
@@ -1582,7 +1594,7 @@ export default function VoidDrop({
                 signalingStatus.state === 'connected' ? (
                   <CheckCircleIcon sx={{ fontSize: '15px !important' }} />
                 ) : signalingStatus.state === 'checking' ? (
-                  <CircularProgress size={12} color="inherit" />
+                  <VoidSingularity variant="dual-phase-plasma" size={16} isDarkMode={isDarkMode} />
                 ) : (
                   <ErrorOutlineIcon sx={{ fontSize: '15px !important' }} />
                 )

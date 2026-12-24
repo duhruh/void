@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
-import VoidAnimatedLogo, { VoidLogoMode } from './VoidAnimatedLogo';
+import { VoidLockup } from './motion';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { SEASONAL_EVENTS_BY_ID, resolveSeasonalState } from '../seasonal/seasonalSchedule';
 import { SEASONAL_THEMES } from '../seasonal/seasonalThemes';
@@ -18,13 +18,6 @@ const VOID_TIPS = [
   'Share secrets peer-to-peer with Void Drop',
   'Updates swap atomically — zero duplicate installs',
 ];
-
-function getLogoMode(status: UpdateStatus): VoidLogoMode {
-  if (status.phase === 'downloading') return 'determinate';
-  if (status.phase === 'ready' || status.phase === 'up-to-date') return 'ready';
-  if (status.phase === 'error') return 'error';
-  return 'indeterminate';
-}
 
 function getHeadline(status: UpdateStatus): string {
   switch (status.phase) {
@@ -121,11 +114,13 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
     return () => clearInterval(timer);
   }, [tips.length]);
 
-  const logoMode = getLogoMode(status);
   const headline = getHeadline(status);
   const progress = Math.max(0, Math.min(100, Math.round(status.progress ?? 0)));
   const isDeterminate = status.phase === 'downloading';
   const isComplete = status.phase === 'ready' || status.phase === 'up-to-date';
+  const spectralGradient = isDarkMode
+    ? 'linear-gradient(90deg, #7C3AED 0%, #38BDF8 55%, #3CD3C1 100%)'
+    : 'linear-gradient(90deg, #5B21B6 0%, #0284C7 55%, #0D9488 100%)';
 
   return (
     <Box
@@ -189,7 +184,9 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
                 status.phase === 'error'
                   ? '#f59e0b'
                   : isComplete
-                  ? 'var(--color-success)'
+                  ? isDarkMode
+                    ? '#B599FF'
+                    : '#6D28D9'
                   : 'var(--color-primary)',
             }}
           />
@@ -215,39 +212,47 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
           </Typography>
         </Box>
 
-        {/* Center Hero Logo + Wordmark */}
+        {/* Center Hero Unified V[◉]ID Lockup (A3) */}
         <Box
           sx={{
+            position: 'relative',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            gap: 1.25,
+            justifyContent: 'center',
+            gap: 1.5,
+            py: 1,
           }}
         >
-          <VoidAnimatedLogo
-            size={118}
-            mode={logoMode}
-            progress={progress}
-            isDarkMode={isDarkMode}
-            haloColors={seasonalHaloColors}
-          />
-          <Typography
-            component="h1"
+          <Box
+            aria-hidden="true"
             sx={{
-              fontFamily: 'var(--font-heading)',
-              fontSize: '24px',
-              fontWeight: 700,
-              letterSpacing: '-0.03em',
-              lineHeight: 1.1,
-              background: isDarkMode
-                ? 'linear-gradient(135deg, #FFFFFF 0%, #D0BCFF 60%, #3CD3C1 100%)'
-                : 'linear-gradient(135deg, #1D1B20 0%, #6750A4 75%, #8F6FD8 100%)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
+              position: 'absolute',
+              width: 220,
+              height: 120,
+              borderRadius: '50%',
+              pointerEvents: 'none',
+              background:
+                status.phase === 'error'
+                  ? 'radial-gradient(circle, rgba(245, 158, 11, 0.2) 0%, transparent 70%)'
+                  : seasonalHaloColors
+                  ? `radial-gradient(circle, ${seasonalHaloColors[0]}36 0%, ${seasonalHaloColors[1]}14 48%, transparent 74%)`
+                  : isDarkMode
+                  ? 'radial-gradient(circle, rgba(124, 58, 237, 0.24) 0%, rgba(56, 189, 248, 0.08) 46%, transparent 74%)'
+                  : 'radial-gradient(circle, rgba(109, 40, 217, 0.14) 0%, rgba(2, 132, 199, 0.05) 48%, transparent 74%)',
             }}
-          >
-            Void
-          </Typography>
+          />
+          <Box sx={{ position: 'relative', zIndex: 1 }}>
+            <VoidLockup
+              variant="integrated"
+              animated={status.phase !== 'error'}
+              speed={isComplete ? 'calm' : 'crisp'}
+              height={72}
+              ratio={1.1}
+              isDarkMode={isDarkMode}
+              label="Void"
+            />
+          </Box>
         </Box>
 
         {/* Status Headline + Progress Bar + Rotating Tip */}
@@ -303,63 +308,79 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
             )}
           </Box>
 
-          {/* 4px Tonal Progress Pill */}
+          {/* Slim 3px Spectral Linear Progress Bar (A3 — zero green snap on completion) */}
           <Box
+            data-testid="splash-progress-track"
             sx={{
               width: '100%',
-              height: '4px',
+              height: '3px',
               borderRadius: '100px',
               backgroundColor: isDarkMode
-                ? 'rgba(208, 188, 255, 0.14)'
-                : 'rgba(103, 80, 164, 0.14)',
+                ? 'rgba(255, 255, 255, 0.1)'
+                : 'rgba(74, 59, 117, 0.14)',
               overflow: 'hidden',
               position: 'relative',
             }}
           >
             {isDeterminate ? (
               <Box
-                className="void-progress-active-bar"
+                data-testid="splash-progress-bar"
                 sx={{
                   height: '100%',
                   width: `${progress}%`,
                   borderRadius: '100px',
-                  background: isDarkMode
-                    ? 'linear-gradient(90deg, #B599FF 0%, #3CD3C1 100%)'
-                    : 'linear-gradient(90deg, #6750A4 0%, #8F6FD8 100%)',
+                  background: spectralGradient,
                   transition: 'width 200ms cubic-bezier(0.2, 0, 0, 1)',
                 }}
               />
             ) : isComplete ? (
               <Box
+                data-testid="splash-progress-complete"
                 sx={{
                   height: '100%',
                   width: '100%',
                   borderRadius: '100px',
-                  backgroundColor: 'var(--color-success)',
-                  transition: 'background-color 250ms ease',
+                  position: 'relative',
+                  overflow: 'hidden',
+                  background: spectralGradient,
+                  opacity: 0.72,
+                  transition: 'opacity 320ms ease',
                 }}
-              />
+              >
+                <Box
+                  className="void-spectral-bar-lock-shimmer"
+                  sx={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    width: '44%',
+                    pointerEvents: 'none',
+                    background:
+                      'linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92), transparent)',
+                  }}
+                />
+              </Box>
             ) : status.phase === 'error' ? (
               <Box
                 sx={{
                   height: '100%',
                   width: '100%',
                   borderRadius: '100px',
-                  backgroundColor: isDarkMode ? '#f59e0b' : '#b45309',
-                  opacity: 0.55,
+                  background: isDarkMode
+                    ? 'linear-gradient(90deg, #F59E0B 0%, #FB7185 100%)'
+                    : 'linear-gradient(90deg, #D97706 0%, #E11D48 100%)',
+                  opacity: 0.65,
                 }}
               />
             ) : (
               <Box
-                className="void-splash-shimmer"
+                className="void-spectral-bar-indeterminate"
                 data-testid="splash-progress-indeterminate"
                 sx={{
                   height: '100%',
                   width: '42%',
                   borderRadius: '100px',
-                  background: isDarkMode
-                    ? 'linear-gradient(90deg, transparent 0%, #B599FF 50%, #3CD3C1 100%)'
-                    : 'linear-gradient(90deg, transparent 0%, #6750A4 55%, #8F6FD8 100%)',
+                  background: spectralGradient,
                 }}
               />
             )}

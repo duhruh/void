@@ -36,6 +36,7 @@ import type {
   GatekeeperPromptResponse,
 } from '../../main/gatekeeper/types';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+import { VoidSingularity } from './motion';
 
 const BIOMETRIC_FALLBACK_MARKER = 'BIOMETRIC_FALLBACK';
 
@@ -1140,20 +1141,29 @@ export default function GatekeeperPopup({
                 }}
               >
                 <Box
-                  className="pulse"
                   sx={{
-                    width: 56,
-                    height: 56,
-                    borderRadius: '50%',
-                    backgroundColor: 'rgba(245, 158, 11, 0.18)',
-                    border: '2px solid rgba(245, 158, 11, 0.55)',
+                    position: 'relative',
+                    width: 64,
+                    height: 64,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: '#f59e0b',
                   }}
                 >
-                  <TouchAppIcon sx={{ fontSize: 30 }} />
+                  <VoidSingularity
+                    variant="singularity-pulse"
+                    size={64}
+                    isDarkMode={isDarkMode}
+                    label="Waiting for hardware touch"
+                  />
+                  <TouchAppIcon
+                    sx={{
+                      position: 'absolute',
+                      fontSize: 22,
+                      color: isDarkMode ? '#F1EEF8' : '#E2E8F0',
+                      pointerEvents: 'none',
+                    }}
+                  />
                 </Box>
                 <Typography
                   variant="subtitle1"

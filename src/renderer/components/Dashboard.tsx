@@ -50,7 +50,7 @@ import type { UpdateStatus } from '../../main/updater';
 import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { buildVoidDropUrl, resolveActiveSignalingConfig } from '../utils/voidDropSignaling';
-import VoidAnimatedLogo from './VoidAnimatedLogo';
+import { VoidLockup, VoidSingularity } from './motion';
 import SettingsView from './SettingsView';
 import DeveloperView, { type DeveloperCategory } from './DeveloperView';
 import AuditLogView from './AuditLogView';
@@ -61,8 +61,6 @@ import type { VaultDescriptor } from '../../main/core/types';
 import Chip from '@mui/material/Chip';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule';
-import lightIcon from '../../assets/light.svg';
-import darkIcon from '../../assets/dark.svg';
 import { renderSafeMarkdown, isSafeExternalUrl } from '../utils/markdownSanitizer';
 import { Document, Page, pdfjs } from 'react-pdf';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeftOutlined';
@@ -1252,7 +1250,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   const isDarkMode = theme.palette.mode === 'dark';
-  const appIcon = isDarkMode ? darkIcon : lightIcon;
 
   // Helper to format center status bar text and action mode
   const getStatusInfo = () => {
@@ -1302,13 +1299,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         }}
       >
         <Box className="window-titlebar-left" sx={{ WebkitAppRegion: 'no-drag' }}>
-          <img 
-            src={appIcon} 
-            alt="Logo" 
+          <VoidLockup
+            variant="horizontal"
+            adaptive
+            active={syncStatus === 'syncing' || isUpdating}
+            animated={syncStatus === 'syncing' || isUpdating}
+            height={22}
+            isDarkMode={isDarkMode}
+            label="Void"
             onClick={handleLogoClick}
-            style={{ width: 18, height: 18, cursor: 'default', userSelect: 'none' }} 
+            style={{ marginRight: 16 }}
           />
-          <Typography className="window-titlebar-title" sx={{ mr: 2, userSelect: 'none' }}>Void</Typography>
           
           {/* Custom Menu Bar Options */}
           <Box className="window-titlebar-menu" sx={{ display: 'flex', gap: 0.5, WebkitAppRegion: 'no-drag' }}>
@@ -2648,8 +2649,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       <Dialog open={aboutOpen} onClose={() => setAboutOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>About Void</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, pt: 1 }}>
-          <img src={appIcon} alt="Logo" style={{ width: 64, height: 64 }} />
-          <Typography variant="h6" sx={{ fontWeight: 600 }}>Void</Typography>
+          <VoidLockup
+            variant="integrated"
+            animated
+            height={52}
+            isDarkMode={isDarkTheme}
+            label="Void"
+          />
           <Typography variant="body2" sx={{ color: 'var(--color-outline)' }}>Version {config.version}</Typography>
           <Typography variant="body2" align="center">
             A beautiful, secure, cross-platform GUI wrapper for the gopass CLI.
@@ -2679,19 +2685,28 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             : 'Update Available'}
         </DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, pt: 2, pb: 1.5 }}>
-          <VoidAnimatedLogo
-            size={104}
-            mode={
-              updatePhase === 'downloading'
-                ? 'determinate'
-                : updatePhase === 'ready'
-                ? 'ready'
+          <VoidSingularity
+            variant={
+              updatePhase === 'downloading' || updatePhase === 'ready'
+                ? 'horizon-progress'
                 : updatePhase === 'error'
-                ? 'error'
-                : 'indeterminate'
+                ? 'singularity-pulse'
+                : 'dual-phase-plasma'
             }
-            progress={downloadProgress ?? 0}
+            size={96}
+            tone={updatePhase === 'error' ? 'alert' : 'spectral'}
+            speed={updatePhase === 'error' ? 'calm' : 'crisp'}
+            progress={updatePhase === 'ready' ? 1 : (downloadProgress ?? 0) / 100}
             isDarkMode={isDarkTheme}
+            label={
+              updatePhase === 'downloading'
+                ? `Downloading update ${downloadProgress ?? 0}%`
+                : updatePhase === 'ready'
+                ? 'Update ready'
+                : updatePhase === 'error'
+                ? 'Update error'
+                : 'Checking for updates'
+            }
           />
 
           <Box
