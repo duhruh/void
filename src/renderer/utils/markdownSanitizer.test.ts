@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { renderSafeMarkdown, isSafeExternalUrl } from './markdownSanitizer';
+import { renderSafeMarkdown, isSafeExternalUrl, isSafeHttpsUrl } from './markdownSanitizer';
 
 describe('renderSafeMarkdown', () => {
   it('renders safe Markdown formatting elements', () => {
@@ -139,5 +139,45 @@ describe('isSafeExternalUrl', () => {
     expect(isSafeExternalUrl('ms-settings:privacy')).toBe(false);
     expect(isSafeExternalUrl('')).toBe(false);
     expect(isSafeExternalUrl('not-a-url')).toBe(false);
+  });
+});
+
+describe('httpsOnly mode and isSafeHttpsUrl', () => {
+  it('allows strictly https: links and strips http:, mailto:, file:, javascript:, and data: hrefs', () => {
+    const html = renderSafeMarkdown(
+      [
+        '[HTTPS](https://example.com/ok)',
+        '[HTTP](http://example.com/insecure)',
+        '[Mail](mailto:user@example.com)',
+        '[JS](javascript:alert(1))',
+        '[Data](data:text/html,hi)',
+        '[File](file:///etc/passwd)',
+      ].join(' '),
+      { httpsOnly: true }
+    );
+
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    const links = Array.from(container.querySelectorAll('a'));
+    const hrefs = links.map((l) => l.getAttribute('href'));
+    expect(hrefs).toContain('https://example.com/ok');
+    expect(hrefs.filter((h) => h && h.startsWith('http://'))).toHaveLength(0);
+    expect(hrefs.filter((h) => h && h.startsWith('mailto:'))).toHaveLength(0);
+    expect(hrefs.filter((h) => h && h.startsWith('javascript:'))).toHaveLength(0);
+    expect(hrefs.filter((h) => h && h.startsWith('data:'))).toHaveLength(0);
+    expect(hrefs.filter((h) => h && h.startsWith('file:'))).toHaveLength(0);
+    links.forEach((link) => {
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+  });
+
+  it('isSafeHttpsUrl accepts only https: URLs', () => {
+    expect(isSafeHttpsUrl('https://example.com/path')).toBe(true);
+    expect(isSafeHttpsUrl('http://example.com')).toBe(false);
+    expect(isSafeHttpsUrl('mailto:user@example.com')).toBe(false);
+    expect(isSafeHttpsUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpsUrl('data:text/html,hi')).toBe(false);
+    expect(isSafeHttpsUrl('file:///etc/passwd')).toBe(false);
+    expect(isSafeHttpsUrl('')).toBe(false);
   });
 });

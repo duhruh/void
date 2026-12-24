@@ -46,6 +46,7 @@ export type DashboardIntentAction =
 export type DashboardAction =
   | { action: 'create'; draft?: QuickCreateDraft }
   | { action: 'edit'; path: string }
+  | { action: 'ask'; path: string; vaultId?: string }
   | DashboardIntentAction;
 
 export type QuickAccessCommand =

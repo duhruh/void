@@ -78,6 +78,8 @@ import SettingsView from './SettingsView';
 import DeveloperView, { type DeveloperCategory } from './DeveloperView';
 import AuditLogView from './AuditLogView';
 import BrokerPolicyEditor from './BrokerPolicyEditor';
+import DocQaDrawer, { type DocQaSelectableEntry } from './DocQaDrawer';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import VaultCleanupModal from './VaultCleanupModal';
@@ -178,6 +180,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [vaultManagerInitialTab, setVaultManagerInitialTab] = useState(0);
   const [migrationWizardOpen, setMigrationWizardOpen] = useState(false);
   const [migrationSourceVaultId, setMigrationSourceVaultId] = useState<string | undefined>(undefined);
+  const [docQaOpen, setDocQaOpen] = useState(false);
+  const [docQaEntryId, setDocQaEntryId] = useState<string | null>(null);
+  const [docQaVaultIdOverride, setDocQaVaultIdOverride] = useState<string | null>(null);
+  const dataSourceVaultRef = React.useRef<VaultDescriptor | null>(dataSourceVault);
+  dataSourceVaultRef.current = dataSourceVault;
+  const secretIdByPathRef = React.useRef<Record<string, string>>(secretIdByPath);
+  secretIdByPathRef.current = secretIdByPath;
   const [vaultCleanupOpen, setVaultCleanupOpen] = useState(false);
 
   // Binary/File State
@@ -668,6 +677,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setActiveTab('vault');
         if (action.action === 'edit') {
           selectSecret(action.path);
+        } else if (action.action === 'ask') {
+          selectSecret(action.path);
+          const currentVault = dataSourceVaultRef.current;
+          const idMap = secretIdByPathRef.current;
+          const resolvedId =
+            currentVault && currentVault.kind !== 'gopass'
+              ? idMap[action.path] || action.path
+              : action.path;
+          setDocQaVaultIdOverride(action.vaultId ?? null);
+          setDocQaEntryId(resolvedId);
+          setDocQaOpen(true);
         } else if (action.action === 'create') {
           const draft = action.draft;
           setIsCreatingNew(true);
@@ -692,6 +712,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setBinaryBase64(null);
         setSecretQuery('');
         setFolderQuery('');
+        setDocQaOpen(false);
+        setDocQaEntryId(null);
+        setDocQaVaultIdOverride(null);
         if (!isEditingRef.current && !isCreatingNewRef.current) {
           setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
           setSelectedSecretPath(null);
@@ -770,6 +793,28 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         : selectedSecretPath;
     return `void://${vaultId}/${entryId}`;
   }, [selectedSecretPath, isCreatingNew, dataSourceVault, secretIdByPath]);
+
+  const activeDocQaVaultId = dataSourceVault?.id || 'gopass';
+  const activeDocQaEntryId = useMemo(() => {
+    if (!selectedSecretPath || isCreatingNew) return null;
+    return dataSourceVault && dataSourceVault.kind !== 'gopass'
+      ? secretIdByPath[selectedSecretPath] || selectedSecretPath
+      : selectedSecretPath;
+  }, [selectedSecretPath, isCreatingNew, dataSourceVault, secretIdByPath]);
+
+  const docQaAvailableEntries = useMemo<DocQaSelectableEntry[]>(() => {
+    return secrets.map((secretPath) => {
+      const id =
+        dataSourceVault && dataSourceVault.kind !== 'gopass'
+          ? secretIdByPath[secretPath] || secretPath
+          : secretPath;
+      return {
+        id,
+        path: secretPath,
+        kind: secretPath.toLowerCase().endsWith('.pdf') ? 'pdf' : 'markdown',
+      };
+    });
+  }, [secrets, dataSourceVault, secretIdByPath]);
 
   // Detect binary file secrets
   const isFileSecret = useMemo(() => {
@@ -2899,6 +2944,24 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           <Box sx={{ display: 'flex', gap: 1 }}>
             {!isEditing && selectedSecretPath && (
               <>
+                {((isFileSecret && fileDetails?.mimeType === 'application/pdf') ||
+                  (!isFileSecret && Boolean(activeSecret.rawBody?.trim()))) && (
+                  <Tooltip title="Ask local AI in RAM about this note or PDF (Tier-1 local only)">
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      startIcon={<AutoAwesomeIcon />}
+                      onClick={() => {
+                        setDocQaEntryId(activeDocQaEntryId);
+                        setDocQaOpen(true);
+                      }}
+                      data-testid="ask-ai-doc-qa-btn"
+                      sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                    >
+                      Ask AI (Local RAM)
+                    </Button>
+                  </Tooltip>
+                )}
                 <Tooltip title="Share via Void Drop (one-time encrypted link & QR)">
                   <Button
                     variant="outlined"
@@ -3969,6 +4032,19 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         onClose={() => setMoveDialogMode(null)}
         onConfirm={(moves, force, meta) => {
           executeMoves(moves, force, meta);
+        }}
+      />
+
+      {/* Opt-in RAM-only Document & Note Q&A Drawer */}
+      <DocQaDrawer
+        open={docQaOpen}
+        vaultId={docQaVaultIdOverride ?? activeDocQaVaultId}
+        initialEntryId={docQaEntryId ?? activeDocQaEntryId}
+        availableEntries={docQaAvailableEntries}
+        isDarkMode={theme.palette.mode === 'dark'}
+        onClose={() => {
+          setDocQaOpen(false);
+          setDocQaVaultIdOverride(null);
         }}
       />
 

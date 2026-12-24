@@ -80,6 +80,7 @@ import type {
   SemanticIndexSearchResult,
   SemanticIndexStatus,
 } from './core/ai/semanticIndexManager';
+import type { DocQaSessionSnapshot } from './core/ai/docQaService';
 import type { ParsedIntentCommand } from './core/ai/intentCommandParser';
 import type {
   RefactorReceipt,
@@ -824,6 +825,16 @@ contextBridge.exposeInMainWorld('ai', {
       ipcRenderer.removeListener('ai:index-progress', listener);
     };
   },
+  docQaOpenSession: (vaultId: string, entryIds: string[]): Promise<DocQaSessionSnapshot> =>
+    ipcRenderer.invoke('ai:doc-qa-open-session', vaultId, entryIds),
+  docQaSetEntries: (sessionId: string, entryIds: string[]): Promise<DocQaSessionSnapshot> =>
+    ipcRenderer.invoke('ai:doc-qa-set-entries', sessionId, entryIds),
+  docQaAskStream: (sessionId: string, question: string): Promise<{ streamId: string }> =>
+    ipcRenderer.invoke('ai:doc-qa-ask-stream', sessionId, question),
+  docQaCancelStream: (streamId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:doc-qa-cancel-stream', streamId),
+  docQaCloseSession: (sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:doc-qa-close-session', sessionId),
   taxonomyAnalyze: (
     vaultId?: string,
     options?: TaxonomyAnalyzeOptions
