@@ -87,6 +87,7 @@ export interface VoidDropRecord {
   name: string;
   isFile: boolean;
   size: number;
+  mimeType?: string;
   created: number;
   expiresAt: number;
   url?: string;

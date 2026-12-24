@@ -591,7 +591,7 @@ export class VoidDropManager {
     });
 
     const cachedFile = this.cachedFiles.get(sessionId);
-    const { encryptedBytes, sha256, plaintextSha256 } = await buildEncryptedWirePayload(
+    const { encryptedBytes, sha256, plaintextSha256, detectedMimeType } = await buildEncryptedWirePayload(
       drop,
       cachedFile,
       this.callbacks.readFileByToken
@@ -611,6 +611,7 @@ export class VoidDropManager {
       totalEncryptedBytes: encryptedBytes.byteLength,
       sha256,
       plaintextSha256,
+      mimeType: detectedMimeType,
     });
     dc.send(JSON.stringify(header));
 
