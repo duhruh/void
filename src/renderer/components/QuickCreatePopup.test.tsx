@@ -184,4 +184,70 @@ describe('QuickCreatePopup Component', () => {
 
     expect(window.windowControl.hideQuickCreate).toHaveBeenCalled();
   });
+
+  it('opens unstructured paste ingestion flow and parses/approves draft', async () => {
+    const ingestParse = vi.fn().mockResolvedValue({
+      sessionId: 'qc-sess-1',
+      source: 'local-llm',
+      draft: {
+        path: 'logins/acme.io/dev',
+        type: 'login',
+        tags: ['work'],
+        metadata: { username: 'dev@acme.io' },
+        body: 'Onboarding email body',
+        confidence: 0.91,
+        warnings: [],
+      },
+    });
+    const ingestApprove = vi.fn().mockResolvedValue({
+      saved: true,
+      path: 'logins/acme.io/dev',
+      entryId: 'logins/acme.io/dev',
+      warnings: [],
+      source: 'local-llm',
+    });
+
+    window.ai = {
+      ingestParse,
+      ingestApprove,
+      ingestCancel: vi.fn().mockResolvedValue(true),
+    } as any;
+
+    await act(async () => {
+      render(<QuickCreatePopup config={mockConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Paste unstructured text/i }));
+    });
+
+    const textarea = screen.getByLabelText('Paste unstructured text');
+    await act(async () => {
+      fireEvent.change(textarea, {
+        target: { value: 'Login: https://acme.io\nUser: dev@acme.io' },
+      });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Parse Draft/i }));
+    });
+
+    expect(ingestParse).toHaveBeenCalledWith(
+      'Login: https://acme.io\nUser: dev@acme.io',
+      ['websites/existing.com/alice'],
+      undefined
+    );
+    expect(screen.getByText('Local LLM')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Approve & Save/i }));
+    });
+
+    expect(ingestApprove).toHaveBeenCalledWith(
+      'qc-sess-1',
+      expect.objectContaining({ path: 'logins/acme.io/dev', type: 'login' }),
+      undefined
+    );
+    expect(window.windowControl.hideQuickCreate).toHaveBeenCalled();
+  });
 });

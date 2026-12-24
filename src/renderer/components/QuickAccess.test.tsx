@@ -541,6 +541,91 @@ describe('QuickAccess Component', () => {
     expect(screen.getByText('github')).toBeInTheDocument();
   });
 
+  it('expands in place into IngestDraftCard on unstructured paste and approves/cancels via window.ai', async () => {
+    const ingestParse = vi.fn().mockResolvedValue({
+      sessionId: 'sess-123',
+      source: 'heuristic',
+      draft: {
+        path: 'api/stripe',
+        type: 'api_credential',
+        tags: ['env', 'stripe'],
+        metadata: { STRIPE_SECRET_KEY: 'sk_test_1234567890' },
+        body: 'STRIPE_SECRET_KEY=sk_test_1234567890',
+        confidence: 0.85,
+        warnings: [],
+      },
+    });
+    const ingestApprove = vi.fn().mockResolvedValue({
+      saved: true,
+      path: 'api/stripe',
+      entryId: 'api/stripe',
+      warnings: [],
+      source: 'heuristic',
+    });
+    const ingestCancel = vi.fn().mockResolvedValue(true);
+
+    window.ai = {
+      ingestParse,
+      ingestApprove,
+      ingestCancel,
+    } as any;
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+
+    // Normal single-line paste should NOT trigger ingestion
+    await act(async () => {
+      fireEvent.paste(input, {
+        clipboardData: { getData: () => 'chase' },
+      });
+    });
+    expect(ingestParse).not.toHaveBeenCalled();
+
+    // Multi-line .env paste triggers ingestion in place
+    await act(async () => {
+      fireEvent.paste(input, {
+        clipboardData: {
+          getData: () => 'STRIPE_SECRET_KEY=sk_test_1234567890\nSTRIPE_ENV=prod',
+        },
+      });
+    });
+
+    expect(ingestParse).toHaveBeenCalledWith(
+      'STRIPE_SECRET_KEY=sk_test_1234567890\nSTRIPE_ENV=prod',
+      expect.any(Array),
+      undefined
+    );
+    expect(screen.getByText('Review Ingested Draft')).toBeInTheDocument();
+    expect(screen.getByText('Local Heuristic')).toBeInTheDocument();
+
+    // Approve & Save
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Approve & Save/i }));
+    });
+    expect(ingestApprove).toHaveBeenCalledWith(
+      'sess-123',
+      expect.objectContaining({ path: 'api/stripe', type: 'api_credential' }),
+      undefined
+    );
+    expect(screen.queryByText('Review Ingested Draft')).not.toBeInTheDocument();
+
+    // Trigger again and Cancel
+    await act(async () => {
+      fireEvent.paste(input, {
+        clipboardData: {
+          getData: () => 'STRIPE_SECRET_KEY=sk_test_1234567890\nSTRIPE_ENV=staging',
+        },
+      });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    });
+    expect(ingestCancel).toHaveBeenCalledWith('sess-123');
+  });
+
   it('keeps deterministic fuzzy search <50ms over 1,200 paths with AI disabled, loading, and enabled', async () => {
     vi.useFakeTimers();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

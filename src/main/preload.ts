@@ -56,7 +56,9 @@ import type {
   AiRequestContext,
   AiStatusSnapshot,
   AiStreamEvent,
+  IngestedEntryDraft,
 } from './core/ai/types';
+import type { IngestApproveResult, IngestParseResult } from './core/ai/ingestionService';
 import type { FirewallStatusSnapshot } from './firewall/types';
 import type { FirewallAllowlistRule } from './firewall/allowlistStore';
 import type {
@@ -815,6 +817,20 @@ contextBridge.exposeInMainWorld('ai', {
       ipcRenderer.removeListener('ai:index-progress', listener);
     };
   },
+  ingestParse: (
+    rawText: string,
+    existingPaths?: string[],
+    vaultId?: string
+  ): Promise<IngestParseResult> =>
+    ipcRenderer.invoke('ai:ingest-parse', rawText, existingPaths, vaultId),
+  ingestApprove: (
+    sessionId: string,
+    editedDraft: IngestedEntryDraft,
+    vaultId?: string
+  ): Promise<IngestApproveResult> =>
+    ipcRenderer.invoke('ai:ingest-approve', sessionId, editedDraft, vaultId),
+  ingestCancel: (sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:ingest-cancel', sessionId),
 });
 
 contextBridge.exposeInMainWorld('firewall', {

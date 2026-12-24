@@ -142,8 +142,10 @@ import {
   AiOrchestrator,
   AiSecurityError,
   EmbeddedMicroProvider,
+  IngestionService,
   ModelDownloader,
   SemanticIndexManager,
+  buildNonSecretEmbeddingText,
   getDefaultMicroModel,
   getDefaultModelsDir,
   getMicroModelById,
@@ -152,6 +154,9 @@ import {
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
+  type IngestApproveResult,
+  type IngestParseResult,
+  type IngestedEntryDraft,
   type MicroModelProgressEvent,
   type NonSecretIndexEntry,
   type ParsedIntentCommand,
@@ -306,6 +311,7 @@ let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
+const ingestionService = new IngestionService({ aiOrchestrator });
 const pasteGuard = new PasteGuard({ aiOrchestrator });
 let firewallAllowlistStore: FirewallAllowlistStore | null = null;
 let firewallInterceptController: FirewallInterceptController | null = null;
@@ -2113,6 +2119,7 @@ function handleSecurityLockOrSuspend() {
   clipboardSecurity.purgeIfOwned();
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
+  ingestionService.purgeAll();
   semanticIndexManager.purge();
   pasteGuard.purge();
   firewallInterceptController?.clear();
@@ -5109,6 +5116,97 @@ function setupIpcHandlers() {
     }
   );
 
+  ipcMain.handle(
+    'ai:ingest-parse',
+    async (
+      _,
+      rawText: string,
+      existingPaths?: string[],
+      vaultId?: string
+    ): Promise<IngestParseResult> => {
+      assertNonEmptyString(rawText, 'rawText');
+      assertOptionalString(vaultId, 'vaultId');
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      let resolvedPaths: string[] = Array.isArray(existingPaths)
+        ? existingPaths.filter((p): p is string => typeof p === 'string')
+        : [];
+      if (resolvedPaths.length === 0 && targetVaultId) {
+        try {
+          const summaries = await vaultRegistry.listEntries(targetVaultId);
+          resolvedPaths = summaries.map((s) => s.path || s.id);
+        } catch {
+          resolvedPaths = [];
+        }
+      }
+      return ingestionService.parse(rawText, resolvedPaths, targetVaultId);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:ingest-approve',
+    async (
+      event,
+      sessionId: string,
+      editedDraft: IngestedEntryDraft,
+      vaultId?: string
+    ): Promise<IngestApproveResult> => {
+      assertNonEmptyString(sessionId, 'sessionId');
+      assertOptionalString(vaultId, 'vaultId');
+      const ctx = buildRendererAccessContext(event);
+      return ingestionService.approve(sessionId, editedDraft, async (entry, sessionVaultId) => {
+        const targetVaultId = vaultId ?? sessionVaultId ?? vaultRegistry.getDefault()?.id;
+        if (!targetVaultId) {
+          throw new Error('No active vault is available to save the ingested entry.');
+        }
+        await vaultRegistry.putEntry(targetVaultId, entry, ctx);
+
+        if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+          dashboardWindow.webContents.send('gopass:secrets-changed', entry.path);
+        }
+        if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+          quickAccessWindow.webContents.send('gopass:secrets-changed', entry.path);
+        }
+
+        // Best-effort encrypted semantic index update (strictly non-secret metadata only)
+        try {
+          const nonSecretText = buildNonSecretEmbeddingText(entry);
+          if (nonSecretText) {
+            const [vector] = await aiOrchestrator.embed([nonSecretText], {
+              tier: 1,
+              capability: 'embed',
+              allowCloud: false,
+            });
+            if (vector && vector.length > 0) {
+              const status = semanticIndexManager.getStatus(targetVaultId);
+              if (!status.loadedVaultIds.includes(targetVaultId)) {
+                await semanticIndexManager.load(targetVaultId);
+              }
+              await semanticIndexManager.upsert(entry.id, nonSecretText, vector);
+              await semanticIndexManager.persistEncrypted();
+            }
+          }
+        } catch (err) {
+          console.warn('Semantic index update skipped after ingestion:', err);
+        }
+
+        // Trigger VCS sync when configured on vault or globally
+        const vc = resolveVaultConfigForIndex(targetVaultId);
+        if (vc?.autoSyncOnWrite || currentConfig.gopass_core.auto_sync_on_write) {
+          vaultRegistry
+            .sync(targetVaultId)
+            .catch((err) => console.error('Vault sync failed after ingestion:', err));
+        }
+      });
+    }
+  );
+
+  ipcMain.handle('ai:ingest-cancel', async (_, sessionId: string): Promise<boolean> => {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return false;
+    }
+    return ingestionService.cancel(sessionId);
+  });
+
   ipcMain.handle('firewall:status', async () => {
     return pasteGuard.getStatus();
   });
@@ -5644,6 +5742,7 @@ app.on('before-quit', () => {
   leaseManager.purgeAll();
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
+  ingestionService.purgeAll();
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
@@ -5659,6 +5758,7 @@ app.on('will-quit', () => {
   leaseManager.purgeAll();
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
+  ingestionService.purgeAll();
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
