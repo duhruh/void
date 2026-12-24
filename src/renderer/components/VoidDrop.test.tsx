@@ -529,6 +529,13 @@ describe('VoidDrop Component', () => {
     expect(savedDrop.filePath).toBeUndefined();
     expect(savedDrop.fileToken).toBeUndefined();
 
+    // Close the auto-opened QR handoff dialog before interacting with the Active Drops list
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
     // Deleting the drop releases its opaque token
     const deleteBtn = screen.getByRole('button', { name: /Delete drop/i });
     fireEvent.click(deleteBtn);
@@ -818,5 +825,119 @@ describe('VoidDrop Component', () => {
 
     expect(await screen.findByTestId('drop-handoff-panel')).toBeInTheDocument();
     expect((window as any).voidDrop.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens, closes, and reopens the QR handoff popup dialog when clicking QR on an active drop', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const now = Date.now();
+    const dropUrl = `https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.${'a'.repeat(32)}.${'b'.repeat(64)}`;
+    const activeConfig: AppConfig = {
+      ...baseConfig,
+      void_drops: [
+        {
+          sessionId: 'a'.repeat(32),
+          name: 'active-qr-note',
+          isFile: false,
+          size: 12,
+          created: now - 5_000,
+          expiresAt: now + 3_600_000,
+          url: dropUrl,
+          status: 'pending',
+          aesKeyHex: 'b'.repeat(64),
+          maxAccess: 1,
+          accessCount: 0,
+        },
+      ],
+    };
+
+    render(<VoidDrop config={activeConfig} />);
+
+    expect(await screen.findByText('active-qr-note')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^QR$/i }));
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('drop-handoff-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('handoff-qr-svg')).toBeInTheDocument();
+    expect(screen.getByLabelText(/One-Time Drop URL/i)).toHaveValue(dropUrl);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^QR$/i }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('handoff-qr-svg')).toBeInTheDocument();
+  });
+
+  it('does not render a QR button on failed unexpired drops', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const now = Date.now();
+    const failedConfig: AppConfig = {
+      ...baseConfig,
+      void_drops: [
+        {
+          sessionId: 'c'.repeat(32),
+          name: 'failed-qr-note',
+          isFile: false,
+          size: 12,
+          created: now - 5_000,
+          expiresAt: now + 3_600_000,
+          url: `https://duhruh.me/void/drop.html#test-rtdb.firebaseio.com.${'c'.repeat(32)}.${'d'.repeat(64)}`,
+          status: 'failed',
+          lastError: 'Connection lost.',
+          aesKeyHex: 'd'.repeat(64),
+          maxAccess: 1,
+          accessCount: 0,
+        },
+      ],
+    };
+
+    render(<VoidDrop config={failedConfig} />);
+
+    expect(await screen.findByText('failed-qr-note')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^QR$/i })).not.toBeInTheDocument();
+  });
+
+  it('shows a fallback warning inside the QR dialog when the URL exceeds QR encoder capacity', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const now = Date.now();
+    const oversizedUrl = `https://duhruh.me/void/drop.html#very-long-signaling-host.example.com.${'e'.repeat(32)}.${'f'.repeat(64)}&k=${'x'.repeat(500)}`;
+    const oversizedConfig: AppConfig = {
+      ...baseConfig,
+      void_drops: [
+        {
+          sessionId: 'e'.repeat(32),
+          name: 'oversized-qr-note',
+          isFile: false,
+          size: 12,
+          created: now - 5_000,
+          expiresAt: now + 3_600_000,
+          url: oversizedUrl,
+          status: 'pending',
+          aesKeyHex: 'f'.repeat(64),
+          maxAccess: 1,
+          accessCount: 0,
+        },
+      ],
+    };
+
+    render(<VoidDrop config={oversizedConfig} />);
+
+    expect(await screen.findByText('oversized-qr-note')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^QR$/i }));
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('handoff-qr-unavailable')).toBeInTheDocument();
+    expect(screen.queryByTestId('handoff-qr-svg')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/One-Time Drop URL/i)).toHaveValue(oversizedUrl);
   });
 });
