@@ -82,6 +82,13 @@ import type {
 } from './core/ai/semanticIndexManager';
 import type { ParsedIntentCommand } from './core/ai/intentCommandParser';
 import type {
+  RefactorReceipt,
+  RollbackRefactorResult,
+  TaxonomyAnalyzeOptions,
+  TaxonomyOperation,
+  TaxonomyPlan,
+} from './core/ai/taxonomyService';
+import type {
   MicroModelProgressEvent,
   MicroModelStatus,
 } from './core/ai/modelDownloader';
@@ -817,6 +824,28 @@ contextBridge.exposeInMainWorld('ai', {
       ipcRenderer.removeListener('ai:index-progress', listener);
     };
   },
+  taxonomyAnalyze: (
+    vaultId?: string,
+    options?: TaxonomyAnalyzeOptions
+  ): Promise<TaxonomyPlan> =>
+    options !== undefined
+      ? ipcRenderer.invoke('ai:taxonomy-analyze', vaultId, options)
+      : vaultId !== undefined
+        ? ipcRenderer.invoke('ai:taxonomy-analyze', vaultId)
+        : ipcRenderer.invoke('ai:taxonomy-analyze'),
+  taxonomyApply: (
+    vaultId: string,
+    operations: TaxonomyOperation[]
+  ): Promise<RefactorReceipt> => ipcRenderer.invoke('ai:taxonomy-apply', vaultId, operations),
+  taxonomyRollback: (
+    vaultId: string,
+    refactorId: string
+  ): Promise<RollbackRefactorResult> =>
+    ipcRenderer.invoke('ai:taxonomy-rollback', vaultId, refactorId),
+  taxonomyGetLastRefactor: (vaultId?: string): Promise<RefactorReceipt | null> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('ai:taxonomy-last-refactor', vaultId)
+      : ipcRenderer.invoke('ai:taxonomy-last-refactor'),
   ingestParse: (
     rawText: string,
     existingPaths?: string[],

@@ -58,6 +58,13 @@ import type {
   AiStreamEvent,
   IngestedEntryDraft,
 } from '../main/core/ai/types';
+import type {
+  RefactorReceipt,
+  RollbackRefactorResult,
+  TaxonomyAnalyzeOptions,
+  TaxonomyOperation,
+  TaxonomyPlan,
+} from '../main/core/ai/taxonomyService';
 import type { IngestApproveResult, IngestParseResult } from '../main/core/ai/ingestionService';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
@@ -411,6 +418,10 @@ declare global {
       parseIntentCommand?(query: string): Promise<ParsedIntentCommand | null>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
+      taxonomyAnalyze?(vaultId?: string, options?: TaxonomyAnalyzeOptions): Promise<TaxonomyPlan>;
+      taxonomyApply?(vaultId: string, operations: TaxonomyOperation[]): Promise<RefactorReceipt>;
+      taxonomyRollback?(vaultId: string, refactorId: string): Promise<RollbackRefactorResult>;
+      taxonomyGetLastRefactor?(vaultId?: string): Promise<RefactorReceipt | null>;
       ingestParse?(
         rawText: string,
         existingPaths?: string[],

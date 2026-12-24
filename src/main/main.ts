@@ -145,6 +145,7 @@ import {
   IngestionService,
   ModelDownloader,
   SemanticIndexManager,
+  TaxonomyService,
   buildNonSecretEmbeddingText,
   getDefaultMicroModel,
   getDefaultModelsDir,
@@ -160,9 +161,14 @@ import {
   type MicroModelProgressEvent,
   type NonSecretIndexEntry,
   type ParsedIntentCommand,
+  type RefactorReceipt,
+  type RollbackRefactorResult,
   type SemanticIndexProgressEvent,
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
+  type TaxonomyAnalyzeOptions,
+  type TaxonomyOperation,
+  type TaxonomyPlan,
 } from './core/ai';
 import {
   CloudKeyStore,
@@ -233,6 +239,7 @@ import {
 import type { VoidDropSenderSignatureLayer } from './voidDropEnvelope';
 import {
   createVcsSyncAdapter,
+  detectVcsAdapter,
   GitSyncAdapter,
   isJjInstalled,
   JjSyncAdapter,
@@ -427,6 +434,24 @@ const semanticIndexManager = new SemanticIndexManager({
       }
     }
   },
+});
+
+function getTaxonomyReceiptFilePath(vaultId: string): string {
+  const safeId = vaultId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const baseDir =
+    process.env.VITEST === 'true'
+      ? path.join(os.tmpdir(), `void-test-taxonomy-receipts-${process.pid}`)
+      : path.join(app.getPath('userData'), 'taxonomy-receipts');
+  return path.join(baseDir, `${safeId}.json`);
+}
+
+const taxonomyService = new TaxonomyService({
+  getVaultBackend: (vaultId) => vaultRegistry.get(vaultId),
+  getVaultRepoPath: (vaultId) => resolveVaultConfigForIndex(vaultId)?.path,
+  getVcsAdapter: async (_vaultId, repoPath) => detectVcsAdapter(repoPath),
+  aiOrchestrator,
+  semanticIndexManager,
+  getReceiptFilePath: (vaultId) => getTaxonomyReceiptFilePath(vaultId),
 });
 
 function getBrokerPolicyStore(): BrokerPolicyStore {
@@ -5113,6 +5138,54 @@ function setupIpcHandlers() {
         })
       );
       return semanticIndexManager.getStatus(targetVaultId);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-analyze',
+    async (_, vaultId?: string, options?: TaxonomyAnalyzeOptions): Promise<TaxonomyPlan> => {
+      if (vaultId !== undefined) {
+        assertNonEmptyString(vaultId, 'vaultId');
+      }
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No vault is available to analyze.');
+      }
+      return taxonomyService.analyze(targetVaultId, options);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-apply',
+    async (_, vaultId: string, operations: TaxonomyOperation[]): Promise<RefactorReceipt> => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      if (!Array.isArray(operations)) {
+        throw new Error('operations must be an array.');
+      }
+      return taxonomyService.applyRefactor(vaultId, operations);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-rollback',
+    async (_, vaultId: string, refactorId: string): Promise<RollbackRefactorResult> => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      assertNonEmptyString(refactorId, 'refactorId');
+      return taxonomyService.rollbackRefactor(vaultId, refactorId);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-last-refactor',
+    async (_, vaultId?: string): Promise<RefactorReceipt | null> => {
+      if (vaultId !== undefined) {
+        assertNonEmptyString(vaultId, 'vaultId');
+      }
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        return null;
+      }
+      return taxonomyService.getLastRefactor(targetVaultId);
     }
   );
 
