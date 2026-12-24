@@ -55,7 +55,9 @@ import type {
   AiRequestContext,
   AiStatusSnapshot,
   AiStreamEvent,
+  IngestedEntryDraft,
 } from '../main/core/ai/types';
+import type { IngestApproveResult, IngestParseResult } from '../main/core/ai/ingestionService';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
 import type {
@@ -402,6 +404,17 @@ declare global {
       ): Promise<SemanticIndexSearchResult[]>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
+      ingestParse?(
+        rawText: string,
+        existingPaths?: string[],
+        vaultId?: string
+      ): Promise<IngestParseResult>;
+      ingestApprove?(
+        sessionId: string,
+        editedDraft: IngestedEntryDraft,
+        vaultId?: string
+      ): Promise<IngestApproveResult>;
+      ingestCancel?(sessionId: string): Promise<boolean>;
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;

@@ -63,3 +63,23 @@ export {
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
 } from './semanticIndexManager';
+export {
+  DEFAULT_MAX_INPUT_BYTES,
+  DEFAULT_MAX_SESSIONS,
+  DEFAULT_SESSION_TTL_MS,
+  INGEST_SCHEMA_ID,
+  IngestionService,
+  VALID_INGEST_ENTRY_TYPES,
+  buildVaultEntryFromDraft,
+  detectDuplicateDomain,
+  detectRecoveryCodes,
+  isUnstructuredPaste,
+  parseWithHeuristics,
+  sanitizeVaultPath,
+  validateAndSanitizeDraft,
+  type IngestApproveResult,
+  type IngestEntryType,
+  type IngestParseResult,
+  type IngestParseSource,
+  type IngestionServiceOptions,
+} from './ingestionService';

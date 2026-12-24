@@ -46,6 +46,9 @@ import {
 } from '../utils/totpPathCache';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { resolveAmbientState } from '../utils/ambientState';
+import type { IngestedEntryDraft } from '../../main/core/ai/types';
+import type { IngestParseSource } from '../../main/core/ai/ingestionService';
+import IngestDraftCard, { isUnstructuredPasteInput } from './IngestDraftCard';
 
 interface TotpPreviewState {
   path: string;
@@ -129,9 +132,32 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const [totpCache, setTotpCache] = useState<TotpPathCacheSnapshot>(() => loadTotpPathCache());
   const [totpPreview, setTotpPreview] = useState<TotpPreviewState | null>(null);
   const [previewLoadingPath, setPreviewLoadingPath] = useState<string | null>(null);
+  const [ingestOpen, setIngestOpen] = useState(false);
+  const [ingestParsing, setIngestParsing] = useState(false);
+  const [ingestSaving, setIngestSaving] = useState(false);
+  const [ingestDraft, setIngestDraft] = useState<IngestedEntryDraft | null>(null);
+  const [ingestSource, setIngestSource] = useState<IngestParseSource>('heuristic');
+  const [ingestSessionId, setIngestSessionId] = useState<string | null>(null);
+  const [ingestError, setIngestError] = useState('');
+  const ingestSessionIdRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const previewRequestIdRef = useRef(0);
+
+  const resetIngestState = (cancelRemote = false) => {
+    const activeSessionId = ingestSessionIdRef.current;
+    ingestSessionIdRef.current = null;
+    if (cancelRemote && activeSessionId && window.ai?.ingestCancel) {
+      void window.ai.ingestCancel(activeSessionId);
+    }
+    setIngestOpen(false);
+    setIngestParsing(false);
+    setIngestSaving(false);
+    setIngestDraft(null);
+    setIngestSource('heuristic');
+    setIngestSessionId(null);
+    setIngestError('');
+  };
 
   const activeCommand = useMemo(() => parseQuickAccessCommand(query), [query]);
   const totpMode = useMemo(() => parseTotpModeQuery(query), [query]);
@@ -214,6 +240,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         setSelectedIndex(0);
         setHoveredIndex(null);
         clearPreviewState();
+        resetIngestState(true);
         setTotpCache(loadTotpPathCache());
         fetchSecrets();
         setTimeout(() => {
@@ -233,6 +260,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         setSelectedIndex(0);
         setHoveredIndex(null);
         clearPreviewState();
+        resetIngestState(true);
       });
       if (unsubPurge) cleanups.push(unsubPurge);
     }
@@ -658,6 +686,10 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       setSelectedIndex((prev) => (prev > 0 ? prev - 1 : prev));
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (ingestOpen) {
+        void handleIngestCancel();
+        return;
+      }
       clearPreviewState();
       if (window.windowControl) {
         await window.windowControl.hideQuickAccess();
@@ -716,7 +748,61 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     }
   }, [selectedIndex]);
 
-  const ambientState = resolveAmbientState({ aiActive: isCreatingInstant });
+  const handleSearchPaste = async (e: React.ClipboardEvent<HTMLElement>) => {
+    const pasted = e.clipboardData?.getData('text/plain') ?? '';
+    if (!pasted || !isUnstructuredPasteInput(pasted) || !window.ai?.ingestParse) {
+      return;
+    }
+    e.preventDefault();
+    clearPreviewState();
+    resetIngestState(true);
+    setCommandError('');
+    setIngestOpen(true);
+    setIngestParsing(true);
+    try {
+      const targetVaultId = defaultVaultIdRef.current ?? undefined;
+      const result = await window.ai.ingestParse(pasted, secrets, targetVaultId);
+      ingestSessionIdRef.current = result.sessionId;
+      setIngestSessionId(result.sessionId);
+      setIngestDraft(result.draft);
+      setIngestSource(result.source);
+    } catch (err: any) {
+      console.error('Unstructured paste ingestion failed:', err);
+      setIngestError(err?.message || 'Failed to parse pasted content');
+    } finally {
+      setIngestParsing(false);
+    }
+  };
+
+  const handleIngestApprove = async (editedDraft: IngestedEntryDraft) => {
+    if (!ingestSessionId || !window.ai?.ingestApprove) return;
+    setIngestSaving(true);
+    setIngestError('');
+    try {
+      const targetVaultId = defaultVaultIdRef.current ?? undefined;
+      await window.ai.ingestApprove(ingestSessionId, editedDraft, targetVaultId);
+      ingestSessionIdRef.current = null;
+      resetIngestState(false);
+      setQuery('');
+      await fetchSecrets();
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 30);
+    } catch (err: any) {
+      console.error('Failed to approve ingested entry:', err);
+      setIngestError(err?.message || 'Failed to save ingested entry');
+      setIngestSaving(false);
+    }
+  };
+
+  const handleIngestCancel = async () => {
+    resetIngestState(true);
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 30);
+  };
+
+  const ambientState = resolveAmbientState({ aiActive: isCreatingInstant || ingestParsing });
 
   const previewRemaining = totpPreview?.remainingSeconds ?? 0;
   const previewPeriod = totpPreview?.period ?? 30;
@@ -772,6 +858,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handleSearchPaste}
             sx={{
               fontSize: '16px',
               fontFamily: 'var(--font-body)',
@@ -791,7 +878,18 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
         {/* Results list */}
         <Box sx={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
-          {activeCommand ? (
+          {ingestOpen ? (
+            <IngestDraftCard
+              draft={ingestDraft}
+              source={ingestSource}
+              isParsing={ingestParsing}
+              isSaving={ingestSaving}
+              isDarkMode={isDarkMode}
+              error={ingestError}
+              onApprove={handleIngestApprove}
+              onCancel={handleIngestCancel}
+            />
+          ) : activeCommand ? (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
               <List disablePadding>
                 <ListItem
