@@ -41,8 +41,7 @@ import {
   validateIceServers,
 } from '../utils/voidDropSignaling';
 import SecurityPostureCard from './SecurityPostureCard';
-import lightIcon from '../../assets/light.svg';
-import darkIcon from '../../assets/dark.svg';
+import { VoidLockup } from './motion';
 
 export type SettingsCategory =
   | 'appearance'
@@ -137,7 +136,6 @@ export default function SettingsView({
 }: SettingsViewProps) {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
-  const appIcon = isDarkMode ? darkIcon : lightIcon;
 
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
   const [recordingField, setRecordingField] = useState<string | null>(null);
@@ -1298,11 +1296,14 @@ export default function SettingsView({
           {category === 'updates' && (
             <Box sx={{ ...CARD_SX, gap: 2 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                <img src={appIcon} alt="Void Logo" style={{ width: 48, height: 48 }} />
+                <VoidLockup
+                  variant="integrated"
+                  animated
+                  height={44}
+                  isDarkMode={isDarkMode}
+                  label="Void"
+                />
                 <Box>
-                  <Typography variant="h6" sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
-                    Void
-                  </Typography>
                   <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
                     Current Version: v{appVersion}
                   </Typography>

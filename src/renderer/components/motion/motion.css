@@ -1,0 +1,391 @@
+/* ==========================================================================
+   Void Singularity Motion Library — Self-Contained Styles & Keyframes
+   Matches RFC 0002 Section 5.4 and docs/v3/motion.html.
+   Driven by --void-dur-mult (calm: 1.54, crisp: 1.0, hyper: 0.64).
+   Zero whole-logo mechanical spin; zero green on black-hole mark.
+   ========================================================================== */
+
+.void-singularity {
+  --void-dur-mult: 1;
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+.void-lockup {
+  --void-dur-mult: 1;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+  line-height: 0;
+}
+
+.void-lockup-svg {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+/* Shared rotation keyframes (used ONLY for dual-phase-plasma arcs) */
+@keyframes void-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes void-spin-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+/* 1. unified-lockup: whisper-subtle breath on pure Silver Core Mist (A2: 0.95 <-> 1.04) */
+@keyframes void-ul-mist-breath {
+  0%,
+  100% {
+    transform: scale(0.95);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+.void-ul-mist {
+  transform-origin: 89px 44px;
+  animation: void-ul-mist-breath calc(3.8s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-hl-mist {
+  transform-origin: 64px 64px;
+  animation: void-ul-mist-breath calc(3.8s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 2. aurora-tide: whisper-subtle non-blinking breath on pure Silver Core Mist (A2: 0.95 <-> 1.04) */
+@keyframes void-at-mist-breath {
+  0%,
+  100% {
+    transform: scale(0.95);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+.void-at-mist {
+  transform-origin: 64px 64px;
+  animation: void-at-mist-breath calc(3.6s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 3. gravitational-pull: 3 staggered inward-collapsing spectral rings, zero spin */
+@keyframes void-gp-pull {
+  0% {
+    transform: scale(1.44);
+    opacity: 0;
+  }
+  28% {
+    opacity: 0.78;
+  }
+  82% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
+}
+
+@keyframes void-gp-horizon {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes void-gp-mist {
+  0%,
+  100% {
+    transform: scale(0.84);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
+.void-gp-wave {
+  transform-origin: 64px 64px;
+  animation: void-gp-pull calc(2.1s * var(--void-dur-mult)) cubic-bezier(0.35, 0, 0.7, 1) infinite;
+}
+
+.void-gp-w1 {
+  animation-delay: 0s;
+}
+
+.void-gp-w2 {
+  animation-delay: calc(-0.7s * var(--void-dur-mult));
+}
+
+.void-gp-w3 {
+  animation-delay: calc(-1.4s * var(--void-dur-mult));
+}
+
+.void-gp-horizon {
+  animation: void-gp-horizon calc(1.4s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-gp-mist {
+  transform-origin: 64px 64px;
+  animation: void-gp-mist calc(2.2s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 4. singularity-pulse: rhythmic compression + lavender-violet / silver exhale (zero green, zero spin) */
+@keyframes void-sp-ring {
+  0% {
+    transform: scale(1);
+  }
+  26% {
+    transform: scale(0.93);
+  }
+  48% {
+    transform: scale(1.06);
+  }
+  72% {
+    transform: scale(0.99);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes void-sp-mist {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.78;
+  }
+  26% {
+    transform: scale(0.74);
+    opacity: 1;
+  }
+  48% {
+    transform: scale(1.14);
+    opacity: 0.94;
+  }
+  72% {
+    transform: scale(0.92);
+    opacity: 0.82;
+  }
+  100% {
+    transform: scale(0.88);
+    opacity: 0.78;
+  }
+}
+
+@keyframes void-sp-exhale {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.22;
+  }
+  32% {
+    transform: scale(0.95);
+    opacity: 0.44;
+  }
+  56% {
+    transform: scale(1.25);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes void-sp-sheen {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  48% {
+    opacity: 0.92;
+  }
+}
+
+.void-sp-ring {
+  transform-origin: 64px 64px;
+  animation: void-sp-ring calc(2.2s * var(--void-dur-mult)) cubic-bezier(0.32, 0, 0.25, 1) infinite;
+}
+
+.void-sp-mist {
+  transform-origin: 64px 64px;
+  animation: void-sp-mist calc(2.2s * var(--void-dur-mult)) cubic-bezier(0.32, 0, 0.25, 1) infinite;
+}
+
+.void-sp-exhale {
+  transform-origin: 64px 64px;
+  animation: void-sp-exhale calc(2.2s * var(--void-dur-mult)) ease-out infinite;
+}
+
+.void-sp-sheen {
+  transform-origin: 64px 64px;
+  animation: void-sp-sheen calc(2.2s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 5. dual-phase-plasma: fast CW cyan-white crest (~1.8s) over slower CCW violet wake (~2.9s) */
+.void-dp-cw {
+  transform-origin: 64px 64px;
+  animation: void-spin-cw calc(1.8s * var(--void-dur-mult)) linear infinite;
+}
+
+.void-dp-ccw {
+  transform-origin: 64px 64px;
+  animation: void-spin-ccw calc(2.9s * var(--void-dur-mult)) linear infinite;
+}
+
+.void-dp-mist {
+  transform-origin: 64px 64px;
+  animation: void-gp-mist calc(2.2s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 6. standing-wave: radial bidirectional spectral resonance (driven by rAF; zero spin) */
+.void-sw-ring {
+  transition: stroke-width 120ms ease-out;
+}
+
+/* 7. horizon-progress: Gravitational Lock completion at progress === 1 (zero green snap) */
+@keyframes void-hp-compress {
+  0% {
+    transform: scale(1);
+  }
+  37% {
+    transform: scale(0.925);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes void-hp-mist-lock {
+  0% {
+    opacity: 0.86;
+    transform: scale(1);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+@keyframes void-hp-exhale-lock {
+  0% {
+    transform: scale(1);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.void-hp-stage {
+  transform-origin: 64px 64px;
+}
+
+.void-hp-mist {
+  transform-origin: 64px 64px;
+  opacity: 0.86;
+}
+
+.void-hp-exhale {
+  transform-origin: 64px 64px;
+  opacity: 0;
+}
+
+.void-hp-locked .void-hp-stage {
+  animation: void-hp-compress calc(0.85s * var(--void-dur-mult)) cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+.void-hp-locked .void-hp-mist {
+  animation: void-hp-mist-lock calc(0.85s * var(--void-dur-mult)) ease-out 1 forwards;
+}
+
+.void-hp-locked .void-hp-exhale {
+  animation: void-hp-exhale-lock calc(0.85s * var(--void-dur-mult)) cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+/* Slim spectral linear progress bar shimmer (companion to unified-lockup per A3) */
+@keyframes void-spectral-bar-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+@keyframes void-spectral-lock-sweep {
+  0% {
+    left: -44%;
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.95;
+  }
+  100% {
+    left: 120%;
+    opacity: 0;
+  }
+}
+
+.void-spectral-bar-indeterminate {
+  animation: void-spectral-bar-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.void-spectral-bar-lock-shimmer {
+  animation: void-spectral-lock-sweep 0.85s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+/* Accessibility: honor prefers-reduced-motion across all 7 primitives */
+@media (prefers-reduced-motion: reduce) {
+  .void-ul-mist,
+  .void-hl-mist,
+  .void-at-mist,
+  .void-gp-wave,
+  .void-gp-horizon,
+  .void-gp-mist,
+  .void-sp-ring,
+  .void-sp-mist,
+  .void-sp-exhale,
+  .void-sp-sheen,
+  .void-dp-cw,
+  .void-dp-ccw,
+  .void-dp-mist,
+  .void-hp-locked .void-hp-stage,
+  .void-hp-locked .void-hp-mist,
+  .void-hp-locked .void-hp-exhale,
+  .void-spectral-bar-indeterminate,
+  .void-spectral-bar-lock-shimmer {
+    animation: none !important;
+  }
+
+  .void-sw-ring {
+    transition: none !important;
+  }
+}

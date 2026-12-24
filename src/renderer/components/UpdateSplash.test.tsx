@@ -38,7 +38,7 @@ describe('UpdateSplash Component', () => {
     });
 
     expect(screen.getByTestId('update-splash')).toBeInTheDocument();
-    expect(screen.getByText('Void')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-variant', 'integrated');
     expect(screen.getByText('v1.1.6')).toBeInTheDocument();
     expect(screen.getByText('Loading Void...')).toBeInTheDocument();
     expect(screen.queryByText('Checking for updates...')).not.toBeInTheDocument();
@@ -61,7 +61,7 @@ describe('UpdateSplash Component', () => {
     });
 
     expect(screen.getByTestId('update-splash')).toBeInTheDocument();
-    expect(screen.getByText('Void')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Void' })).toHaveAttribute('data-animated', 'true');
     expect(screen.getByText('v1.1.6')).toBeInTheDocument();
     expect(screen.getByText('Checking for updates...')).toBeInTheDocument();
   });
@@ -84,7 +84,7 @@ describe('UpdateSplash Component', () => {
     });
     expect(screen.getByText('Downloading Void v1.2.0...')).toBeInTheDocument();
     expect(screen.getByTestId('splash-progress-percent')).toHaveTextContent('64%');
-    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+    expect(screen.getByTestId('splash-progress-bar')).toHaveStyle({ width: '64%' });
 
     await act(async () => {
       statusListener?.({
@@ -97,7 +97,7 @@ describe('UpdateSplash Component', () => {
     });
     expect(screen.getByText('Applying patch & verifying Void v1.2.0...')).toBeInTheDocument();
     expect(screen.getByTestId('splash-progress-percent')).toHaveTextContent('78%');
-    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+    expect(screen.getByTestId('splash-progress-bar')).toHaveStyle({ width: '78%' });
 
     await act(async () => {
       statusListener?.({
@@ -109,7 +109,8 @@ describe('UpdateSplash Component', () => {
       });
     });
     expect(screen.getByText('Update ready — preparing restart...')).toBeInTheDocument();
-    expect(screen.queryByTestId('void-logo-orbit-spinner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('splash-progress-bar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('splash-progress-complete')).toBeInTheDocument();
 
     await act(async () => {
       statusListener?.({

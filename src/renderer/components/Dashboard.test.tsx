@@ -14,7 +14,7 @@ vi.mock('react-pdf', () => {
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import Dashboard from './Dashboard';
 
@@ -363,7 +363,9 @@ describe('Dashboard Component', () => {
     expect(
       screen.getByText('You can keep working — the download will finish in the background.')
     ).toBeInTheDocument();
-    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+    const downloadDialog = screen.getByRole('dialog');
+    expect(within(downloadDialog).getByTestId('void-singularity')).toHaveAttribute('data-variant', 'horizon-progress');
+    expect(within(downloadDialog).getByTestId('void-singularity')).toHaveAttribute('data-progress', '0.7');
 
     await act(async () => {
       statusListener?.({
@@ -380,7 +382,9 @@ describe('Dashboard Component', () => {
     expect(
       screen.getByText('Applying delta patch and verifying integrity — almost ready.')
     ).toBeInTheDocument();
-    expect(screen.getByTestId('void-logo-orbit-spinner')).toBeInTheDocument();
+    const patchDialog = screen.getByRole('dialog');
+    expect(within(patchDialog).getByTestId('void-singularity')).toHaveAttribute('data-variant', 'horizon-progress');
+    expect(within(patchDialog).getByTestId('void-singularity')).toHaveAttribute('data-progress', '0.76');
   });
 
   it('handles dashboard:action create handoff with pre-filled draft', async () => {
@@ -675,7 +679,7 @@ describe('Dashboard Component', () => {
 
       expect(screen.queryByRole('button', { name: 'Developer' })).not.toBeInTheDocument();
 
-      const logo = screen.getByAltText('Logo');
+      const logo = screen.getByRole('img', { name: 'Void' });
       for (let i = 0; i < 10; i++) {
         await act(async () => {
           fireEvent.click(logo);
