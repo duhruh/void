@@ -37,6 +37,7 @@ jobs:
     outputs:
       app_changed: ${{ steps.filter.outputs.app_changed }}
       pinentry_changed: ${{ steps.filter.outputs.pinentry_changed }}
+      version_only: ${{ steps.filter.outputs.version_only }}
       run_macos: ${{ steps.filter.outputs.run_macos }}
       pinentry_matrix: ${{ steps.filter.outputs.pinentry_matrix }}
       app_matrix: ${{ steps.filter.outputs.app_matrix }}
@@ -70,6 +71,7 @@ jobs:
             echo "Release tag detected — running full build and release."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -82,6 +84,7 @@ jobs:
               echo "Push has no valid base SHA — failing closed and running full build and tests."
               echo "app_changed=true" >> "$GITHUB_OUTPUT"
               echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+              echo "version_only=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             COMPARE_JSON="$(gh api "repos/${{ github.repository }}/compare/${BEFORE}...${AFTER}")"
@@ -90,6 +93,7 @@ jobs:
               echo "Push compare returned ${FILE_COUNT:-unknown} files (may be truncated) — failing closed and running full build and tests."
               echo "app_changed=true" >> "$GITHUB_OUTPUT"
               echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+              echo "version_only=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             FILES="$(printf '%s' "$COMPARE_JSON" | jq -r '.files[]? | .filename, (.previous_filename // empty)')"
@@ -97,6 +101,7 @@ jobs:
             echo "Event is ${{ github.event_name }} — running full build and tests."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -104,6 +109,7 @@ jobs:
             echo "No changed files returned from API — failing closed and running full build and tests."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -115,8 +121,135 @@ jobs:
             echo "Docs/Markdown/marketing-script-only change detected — skipping builds and tests."
             echo "app_changed=false" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
+          NON_VERSION_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^(package\.json|package-lock\.json)$' || true)"
+          if [[ -z "$NON_VERSION_FILES" && ( "${{ github.event_name }}" == "pull_request" || "${{ github.event_name }}" == "push" ) ]]; then
+            if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+              HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+              BASE_SHA="$(gh api "repos/${{ github.repository }}/compare/${{ github.event.pull_request.base.sha }}...${HEAD_SHA}" --jq '.merge_base_commit.sha' || true)"
+            else
+              BASE_SHA="$BEFORE"
+              HEAD_SHA="$AFTER"
+            fi
+
+            if [[ -n "$BASE_SHA" && -n "$HEAD_SHA" ]]; then
+              if REPO="${{ github.repository }}" BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" RELEVANT_FILES="$RELEVANT" node - <<'EOF'
+          const { execFileSync } = require('child_process');
+          const util = require('util');
+
+          const repo = process.env.REPO;
+          const baseSha = process.env.BASE_SHA;
+          const headSha = process.env.HEAD_SHA;
+          const files = [...new Set(
+            (process.env.RELEVANT_FILES || '')
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          )];
+
+          const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+          const ALLOWED = new Set(['package.json', 'package-lock.json']);
+
+          function fail(reason) {
+            console.error(`Version-only check failed closed: ${reason}`);
+            process.exit(1);
+          }
+
+          function isPlainObject(value) {
+            return value !== null && typeof value === 'object' && !Array.isArray(value);
+          }
+
+          function fetchJson(file, ref) {
+            const raw = execFileSync(
+              'gh',
+              ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${repo}/contents/${file}?ref=${ref}`],
+              { encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 }
+            );
+            return JSON.parse(raw);
+          }
+
+          if (files.length === 0 || !files.every((file) => ALLOWED.has(file))) {
+            fail(`unexpected relevant file list: ${JSON.stringify(files)}`);
+          }
+
+          const headVersions = {};
+
+          try {
+            for (const file of files) {
+              const baseObj = fetchJson(file, baseSha);
+              const headObj = fetchJson(file, headSha);
+
+              if (!isPlainObject(baseObj) || !isPlainObject(headObj)) {
+                fail(`${file} is not a JSON object in both base and head`);
+              }
+
+              if (typeof baseObj.version !== 'string' || !SEMVER_RE.test(baseObj.version)) {
+                fail(`${file} base version is missing or invalid semver: ${JSON.stringify(baseObj.version)}`);
+              }
+
+              if (typeof headObj.version !== 'string' || !SEMVER_RE.test(headObj.version)) {
+                fail(`${file} head version is missing or invalid semver: ${JSON.stringify(headObj.version)}`);
+              }
+
+              headVersions[file] = headObj.version;
+
+              if (file === 'package-lock.json') {
+                for (const [label, obj] of [['base', baseObj], ['head', headObj]]) {
+                  if (isPlainObject(obj.packages) && Object.prototype.hasOwnProperty.call(obj.packages, '')) {
+                    const rootPkg = obj.packages[''];
+                    if (!isPlainObject(rootPkg)) {
+                      fail(`package-lock.json ${label} packages[""] is not an object`);
+                    }
+                    if (typeof rootPkg.version !== 'string' || !SEMVER_RE.test(rootPkg.version)) {
+                      fail(`package-lock.json ${label} packages[""].version is missing or invalid semver: ${JSON.stringify(rootPkg.version)}`);
+                    }
+                    if (rootPkg.version !== obj.version) {
+                      fail(`package-lock.json ${label} packages[""].version (${rootPkg.version}) does not match top-level version (${obj.version})`);
+                    }
+                    rootPkg.version = '__VERSION__';
+                  }
+                }
+              }
+
+              baseObj.version = '__VERSION__';
+              headObj.version = '__VERSION__';
+
+              if (!util.isDeepStrictEqual(baseObj, headObj)) {
+                fail(`${file} contains changes outside allowed version fields`);
+              }
+            }
+
+            if (
+              Object.prototype.hasOwnProperty.call(headVersions, 'package.json') &&
+              Object.prototype.hasOwnProperty.call(headVersions, 'package-lock.json') &&
+              headVersions['package.json'] !== headVersions['package-lock.json']
+            ) {
+              fail(`version mismatch: package.json=${headVersions['package.json']} vs package-lock.json=${headVersions['package-lock.json']}`);
+            }
+
+            console.log(`Verified version-only bump: ${JSON.stringify(headVersions)}`);
+          } catch (err) {
+            fail(err && err.message ? err.message : String(err));
+          }
+          EOF
+              then
+                echo "Version-bump-only change detected — skipping builds and tests."
+                echo "app_changed=false" >> "$GITHUB_OUTPUT"
+                echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+                echo "version_only=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              else
+                echo "package.json/package-lock.json diff includes non-version changes or could not be verified — running full build and tests."
+              fi
+            else
+              echo "Could not resolve base/head SHAs for version-only check — failing closed and running full build and tests."
+            fi
+          fi
+
+          echo "version_only=false" >> "$GITHUB_OUTPUT"
 
           PINENTRY_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^pinentry/' || true)"
           APP_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^pinentry/' || true)"
@@ -214,13 +347,13 @@ jobs:
           cache: false
 
       - name: Set up .NET 8 SDK (for Velopack CLI)
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
       - name: Install Velopack CLI (vpk)
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           dotnet tool install -g vpk
@@ -245,7 +378,7 @@ jobs:
 
       - name: Determine Version
         id: version
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -306,7 +439,7 @@ jobs:
           fi
 
       - name: Package with Velopack (${{ matrix.channel }})
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           mkdir -p Releases
@@ -399,6 +532,7 @@ jobs:
 
           APP_CHANGED="${{ needs.changes.outputs.app_changed }}"
           PINENTRY_CHANGED="${{ needs.changes.outputs.pinentry_changed }}"
+          VERSION_ONLY="${{ needs.changes.outputs.version_only }}"
 
           if [[ "$APP_CHANGED" != "true" && "$APP_CHANGED" != "false" ]]; then
             echo "Unexpected app_changed output: '$APP_CHANGED'."
@@ -407,6 +541,11 @@ jobs:
 
           if [[ "$PINENTRY_CHANGED" != "true" && "$PINENTRY_CHANGED" != "false" ]]; then
             echo "Unexpected pinentry_changed output: '$PINENTRY_CHANGED'."
+            exit 1
+          fi
+
+          if [[ "$VERSION_ONLY" != "true" && "$VERSION_ONLY" != "false" ]]; then
+            echo "Unexpected version_only output: '$VERSION_ONLY'."
             exit 1
           fi
 
@@ -428,4 +567,8 @@ jobs:
             exit 0
           fi
 
-          echo "Docs/Markdown/marketing-script-only change detected — builds and tests skipped."
+          if [[ "$VERSION_ONLY" == "true" ]]; then
+            echo "Version-bump-only change detected — builds and tests skipped."
+          else
+            echo "Docs/Markdown/marketing-script-only change detected — builds and tests skipped."
+          fi
