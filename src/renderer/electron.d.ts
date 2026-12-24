@@ -62,6 +62,9 @@ import type {
   DropPreflightResult,
   DropPreflightScanInput,
 } from '../main/firewall/dropPreflightScanner';
+import type { DestinationPermissionStatus } from '../main/firewall/targetInspector';
+import type { LocalContextSnapshot } from '../main/firewall/contextAwareness';
+import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/firewall/originBridge';
 import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -396,6 +399,11 @@ declare global {
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;
+      getDestinationStatus(): Promise<DestinationPermissionStatus>;
+      getContext(): Promise<LocalContextSnapshot>;
+      reportOrigin(
+        report: BrowserOriginReport
+      ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }>;
     };
   }
 }

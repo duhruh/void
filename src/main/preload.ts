@@ -63,6 +63,9 @@ import type {
   DropPreflightResult,
   DropPreflightScanInput,
 } from './firewall/dropPreflightScanner';
+import type { DestinationPermissionStatus } from './firewall/targetInspector';
+import type { LocalContextSnapshot } from './firewall/contextAwareness';
+import type { BrowserOriginReport, NormalizedOriginSnapshot } from './firewall/originBridge';
 import type { DetectedLocalRuntime } from './core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -795,4 +798,11 @@ contextBridge.exposeInMainWorld('ai', {
 
 contextBridge.exposeInMainWorld('firewall', {
   getStatus: (): Promise<FirewallStatusSnapshot> => ipcRenderer.invoke('firewall:status'),
+  getDestinationStatus: (): Promise<DestinationPermissionStatus> =>
+    ipcRenderer.invoke('firewall:destination-status'),
+  getContext: (): Promise<LocalContextSnapshot> => ipcRenderer.invoke('firewall:context'),
+  reportOrigin: (
+    report: BrowserOriginReport
+  ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }> =>
+    ipcRenderer.invoke('firewall:report-origin', report),
 });
