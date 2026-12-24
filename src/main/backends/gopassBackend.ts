@@ -78,7 +78,12 @@ export interface GopassBackendOptions {
 
 function defaultSpawnGopass(args: string[]): ChildProcess {
   const env = { ...process.env, GOPASS_NO_COLOR: 'true', GOPASS_NON_INTERACTIVE: 'true' };
-  return spawn(getGopassPath(), args, { env });
+  // Use stdio: 'ignore' for stdin so `gopass cat <secret>` never enters insert-from-stdin mode and hangs.
+  return spawn(getGopassPath(), args, {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
 }
 
 function createDefaultDeps(overrides?: Partial<GopassBackendDeps>): GopassBackendDeps {
@@ -345,6 +350,19 @@ export class GopassBackend implements VaultBackend {
   async readBinaryStream(id: string, ctx: AccessContext): Promise<NodeJS.ReadableStream> {
     const fullPath = this.toFullPath(id);
     const child = this.deps.spawnGopass(['cat', fullPath]);
+    // Defensively close stdin if a custom spawner left a pipe open (prevents `gopass cat` insert-from-stdin hang).
+    if (child.stdin && typeof child.stdin.end === 'function') {
+      try {
+        if (typeof child.stdin.on === 'function') {
+          child.stdin.on('error', () => {
+            // Ignore EPIPE if process exits early.
+          });
+        }
+        child.stdin.end();
+      } catch {
+        // Ignore close errors.
+      }
+    }
     const output = new PassThrough();
     let stderr = '';
     let settled = false;

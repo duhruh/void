@@ -68,12 +68,13 @@ import {
 } from '../utils/voidDropManager';
 import { encodeQrMatrix, getQrSvgPathData } from '../utils/qrCode';
 
-export const SANDBOX_TTL_MS = 300_000; // 5 minutes
+export const QUICK_DROP_TTL_MS = 300_000; // 5 minutes
 
 export interface VoidDropPrefillRequest {
   id: number;
   text: string;
   name?: string;
+  quickPreset?: boolean;
   sandboxPreset?: boolean;
 }
 
@@ -86,6 +87,24 @@ interface VoidDropProps {
 
 interface ActiveDrop extends VoidDropRecord {
   progress?: number;
+}
+
+function dedupeDropsBySessionId(drops: ActiveDrop[]): ActiveDrop[] {
+  const seen = new Set<string>();
+  const result: ActiveDrop[] = [];
+  for (const drop of drops) {
+    if (seen.has(drop.sessionId)) continue;
+    seen.add(drop.sessionId);
+    result.push(drop);
+  }
+  return result;
+}
+
+function upsertDropInList(drops: ActiveDrop[], drop: ActiveDrop): ActiveDrop[] {
+  return dedupeDropsBySessionId([
+    drop,
+    ...drops.filter((d) => d.sessionId !== drop.sessionId),
+  ]);
 }
 
 /**
@@ -151,7 +170,7 @@ const getSignalingErrorHint = (
   return error.actionableHint;
 };
 
-function buildSandboxCliSnippet(drop: ActiveDrop): string {
+function buildCliHandoffSnippet(drop: ActiveDrop): string {
   const expiresIso = new Date(drop.expiresAt).toISOString();
   const safeUrl = drop.url || '';
   return [
@@ -182,7 +201,7 @@ export default function VoidDrop({
   const [dragActive, setDragActive] = useState(false);
   const [lifetime, setLifetime] = useState(3600000);
   const [maxAccess, setMaxAccess] = useState(1);
-  const [sandboxPresetActive, setSandboxPresetActive] = useState(false);
+  const [quickPresetActive, setQuickPresetActive] = useState(false);
   const [handoffDropId, setHandoffDropId] = useState<string | null>(null);
   const [snippetCopiedId, setSnippetCopiedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -216,6 +235,7 @@ export default function VoidDrop({
   activeDropsRef.current = activeDrops;
 
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const isGeneratingRef = useRef(false);
   const seenExternalIdsRef = useRef<Set<string>>(new Set());
   const ramDropIdsRef = useRef<Set<string>>(new Set());
   const cleanupInFlightRef = useRef<Set<string>>(new Set());
@@ -228,26 +248,27 @@ export default function VoidDrop({
   const signalingApiKey = activeSignaling.apiKey;
   const iceServersKey = JSON.stringify(activeSignaling.iceServers);
 
-  // Apply Drop-to-Sandbox prefill request (e.g. from Dashboard "Beam to Sandbox")
+  // Apply prefill request (e.g. from Dashboard "Void Drop" button)
   useEffect(() => {
     if (!prefillRequest || prefillRequest.id === lastPrefillIdRef.current) return;
     lastPrefillIdRef.current = prefillRequest.id;
     setMode('text');
     setText(prefillRequest.text);
     pendingNameRef.current = prefillRequest.name || null;
-    if (prefillRequest.sandboxPreset !== false) {
-      setLifetime(SANDBOX_TTL_MS);
+    const useQuickPreset = prefillRequest.quickPreset ?? prefillRequest.sandboxPreset;
+    if (useQuickPreset !== false) {
+      setLifetime(QUICK_DROP_TTL_MS);
       setMaxAccess(1);
-      setSandboxPresetActive(true);
+      setQuickPresetActive(true);
     }
     setFormError(null);
     onPrefillConsumed?.();
   }, [prefillRequest, onPrefillConsumed]);
 
-  const applySandboxPreset = () => {
-    setLifetime(SANDBOX_TTL_MS);
+  const applyQuickPreset = () => {
+    setLifetime(QUICK_DROP_TTL_MS);
     setMaxAccess(1);
-    setSandboxPresetActive(true);
+    setQuickPresetActive(true);
     setFormError(null);
   };
 
@@ -271,7 +292,9 @@ export default function VoidDrop({
   // Serialized config persistence storing ONLY non-sensitive metadata (never secrets)
   const persistDrops = useCallback(
     (drops: ActiveDrop[]) => {
-      const sanitized: VoidDropRecord[] = drops.map(stripDropSecretsForConfig);
+      const sanitized: VoidDropRecord[] = dedupeDropsBySessionId(drops).map(
+        stripDropSecretsForConfig
+      );
 
       const nextConfig: AppConfig = {
         ...configRef.current,
@@ -529,9 +552,11 @@ export default function VoidDrop({
         }
       }
 
-      const existingMap = new Map(activeDropsRef.current.map((d) => [d.sessionId, d]));
-      let changed = removedRamIds.size > 0;
-      let nextList = activeDropsRef.current
+      const dedupedExisting = dedupeDropsBySessionId(activeDropsRef.current);
+      const existingMap = new Map(dedupedExisting.map((d) => [d.sessionId, d]));
+      let changed =
+        removedRamIds.size > 0 || dedupedExisting.length !== activeDropsRef.current.length;
+      let nextList = dedupedExisting
         .filter((d) => !removedRamIds.has(d.sessionId))
         .map((d) => d);
 
@@ -934,7 +959,7 @@ export default function VoidDrop({
         cachedFileBytes ? bytesToBase64(cachedFileBytes) : undefined
       );
     }
-    const next = [cloned, ...activeDropsRef.current];
+    const next = upsertDropInList(activeDropsRef.current, cloned);
     activeDropsRef.current = next;
     setActiveDrops(next);
     await persistDrops(next);
@@ -957,9 +982,11 @@ export default function VoidDrop({
   };
 
   const generateDrop = async () => {
+    if (isGeneratingRef.current) return;
     if (mode === 'text' && !text.trim()) return;
     if (mode === 'file' && !file && !selectedFileToken) return;
 
+    isGeneratingRef.current = true;
     setFormError(null);
     setIsGenerating(true);
 
@@ -1071,7 +1098,7 @@ export default function VoidDrop({
           fileBytes ? bytesToBase64(fileBytes) : undefined
         );
       }
-      const next = [newDrop, ...activeDropsRef.current];
+      const next = upsertDropInList(activeDropsRef.current, newDrop);
       activeDropsRef.current = next;
       setActiveDrops(next);
       await persistDrops(next);
@@ -1093,6 +1120,7 @@ export default function VoidDrop({
       const hint = getSignalingErrorHint(err, devModeEnabled);
       setFormError(`${err?.message || 'Failed to initialize drop connection.'}${hint ? ` ${hint}` : ''}`);
     } finally {
+      isGeneratingRef.current = false;
       setIsGenerating(false);
     }
   };
@@ -1643,7 +1671,7 @@ export default function VoidDrop({
             boxSizing: 'border-box',
           }}
         >
-          {/* Mode Selector + Sandbox Preset */}
+          {/* Mode Selector + Quick Preset */}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
             <Box sx={{ display: 'flex', gap: 1.5 }}>
               <Button
@@ -1661,26 +1689,28 @@ export default function VoidDrop({
                 File Stream
               </Button>
             </Box>
-            <Button
-              size="small"
-              variant={sandboxPresetActive ? 'contained' : 'outlined'}
-              color="secondary"
-              startIcon={<RocketLaunchIcon sx={{ fontSize: '15px !important' }} />}
-              onClick={applySandboxPreset}
-              data-testid="drop-to-sandbox-btn"
-              sx={{ px: 2, height: '36px', textTransform: 'none', borderRadius: '100px' }}
-            >
-              Drop to Sandbox
-            </Button>
+            <Tooltip title="Sets 5-minute expiry and 1-time access — great for quick handoffs to a phone, VM, or container">
+              <Button
+                size="small"
+                variant={quickPresetActive ? 'contained' : 'outlined'}
+                color="secondary"
+                startIcon={<RocketLaunchIcon sx={{ fontSize: '15px !important' }} />}
+                onClick={applyQuickPreset}
+                data-testid="quick-preset-btn"
+                sx={{ px: 2, height: '36px', textTransform: 'none', borderRadius: '100px' }}
+              >
+                Quick 5-Min Preset
+              </Button>
+            </Tooltip>
           </Box>
-          {sandboxPresetActive && (
+          {quickPresetActive && (
             <Chip
               size="small"
               color="secondary"
               variant="outlined"
-              data-testid="sandbox-preset-chip"
-              label="Sandbox Mode active: 1-time access • 5 min TTL • RAM-only"
-              onDelete={() => setSandboxPresetActive(false)}
+              data-testid="quick-preset-chip"
+              label="Quick Preset: 1-time access • 5 min TTL • RAM-only"
+              onDelete={() => setQuickPresetActive(false)}
               sx={{ alignSelf: 'flex-start' }}
             />
           )}
@@ -1790,13 +1820,13 @@ export default function VoidDrop({
                 onChange={(e) => {
                   const nextVal = Number(e.target.value);
                   setLifetime(nextVal);
-                  if (nextVal !== SANDBOX_TTL_MS) {
-                    setSandboxPresetActive(false);
+                  if (nextVal !== QUICK_DROP_TTL_MS) {
+                    setQuickPresetActive(false);
                   }
                 }}
                 sx={{ borderRadius: '12px' }}
               >
-                <MenuItem value={300000}>5 Minutes (Sandbox)</MenuItem>
+                <MenuItem value={300000}>5 Minutes (Quick)</MenuItem>
                 <MenuItem value={1800000}>30 Minutes</MenuItem>
                 <MenuItem value={3600000}>1 Hour (Default)</MenuItem>
                 <MenuItem value={7200000}>2 Hours</MenuItem>
@@ -1816,7 +1846,7 @@ export default function VoidDrop({
                   const nextVal = Number(e.target.value);
                   setMaxAccess(nextVal);
                   if (nextVal !== 1) {
-                    setSandboxPresetActive(false);
+                    setQuickPresetActive(false);
                   }
                 }}
                 sx={{ borderRadius: '12px' }}
@@ -1949,7 +1979,7 @@ export default function VoidDrop({
         {handoffDrop && handoffDrop.url && (
           <Paper
             elevation={0}
-            data-testid="sandbox-handoff-panel"
+            data-testid="drop-handoff-panel"
             sx={{
               mt: 2.5,
               p: 2.5,
@@ -1965,10 +1995,10 @@ export default function VoidDrop({
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
               <Box>
                 <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-                  Sandbox Handoff & Phone QR — {handoffDrop.name}
+                  Share Link & Phone QR — {handoffDrop.name}
                 </Typography>
                 <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                  Scan to receive directly in your mobile browser or copy the one-time link. Plaintext is never written to disk.
+                  Scan on your phone or copy the one-time link to send to another device, VM, or container. Plaintext is never written to disk.
                 </Typography>
               </Box>
               <Button
@@ -2039,7 +2069,7 @@ export default function VoidDrop({
                     variant="outlined"
                     startIcon={<ContentCopyIcon sx={{ fontSize: '14px !important' }} />}
                     onClick={async () => {
-                      await window.clipboard?.writeText(buildSandboxCliSnippet(handoffDrop));
+                      await window.clipboard?.writeText(buildCliHandoffSnippet(handoffDrop));
                       setSnippetCopiedId(handoffDrop.sessionId);
                       setTimeout(
                         () => setSnippetCopiedId((prev) => (prev === handoffDrop.sessionId ? null : prev)),
@@ -2066,7 +2096,7 @@ export default function VoidDrop({
                     wordBreak: 'break-all',
                   }}
                 >
-                  {buildSandboxCliSnippet(handoffDrop)}
+                  {buildCliHandoffSnippet(handoffDrop)}
                 </Box>
               </Box>
             </Box>

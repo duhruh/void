@@ -209,7 +209,11 @@ export function executeGopassBinary(args: string[], stdinData?: string | Buffer)
   return new Promise((resolve, reject) => {
     const processPath = getGopassPath();
     const env = { ...process.env, GOPASS_NO_COLOR: 'true', GOPASS_NON_INTERACTIVE: 'true' };
-    const child = spawn(processPath, args, { env });
+    const child = spawn(processPath, args, {
+      env,
+      stdio: stdinData !== undefined ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
 
     const chunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -226,11 +230,11 @@ export function executeGopassBinary(args: string[], stdinData?: string | Buffer)
       child.stdin.end();
     }
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     });
 
-    child.stderr.on('data', (data: Buffer | string) => {
+    child.stderr?.on('data', (data: Buffer | string) => {
       stderrChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data));
     });
 

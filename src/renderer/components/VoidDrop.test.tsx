@@ -682,7 +682,7 @@ describe('VoidDrop Component', () => {
     });
   });
 
-  it('applies Drop to Sandbox preset and displays SVG QR code and CLI snippet on drop creation', async () => {
+  it('applies Quick 5-Min Preset and displays SVG QR code and CLI snippet on drop creation', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
     vi.stubGlobal('fetch', fetchMock);
     const onPrefillConsumed = vi.fn();
@@ -692,26 +692,26 @@ describe('VoidDrop Component', () => {
         config={baseConfig}
         prefillRequest={{
           id: 1,
-          text: 'sandbox-ephemeral-token',
+          text: 'ephemeral-token',
           name: 'api-token',
-          sandboxPreset: true,
+          quickPreset: true,
         }}
         onPrefillConsumed={onPrefillConsumed}
       />
     );
 
     expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('sandbox-preset-chip')).toHaveTextContent('1-time access');
-    expect(screen.getByTestId('sandbox-preset-chip')).toHaveTextContent('5 min TTL');
-    expect(screen.getByDisplayValue('sandbox-ephemeral-token')).toBeInTheDocument();
+    expect(screen.getByTestId('quick-preset-chip')).toHaveTextContent('1-time access');
+    expect(screen.getByTestId('quick-preset-chip')).toHaveTextContent('5 min TTL');
+    expect(screen.getByDisplayValue('ephemeral-token')).toBeInTheDocument();
 
     const generateBtn = screen.getByRole('button', { name: /Generate & Copy Link/i });
     fireEvent.click(generateBtn);
 
-    expect(await screen.findByTestId('sandbox-handoff-panel')).toBeInTheDocument();
+    expect(await screen.findByTestId('drop-handoff-panel')).toBeInTheDocument();
     expect(screen.getByTestId('handoff-qr-svg')).toBeInTheDocument();
     expect(screen.getByTestId('handoff-cli-snippet')).toHaveTextContent('max-access: 1');
-    expect(screen.getByTestId('handoff-cli-snippet')).not.toHaveTextContent('sandbox-ephemeral-token');
+    expect(screen.getByTestId('handoff-cli-snippet')).not.toHaveTextContent('ephemeral-token');
 
     // Verify upsert called with 5-minute TTL, maxAccess: 1, and prefill name
     const upsertCall = vi.mocked((window as any).voidDrop.upsert).mock.calls[0][0];
@@ -720,15 +720,103 @@ describe('VoidDrop Component', () => {
     expect(upsertCall.expiresAt - upsertCall.created).toBe(300_000);
   });
 
-  it('activates Sandbox preset when clicking Drop to Sandbox button', async () => {
+  it('activates Quick Preset when clicking Quick 5-Min Preset button', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
     render(<VoidDrop config={baseConfig} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(screen.queryByTestId('sandbox-preset-chip')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('quick-preset-chip')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('drop-to-sandbox-btn'));
-    expect(screen.getByTestId('sandbox-preset-chip')).toHaveTextContent('Sandbox Mode active');
+    fireEvent.click(screen.getByTestId('quick-preset-btn'));
+    expect(screen.getByTestId('quick-preset-chip')).toHaveTextContent('Quick Preset:');
+  });
+
+  it('does not create duplicate Active Drops when upsert broadcasts onChanged before resolving', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    let onChangedCb: ((drops: any[]) => void) | null = null;
+    (window as any).voidDrop.onChanged = vi.fn((cb: (drops: any[]) => void) => {
+      onChangedCb = cb;
+      return vi.fn();
+    });
+    (window as any).voidDrop.upsert = vi.fn(async (record: any) => {
+      // Simulate main-process broadcast firing before the IPC promise resolves
+      if (onChangedCb) {
+        onChangedCb([record]);
+      }
+      return record;
+    });
+
+    render(
+      <VoidDrop
+        config={baseConfig}
+        prefillRequest={{
+          id: 42,
+          text: 'one-time-secret',
+          name: 'dedupe-test-secret',
+          quickPreset: true,
+        }}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    expect(await screen.findByTestId('drop-handoff-panel')).toBeInTheDocument();
+
+    // Only one Active Drop item should be rendered
+    await waitFor(() => {
+      expect(screen.getAllByText('dedupe-test-secret')).toHaveLength(1);
+    });
+
+    // Persisted config.void_drops must contain strictly one entry for this sessionId
+    const saveCalls = vi.mocked((window as any).config.saveConfig).mock.calls;
+    expect(saveCalls.length).toBeGreaterThan(0);
+    const lastSavedConfig = saveCalls[saveCalls.length - 1][0];
+    const matching = (lastSavedConfig.void_drops || []).filter(
+      (d: any) => d.name === 'dedupe-test-secret'
+    );
+    expect(matching).toHaveLength(1);
+  });
+
+  it('ignores rapid double-clicks on Generate & Copy Link while a drop is in flight', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    let resolveUpsert: ((val: any) => void) | null = null;
+    (window as any).voidDrop.upsert = vi.fn(
+      (record: any) =>
+        new Promise((resolve) => {
+          resolveUpsert = () => resolve(record);
+        })
+    );
+
+    render(
+      <VoidDrop
+        config={baseConfig}
+        prefillRequest={{
+          id: 99,
+          text: 'double-click-secret',
+          name: 'double-click-test',
+          quickPreset: true,
+        }}
+      />
+    );
+
+    const generateBtn = screen.getByRole('button', { name: /Generate & Copy Link/i });
+    fireEvent.click(generateBtn);
+    fireEvent.click(generateBtn);
+
+    await waitFor(() => {
+      expect((window as any).voidDrop.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      resolveUpsert?.(undefined);
+    });
+
+    expect(await screen.findByTestId('drop-handoff-panel')).toBeInTheDocument();
+    expect((window as any).voidDrop.upsert).toHaveBeenCalledTimes(1);
   });
 });

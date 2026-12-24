@@ -1,6 +1,6 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, net, nativeTheme, clipboard, dialog, screen, powerMonitor, session, shell, safeStorage, systemPreferences } from 'electron';
 import { execFile } from 'child_process';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import * as fsPromises from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -141,6 +141,12 @@ import {
   inspectIdentityFile,
   writeKeyFileAtomic,
 } from './crypto/ageKeygen';
+import {
+  exportYubiKeyIdentityStub,
+  launchYubiKeyTerminalFallback,
+  listYubiKeyAgeSlots,
+  YubiKeyProvisionSession,
+} from './crypto/yubikeyProvisioner';
 import { OpenPgpCryptoProvider } from './crypto/openpgpCryptoProvider';
 import { OpenPgpSigningProvider } from './crypto/openpgpSigningProvider';
 import { Ed25519SigningProvider } from './crypto/ed25519SigningProvider';
@@ -188,8 +194,14 @@ import type {
   VaultConfig,
   VaultDescriptor,
   VaultEntry,
+  VaultTestUnlockResult,
   VcsCapabilities,
   VcsKind,
+  YubiKeyListResult,
+  YubiKeyProvisionEvent,
+  YubiKeyProvisionStartRequest,
+  YubiKeyUseExistingRequest,
+  YubiKeyUseExistingResult,
 } from './core/types';
 
 // Ensure Void's managed binary directory (and common Homebrew paths on macOS) are discoverable when run from GUI launch contexts
@@ -337,6 +349,24 @@ const sharedAgeCryptoProvider = new AgeCryptoProvider({
 });
 sharedAgeCryptoProvider.setPromptHandler(createAgePromptHandler());
 let activeMigrationController: AbortController | null = null;
+let activeYubiKeyProvisionSession: YubiKeyProvisionSession | null = null;
+
+function computeLocationKey(filePath: string): string {
+  const parsed = path.parse(path.resolve(filePath));
+  // On Windows, `parsed.root` uniquely identifies the drive letter (e.g. "E:\\").
+  // On POSIX, group by mount volume prefix (e.g. "/Volumes/USB1" or "/media/user/USB1") or parent directory.
+  let scope = parsed.root;
+  const parts = path.resolve(filePath).split(path.sep).filter(Boolean);
+  if (process.platform === 'darwin' && parts[0] === 'Volumes' && parts[1]) {
+    scope = `/Volumes/${parts[1]}`;
+  } else if (process.platform === 'linux' && (parts[0] === 'media' || parts[0] === 'run')) {
+    scope = `/${parts.slice(0, Math.min(parts.length, 4)).join('/')}`;
+  } else if (process.platform !== 'win32') {
+    scope = path.dirname(path.resolve(filePath));
+  }
+  const normalized = process.platform === 'win32' ? scope.toLowerCase() : scope;
+  return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 16);
+}
 
 function createVaultAgeProvider(
   vc?: Pick<VaultConfig, 'identityPaths' | 'pluginIdentities'>,
@@ -2425,7 +2455,32 @@ function setupIpcHandlers() {
   );
 
   ipcMain.handle('security:posture-audit', async () => {
-    return runSecurityPostureAudit(currentConfig);
+    return runSecurityPostureAudit(currentConfig, {
+      getAgeVaults: async () => {
+        const mounted = vaultRegistry.listVaults().filter((v) => v.kind === 'void-native' || v.kind === 'age-git');
+        const results = await Promise.all(
+          mounted.map(async (v) => {
+            try {
+              const recipients = await vaultRegistry.get(v.id).getRecipients();
+              return {
+                id: v.id,
+                alias: v.alias,
+                kind: v.kind as 'void-native' | 'age-git',
+                recipients,
+                isDefault: v.isDefault,
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+        return results.filter((x): x is NonNullable<typeof x> => x !== null);
+      },
+      getYubiKeyAgeSlots: async () => {
+        const res = await listYubiKeyAgeSlots().catch(() => ({ slots: [] }));
+        return res.slots;
+      },
+    });
   });
 
   ipcMain.handle('security:harden-gpg-agent-ttl', async () => {
@@ -3451,6 +3506,7 @@ function setupIpcHandlers() {
               });
 
         await writeKeyFileAtomic(saveResult.filePath, content);
+        const locationKey = computeLocationKey(saveResult.filePath);
 
         if (kind === 'primary') {
           const tokenInfo = fileTokenStore.registerFile(saveResult.filePath);
@@ -3460,6 +3516,7 @@ function setupIpcHandlers() {
             recipient: generated.recipient,
             fileName: tokenInfo.name,
             fileToken: tokenInfo.token,
+            locationKey,
           };
         }
 
@@ -3468,6 +3525,7 @@ function setupIpcHandlers() {
           kind,
           recipient: generated.recipient,
           fileName: path.basename(saveResult.filePath),
+          locationKey,
         };
       } catch (err) {
         return {
@@ -3610,6 +3668,11 @@ function setupIpcHandlers() {
       );
     }
 
+    let postMigrationIdentityPath: string | undefined;
+    if (req.postMigrationIdentityFileToken && typeof req.postMigrationIdentityFileToken === 'string' && req.postMigrationIdentityFileToken.trim()) {
+      postMigrationIdentityPath = fileTokenStore.resolvePath(req.postMigrationIdentityFileToken);
+    }
+
     const stagingPath = `${targetPath}.void-migrating-${randomBytes(6).toString('hex')}`;
     let stagingPromoted = false;
     await fsPromises.mkdir(stagingPath, { recursive: true });
@@ -3683,6 +3746,7 @@ function setupIpcHandlers() {
         stagingPromoted = true;
 
         const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+        const finalIdentityPaths = postMigrationIdentityPath ? [postMigrationIdentityPath] : [identityFilePath];
         const newTargetConfig: VaultConfig = {
           id: targetVaultId,
           alias: targetAlias,
@@ -3690,7 +3754,7 @@ function setupIpcHandlers() {
           path: targetPath,
           isDefault: false,
           vcs: resolvedVcs,
-          identityPaths: [identityFilePath],
+          identityPaths: finalIdentityPaths,
         };
 
         // Mark original source vault read-only without modifying its contents or switching default yet.
@@ -3725,6 +3789,9 @@ function setupIpcHandlers() {
         if (req.identityFileToken) {
           fileTokenStore.release(req.identityFileToken);
         }
+        if (req.postMigrationIdentityFileToken) {
+          fileTokenStore.release(req.postMigrationIdentityFileToken);
+        }
 
         return {
           result,
@@ -3750,6 +3817,126 @@ function setupIpcHandlers() {
     }
     return false;
   });
+
+  ipcMain.handle('vault:yubikey-list', async (): Promise<YubiKeyListResult> => {
+    await refreshProcessPath();
+    return listYubiKeyAgeSlots();
+  });
+
+  ipcMain.handle(
+    'vault:yubikey-use-existing',
+    async (_, req: YubiKeyUseExistingRequest): Promise<YubiKeyUseExistingResult> => {
+      try {
+        await refreshProcessPath();
+        const identitiesDir = path.join(app.getPath('userData'), 'identities');
+        const exported = await exportYubiKeyIdentityStub({
+          outputDir: identitiesDir,
+          serial: req?.serial,
+          slot: req?.slot,
+          recipient: req?.recipient,
+        });
+        const tokenInfo = fileTokenStore.registerFile(exported.filePath);
+        return {
+          ok: true,
+          recipient: exported.recipient,
+          fileName: tokenInfo.name,
+          fileToken: tokenInfo.token,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'vault:yubikey-provision-start',
+    async (_, req?: YubiKeyProvisionStartRequest): Promise<{ ok: boolean; error?: string }> => {
+      if (activeYubiKeyProvisionSession) {
+        activeYubiKeyProvisionSession.cancel();
+        activeYubiKeyProvisionSession = null;
+      }
+      await refreshProcessPath();
+      const gatekeeperIpcPath = getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath);
+      const identitiesDir = path.join(app.getPath('userData'), 'identities');
+
+      const emit = (ev: YubiKeyProvisionEvent) => {
+        if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+          dashboardWindow.webContents.send('vault:yubikey-provision-event', ev);
+        }
+      };
+
+      const session = new YubiKeyProvisionSession({
+        gatekeeperIpcPath,
+        outputDir: identitiesDir,
+        name: req?.name || 'Void PQ',
+        onEvent: (ev) => {
+          if (ev.type === 'completed' || ev.type === 'cancelled' || ev.type === 'error') {
+            if (activeYubiKeyProvisionSession === session) {
+              activeYubiKeyProvisionSession = null;
+            }
+          }
+          emit(ev);
+        },
+        onStubCreated: async (filePath) => {
+          const tokenInfo = fileTokenStore.registerFile(filePath);
+          return tokenInfo.token;
+        },
+      });
+
+      activeYubiKeyProvisionSession = session;
+      session.start();
+      return { ok: true };
+    }
+  );
+
+  ipcMain.handle('vault:yubikey-provision-respond', async (_, value: string): Promise<boolean> => {
+    if (!activeYubiKeyProvisionSession) {
+      return false;
+    }
+    return activeYubiKeyProvisionSession.respond(typeof value === 'string' ? value : '');
+  });
+
+  ipcMain.handle('vault:yubikey-provision-cancel', async (): Promise<boolean> => {
+    if (!activeYubiKeyProvisionSession) {
+      return false;
+    }
+    activeYubiKeyProvisionSession.cancel();
+    activeYubiKeyProvisionSession = null;
+    return true;
+  });
+
+  ipcMain.handle(
+    'vault:yubikey-provision-terminal-fallback',
+    async (_, req?: YubiKeyProvisionStartRequest) => {
+      return launchYubiKeyTerminalFallback({ name: req?.name });
+    }
+  );
+
+  ipcMain.handle(
+    'vault:test-unlock',
+    async (_, vaultId: string): Promise<VaultTestUnlockResult> => {
+      try {
+        const backend = vaultRegistry.get(vaultId);
+        const summaries = await backend.list();
+        if (summaries.length === 0) {
+          return { ok: true };
+        }
+        const first = summaries[0];
+        // Decrypt one entry strictly inside main process to verify hardware PIN+Touch unlock;
+        // never return secret plaintext to the renderer.
+        await backend.get(first.id, { caller: 'migration-wizard-test', userInitiated: true });
+        return { ok: true, testedPath: first.path || first.id };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
 
   ipcMain.handle('vault:policy-escalations', async (_, vaultId: string) => {
     const backend = vaultRegistry.get(vaultId);

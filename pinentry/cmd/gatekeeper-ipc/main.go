@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"void-pinentry/internal/ipc"
+	"void-pinentry/internal/ptyrun"
 )
 
 type bridgeReady struct {
@@ -39,6 +40,14 @@ func randomConnID() string {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "--pty" {
+		cmdArgs := os.Args[2:]
+		if len(cmdArgs) > 0 && cmdArgs[0] == "--" {
+			cmdArgs = cmdArgs[1:]
+		}
+		os.Exit(ptyrun.Run(cmdArgs, os.Stdin, os.Stdout))
+	}
+
 	endpoint := ""
 	for _, arg := range os.Args[1:] {
 		if strings.HasPrefix(arg, "--endpoint=") {

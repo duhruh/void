@@ -505,7 +505,7 @@ export default function SecurityPostureCard({
 
                 {visibleActions.length === 0 &&
                   item.id === 'crypto-algorithms' &&
-                  item.statusLabel === 'Classical' &&
+                  item.statusLabel.startsWith('Classical') &&
                   onUpgradeToAgePq && (
                     <Box sx={{ mt: 0.5 }}>
                       <Button
@@ -515,7 +515,7 @@ export default function SecurityPostureCard({
                         onClick={onUpgradeToAgePq}
                         sx={{ textTransform: 'none', borderRadius: '8px' }}
                       >
-                        Upgrade to Age PQ
+                        Upgrade to Age PQ (Non-Destructive)
                       </Button>
                     </Box>
                   )}

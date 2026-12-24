@@ -66,7 +66,13 @@ import type {
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultTestUnlockResult,
   VcsCapabilities,
+  YubiKeyListResult,
+  YubiKeyProvisionEvent,
+  YubiKeyProvisionStartRequest,
+  YubiKeyUseExistingRequest,
+  YubiKeyUseExistingResult,
 } from '../main/core/types';
 
 declare global {
@@ -161,6 +167,14 @@ declare global {
       runMigration?(req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse>;
       cancelMigration?(): Promise<boolean>;
       onMigrationProgress?(callback: (progress: MigrationProgress) => void): () => void;
+      listYubiKeySlots?(): Promise<YubiKeyListResult>;
+      useExistingYubiKeySlot?(req: YubiKeyUseExistingRequest): Promise<YubiKeyUseExistingResult>;
+      startYubiKeyProvision?(req?: YubiKeyProvisionStartRequest): Promise<{ ok: boolean; error?: string }>;
+      respondYubiKeyProvision?(value: string): Promise<boolean>;
+      cancelYubiKeyProvision?(): Promise<boolean>;
+      onYubiKeyProvisionEvent?(callback: (event: YubiKeyProvisionEvent) => void): () => void;
+      launchYubiKeyTerminalFallback?(req?: YubiKeyProvisionStartRequest): Promise<{ ok: boolean; command: string; error?: string }>;
+      testUnlock?(vaultId: string): Promise<VaultTestUnlockResult>;
       getPendingPolicyEscalations?(vaultId: string): Promise<PolicyEscalationSummary[]>;
       approvePolicyEscalation?(vaultId: string, uuid: string): Promise<void>;
       rejectPolicyEscalation?(vaultId: string, uuid: string): Promise<void>;

@@ -339,6 +339,8 @@ export interface MigrationProgress {
   failed: number;
   binaryEntries: number;
   status: 'preflight' | 'migrating' | 'verifying' | 'completed' | 'cancelled' | 'failed';
+  /** Fine-grained sub-stage label so large binary entries show active progress. */
+  phase?: string;
 }
 
 export interface MigrationMismatch {
@@ -388,6 +390,8 @@ export interface MigrationRunIpcRequest {
   recipients: string[];
   hasBackupRecipientConfirmed?: boolean;
   identityFileToken?: string;
+  /** Optional hardware identity stub token (e.g. YubiKey) to bind as the active vault unlock identity after parity passes. */
+  postMigrationIdentityFileToken?: string;
 }
 
 export interface MigrationRunIpcResponse {
@@ -407,6 +411,8 @@ export interface GenerateAgePqKeyResult {
   recipient?: string;
   fileName?: string;
   fileToken?: string;
+  /** Opaque SHA-256 hash of the drive/mount root so UI can nudge if USB #1 and USB #2 are the same device without exposing paths. */
+  locationKey?: string;
   error?: string;
 }
 
@@ -417,5 +423,66 @@ export interface IdentityFileInspectionResult {
   isPostQuantum: boolean;
   pluginName?: string;
   requiresInteractivePlugin?: boolean;
+  error?: string;
+}
+
+export interface YubiKeyAgeSlotInfo {
+  serial: string;
+  slot: string;
+  name: string;
+  recipient: string;
+  isPostQuantum: boolean;
+  pinPolicy?: string;
+  touchPolicy?: string;
+  createdAt?: string;
+}
+
+export interface YubiKeyListResult {
+  available: boolean;
+  connected: boolean;
+  slots: YubiKeyAgeSlotInfo[];
+  error?: string;
+}
+
+export interface YubiKeyUseExistingRequest {
+  serial?: string;
+  slot?: string;
+  recipient: string;
+}
+
+export interface YubiKeyUseExistingResult {
+  ok: boolean;
+  recipient?: string;
+  fileName?: string;
+  fileToken?: string;
+  error?: string;
+}
+
+export interface YubiKeyProvisionStartRequest {
+  name?: string;
+}
+
+export type YubiKeyProvisionEvent =
+  | { type: 'status'; message: string }
+  | { type: 'prompt-pin'; message: string; mentionsDefaultPin: boolean; detail?: string }
+  | { type: 'prompt-new-pin'; message: string; detail?: string }
+  | { type: 'prompt-repeat-pin'; message: string; detail?: string }
+  | { type: 'prompt-puk'; message: string; mentionsDefaultPuk?: boolean; detail?: string }
+  | { type: 'prompt-confirm'; message: string }
+  | { type: 'prompt-touch'; message: string }
+  | {
+      type: 'completed';
+      message: string;
+      recipient: string;
+      fileName: string;
+      fileToken?: string;
+      slot?: YubiKeyAgeSlotInfo;
+    }
+  | { type: 'cancelled'; message: string }
+  | { type: 'error'; message: string; fallbackCommand?: string };
+
+export interface VaultTestUnlockResult {
+  ok: boolean;
+  testedPath?: string;
   error?: string;
 }

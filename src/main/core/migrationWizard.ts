@@ -91,11 +91,34 @@ function isErrnoCode(err: unknown, code: string): boolean {
 }
 
 function isPqRecipient(recipient: RecipientInfo): boolean {
+  const normalized = recipient.id.trim().toLowerCase();
   return (
     recipient.isPostQuantum === true ||
     recipient.kind === 'age-pq' ||
-    recipient.id.trim().toLowerCase().startsWith('age1pq1')
+    normalized.startsWith('age1pq1') ||
+    normalized.startsWith('age1tagpq1')
   );
+}
+
+function isTagPqRecipient(recipient: RecipientInfo): boolean {
+  return recipient.id.trim().toLowerCase().startsWith('age1tagpq1');
+}
+
+function parseMajorMinor(version: string | undefined): [number, number] | null {
+  if (!version) return null;
+  const m = version.match(/v?(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2])];
+}
+
+function supportsTagPqVersion(version: string | undefined, binary?: string): boolean {
+  const parsed = parseMajorMinor(version);
+  if (!parsed) return true; // Avoid false-positive blocking if version string is omitted/custom.
+  const base = (binary || 'age').toLowerCase();
+  if (base.includes('rage')) {
+    return parsed[0] > 0 || parsed[1] >= 13;
+  }
+  return parsed[0] > 1 || (parsed[0] === 1 && parsed[1] >= 4);
 }
 
 function zeroize(buf: Uint8Array | Buffer | null | undefined): void {
@@ -386,15 +409,24 @@ export async function runMigrationPreflight(
 
   // 4. Post-quantum readiness check
   const hasPqRecipient = recipients.some(isPqRecipient);
-  if (hasPqRecipient) {
+  const classicalRecipients = recipients.filter((r) => !isPqRecipient(r));
+  const hasTagPq = recipients.some(isTagPqRecipient);
+  if (hasPqRecipient && classicalRecipients.length === 0) {
     checks.push({
       id: 'pq-readiness',
       severity: 'pass',
-      message: 'Hybrid post-quantum recipient (age1pq1...) detected for HNDL protection.',
+      message: hasTagPq
+        ? 'All recipients are hybrid post-quantum (age1pq1... / age1tagpq1...) for HNDL protection.'
+        : 'Hybrid post-quantum recipient (age1pq1...) detected for HNDL protection.',
     });
+  } else if (hasPqRecipient && classicalRecipients.length > 0) {
+    const msg =
+      'Mixed classical and post-quantum recipients detected: a future quantum attacker can break the classical recipient stanza alone and ignore your PQ keys. Replace classical recipients (such as age1yubikey1... / age1tag1...) with age1tagpq1... or age1pq1... for full HNDL protection.';
+    checks.push({ id: 'pq-readiness', severity: 'warn', message: msg });
+    warnings.push(msg);
   } else if (recipientCount > 0) {
     const msg =
-      'No hybrid post-quantum (age1pq1...) recipient configured. Classical X25519 age keys do not defend against Harvest-Now-Decrypt-Later.';
+      'No hybrid post-quantum (age1pq1... / age1tagpq1...) recipient configured. Classical keys do not defend against Harvest-Now-Decrypt-Later.';
     checks.push({ id: 'pq-readiness', severity: 'warn', message: msg });
     warnings.push(msg);
   }
@@ -403,7 +435,7 @@ export async function runMigrationPreflight(
   if (req.ageStatus) {
     if (!req.ageStatus.available) {
       const message =
-        'The age CLI binary (v1.3+ recommended) is not installed. Click Install age to set it up in one click before migrating.';
+        'The age CLI binary (v1.4+ recommended) is not installed. Click Install age to set it up in one click before migrating.';
       checks.push({
         id: 'age-binary',
         severity: 'fail',
@@ -413,9 +445,19 @@ export async function runMigrationPreflight(
       blockers.push(message);
     } else if (!req.ageStatus.supportsPQ && hasPqRecipient) {
       const versionNote = req.ageStatus.version ? ` v${req.ageStatus.version}` : '';
-      const message = `Installed age${versionNote} does not support post-quantum (age1pq1...) keys. Click Upgrade age to update to v1.3+.`;
+      const message = `Installed age${versionNote} does not support post-quantum (age1pq1...) keys. Click Upgrade age to update to v1.4+.`;
       checks.push({
         id: 'age-pq-version',
+        severity: 'fail',
+        message,
+        actionToolId: 'age',
+      });
+      blockers.push(message);
+    } else if (hasTagPq && !supportsTagPqVersion(req.ageStatus.version)) {
+      const versionNote = req.ageStatus.version ? ` v${req.ageStatus.version}` : '';
+      const message = `Installed age${versionNote} does not support YubiKey hybrid PQ (age1tagpq1...) recipients. Upgrade to age v1.4+ before migrating.`;
+      checks.push({
+        id: 'age-tagpq-version',
         severity: 'fail',
         message,
         actionToolId: 'age',
@@ -489,8 +531,8 @@ export async function runMigrationPreflight(
       blockers.push(message);
     } else if (idCheck.requiresInteractivePlugin) {
       const message =
-        `Selected identity (${idCheck.requiresInteractivePlugin}) requires interactive PIN/confirmation prompts, which are planned for Void Gatekeeper (Milestone 3). ` +
-        'Use a local age1pq1... primary identity file to migrate now (you can still keep your hardware key in the recipients list).';
+        `Selected identity (${idCheck.requiresInteractivePlugin}) prompts for PIN/touch on each decryption, which would be slow during batch migration parity checks. ` +
+        'Use a temporary/USB software age1pq1... key for Step 3 parity verification — Void will automatically bind your YubiKey as the active daily unlock identity afterward.';
       checks.push({
         id: 'decryption-identity',
         severity: 'fail',
@@ -637,6 +679,7 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
       failed: errors.length,
       binaryEntries,
       status: 'migrating',
+      phase: 'Decrypting from GPG…',
     });
 
     try {
@@ -652,6 +695,15 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
       let sourceBinaryHash: string | null = null;
       let targetBinaryHash: string | null = null;
 
+      emitProgress({
+        total: totalEntries,
+        completed: migratedEntries,
+        currentPath: entryPath,
+        failed: errors.length,
+        binaryEntries,
+        status: 'migrating',
+        phase: 'Re-encrypting entry to Age PQ…',
+      });
       await req.target.put(normalizedEntry, ctx);
 
       const isBinary = sourceEntry.type === 'binary' || Boolean(sourceEntry.attachmentRef);
@@ -660,10 +712,28 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
         let sourceBytes: Buffer | null = null;
         let targetBytes: Buffer | null = null;
         try {
+          emitProgress({
+            total: totalEntries,
+            completed: migratedEntries,
+            currentPath: entryPath,
+            failed: errors.length,
+            binaryEntries,
+            status: 'migrating',
+            phase: 'Reading binary attachment from GPG…',
+          });
           const sourceStream = await req.source.readBinaryStream(summary.id, ctx);
           sourceBytes = await readStreamIntoBuffer(sourceStream, maxBinaryBytes, req.signal);
           sourceBinaryHash = computeBinaryParityHash(sourceBytes);
 
+          emitProgress({
+            total: totalEntries,
+            completed: migratedEntries,
+            currentPath: entryPath,
+            failed: errors.length,
+            binaryEntries,
+            status: 'migrating',
+            phase: 'Encrypting binary attachment to Age PQ…',
+          });
           // Copy buffer slice for stream ingestion while preserving sourceBytes for zeroization.
           const uploadCopy = Buffer.from(sourceBytes);
           try {
@@ -673,6 +743,15 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
             zeroize(uploadCopy);
           }
 
+          emitProgress({
+            total: totalEntries,
+            completed: migratedEntries,
+            currentPath: entryPath,
+            failed: errors.length,
+            binaryEntries,
+            status: 'verifying',
+            phase: 'Verifying binary SHA-256 parity…',
+          });
           const targetStream = await req.target.readBinaryStream(entryPath, ctx);
           targetBytes = await readStreamIntoBuffer(targetStream, maxBinaryBytes, req.signal);
           targetBinaryHash = computeBinaryParityHash(targetBytes);
@@ -689,6 +768,7 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
         failed: errors.length,
         binaryEntries,
         status: 'verifying',
+        phase: 'Verifying entry SHA-256 parity…',
       });
 
       const targetEntry = await req.target.get(entryPath, ctx);

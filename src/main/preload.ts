@@ -67,7 +67,13 @@ import type {
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultTestUnlockResult,
   VcsCapabilities,
+  YubiKeyListResult,
+  YubiKeyProvisionEvent,
+  YubiKeyProvisionStartRequest,
+  YubiKeyUseExistingRequest,
+  YubiKeyUseExistingResult,
 } from './core/types';
 
 const warnedDeprecations = new Set<string>();
@@ -380,6 +386,30 @@ contextBridge.exposeInMainWorld('vault', {
       ipcRenderer.removeListener('vault:migration-progress', listener);
     };
   },
+  listYubiKeySlots: (): Promise<YubiKeyListResult> => ipcRenderer.invoke('vault:yubikey-list'),
+  useExistingYubiKeySlot: (req: YubiKeyUseExistingRequest): Promise<YubiKeyUseExistingResult> =>
+    ipcRenderer.invoke('vault:yubikey-use-existing', req),
+  startYubiKeyProvision: (req?: YubiKeyProvisionStartRequest): Promise<{ ok: boolean; error?: string }> =>
+    req !== undefined
+      ? ipcRenderer.invoke('vault:yubikey-provision-start', req)
+      : ipcRenderer.invoke('vault:yubikey-provision-start'),
+  respondYubiKeyProvision: (value: string): Promise<boolean> =>
+    ipcRenderer.invoke('vault:yubikey-provision-respond', value),
+  cancelYubiKeyProvision: (): Promise<boolean> =>
+    ipcRenderer.invoke('vault:yubikey-provision-cancel'),
+  onYubiKeyProvisionEvent: (callback: (event: YubiKeyProvisionEvent) => void) => {
+    const listener = (_event: any, payload: YubiKeyProvisionEvent) => callback(payload);
+    ipcRenderer.on('vault:yubikey-provision-event', listener);
+    return () => {
+      ipcRenderer.removeListener('vault:yubikey-provision-event', listener);
+    };
+  },
+  launchYubiKeyTerminalFallback: (req?: YubiKeyProvisionStartRequest): Promise<{ ok: boolean; command: string; error?: string }> =>
+    req !== undefined
+      ? ipcRenderer.invoke('vault:yubikey-provision-terminal-fallback', req)
+      : ipcRenderer.invoke('vault:yubikey-provision-terminal-fallback'),
+  testUnlock: (vaultId: string): Promise<VaultTestUnlockResult> =>
+    ipcRenderer.invoke('vault:test-unlock', vaultId),
   getPendingPolicyEscalations: (vaultId: string): Promise<PolicyEscalationSummary[]> =>
     ipcRenderer.invoke('vault:policy-escalations', vaultId),
   approvePolicyEscalation: (vaultId: string, uuid: string): Promise<void> =>
