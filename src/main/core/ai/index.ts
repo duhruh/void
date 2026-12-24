@@ -63,3 +63,18 @@ export {
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
 } from './semanticIndexManager';
+export {
+  boostPathsByLocalContext,
+  parseDurationSeconds,
+  parseIntentCommand,
+  toDashboardAction,
+  type AskIntentCommand,
+  type AuditIntentCommand,
+  type ContextBoostResult,
+  type IntentCommandKind,
+  type IntentCommandMode,
+  type LeaseIntentCommand,
+  type ParsedIntentCommand,
+  type RedactDropIntentCommand,
+  type ShareIntentCommand,
+} from './intentCommandParser';
