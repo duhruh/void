@@ -86,6 +86,7 @@ import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule
 import lightIcon from '../../assets/light.svg';
 import darkIcon from '../../assets/dark.svg';
 import { renderSafeMarkdown, isSafeExternalUrl } from '../utils/markdownSanitizer';
+import { resolveAmbientState } from '../utils/ambientState';
 import { Document, Page, pdfjs } from 'react-pdf';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeftOutlined';
 import ChevronRightIcon from '@mui/icons-material/ChevronRightOutlined';
@@ -1860,9 +1861,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   const statusInfo = getStatusInfo();
+  const dashboardAmbientState = resolveAmbientState({});
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden', position: 'relative' }}>
+    <Box
+      data-ambient-state={dashboardAmbientState}
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100vh',
+        width: '100vw',
+        overflow: 'hidden',
+        position: 'relative',
+        backgroundColor: 'var(--color-canvas)',
+      }}
+    >
       <SeasonalOverlay
         surface="dashboard"
         config={config}

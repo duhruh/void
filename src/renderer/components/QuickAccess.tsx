@@ -45,6 +45,7 @@ import {
   recordKnownTotpPath,
 } from '../utils/totpPathCache';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+import { resolveAmbientState } from '../utils/ambientState';
 
 interface TotpPreviewState {
   path: string;
@@ -715,6 +716,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     }
   }, [selectedIndex]);
 
+  const ambientState = resolveAmbientState({ aiActive: isCreatingInstant });
+
   const previewRemaining = totpPreview?.remainingSeconds ?? 0;
   const previewPeriod = totpPreview?.period ?? 30;
   const previewProgress = previewPeriod > 0 ? (previewRemaining / previewPeriod) * 100 : 0;
@@ -735,7 +738,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       }}
     >
       <Paper
-        className="glass-panel animate-fade-in"
+        data-ambient-state={ambientState}
+        className="glass-panel ambient-surface specular-edge animate-fade-in"
         elevation={3}
         sx={{
           width: '100%',

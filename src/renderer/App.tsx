@@ -8,6 +8,15 @@ import PinentryPopup from './components/PinentryPopup';
 import GatekeeperPopup from './components/GatekeeperPopup';
 import UpdateSplash from './components/UpdateSplash';
 import { AppConfig } from '../main/config';
+import {
+  OBSIDIAN_DARK_TOKENS,
+  ALABASTER_LIGHT_TOKENS,
+  resolveAmbientState,
+  resolveCanvasSurface,
+  resolveCustomAccent,
+  resolveElevatedSurface,
+  resolveOnSurfaceColor,
+} from './utils/ambientState';
 
 export default function App() {
   const [route, setRoute] = useState<string>(() => {
@@ -93,7 +102,7 @@ export default function App() {
     }
   }, [config]);
 
-  // Update HTML body theme class for native variables
+  // Update HTML root theme class, ambient state attribute, and optional custom accent seed
   useEffect(() => {
     const root = document.documentElement;
     if (isDarkMode) {
@@ -103,7 +112,24 @@ export default function App() {
       root.classList.remove('theme-dark');
       root.classList.add('theme-light');
     }
-  }, [isDarkMode]);
+    root.setAttribute('data-ambient-state', resolveAmbientState({}));
+
+    const seed = config?.theme?.custom_profile_seed?.[isDarkMode ? 'dark' : 'light'];
+    const tokenPrimary = seed?.tokens?.['md.sys.color.primary']?.trim();
+    const seedColor = seed?.seed_color?.trim();
+    const hasCustomAccent =
+      (Boolean(tokenPrimary) && tokenPrimary !== '#D0BCFF' && tokenPrimary !== '#6750A4') ||
+      (Boolean(seedColor) && seedColor !== '#D0BCFF' && seedColor !== '#6750A4');
+
+    if (hasCustomAccent) {
+      root.style.setProperty(
+        '--color-accent-seed',
+        resolveCustomAccent(seedColor, tokenPrimary, isDarkMode)
+      );
+    } else {
+      root.style.removeProperty('--color-accent-seed');
+    }
+  }, [config, isDarkMode]);
 
   // Dynamically set background transparency for floating overlay views
   useEffect(() => {
@@ -125,12 +151,21 @@ export default function App() {
     }
   }, [route]);
 
-  // Generate MUI Theme according to config tokens
+  // Generate MUI Theme aligned with Obsidian Dark / Alabaster Light & Spectral tokens
   const muiTheme = React.useMemo(() => {
+    const paletteTokens = isDarkMode ? OBSIDIAN_DARK_TOKENS : ALABASTER_LIGHT_TOKENS;
     const seed = config?.theme?.custom_profile_seed?.[isDarkMode ? 'dark' : 'light'];
-    const primaryColor = seed?.tokens?.['md.sys.color.primary'] || (isDarkMode ? '#D0BCFF' : '#6750A4');
-    const surfaceColor = seed?.tokens?.['md.sys.color.surface'] || (isDarkMode ? '#141218' : '#FEF7FF');
-    const onSurfaceColor = seed?.tokens?.['md.sys.color.on-surface'] || (isDarkMode ? '#E6E1E5' : '#1D1B20');
+    const primaryColor = resolveCustomAccent(
+      seed?.seed_color,
+      seed?.tokens?.['md.sys.color.primary'],
+      isDarkMode
+    );
+    const surfaceColor = resolveCanvasSurface(seed?.tokens?.['md.sys.color.surface'], isDarkMode);
+    const paperColor = resolveElevatedSurface(seed?.tokens?.['md.sys.color.surface'], isDarkMode);
+    const onSurfaceColor = resolveOnSurfaceColor(
+      seed?.tokens?.['md.sys.color.on-surface'],
+      isDarkMode
+    );
 
     return createTheme({
       palette: {
@@ -138,12 +173,26 @@ export default function App() {
         primary: {
           main: primaryColor,
         },
+        secondary: {
+          main: paletteTokens.spectral[2],
+        },
+        success: {
+          main: paletteTokens.verifiedBadge,
+        },
+        warning: {
+          main: paletteTokens.alert[0],
+        },
+        error: {
+          main: paletteTokens.alert[1],
+        },
+        divider: paletteTokens.specularEdge,
         background: {
           default: surfaceColor,
-          paper: isDarkMode ? '#1E1B24' : '#F7F2FA',
+          paper: paperColor,
         },
         text: {
           primary: onSurfaceColor,
+          secondary: paletteTokens.onSurfaceVariant,
         },
       },
       typography: {
@@ -167,6 +216,14 @@ export default function App() {
               padding: '10px 24px',
               fontFamily: '"Space Grotesk", sans-serif',
               fontWeight: 500,
+            },
+          },
+        },
+        MuiPaper: {
+          styleOverrides: {
+            root: {
+              backgroundImage: 'none',
+              borderColor: paletteTokens.specularEdge,
             },
           },
         },

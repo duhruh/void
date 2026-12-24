@@ -36,6 +36,7 @@ import type {
   GatekeeperPromptResponse,
 } from '../../main/gatekeeper/types';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+import { resolveAmbientState } from '../utils/ambientState';
 
 const BIOMETRIC_FALLBACK_MARKER = 'BIOMETRIC_FALLBACK';
 
@@ -734,6 +735,13 @@ export default function GatekeeperPopup({
   }, [shakeKey, req, displayedError, capsLock, consentArmed, preferLegacyApi]);
 
   const injectMeta = agentReq ? formatInjectMode(agentReq.injectMode) : null;
+  const isFirewallWarning =
+    mode === 'agent-consent' &&
+    (agentReq?.injectMode === 'raw_lease' || Boolean(req?.caller && !req.caller.verified));
+  const gatekeeperAmbientState = resolveAmbientState({
+    firewallAlert: isFirewallWarning,
+    hasAgentLease: mode === 'agent-consent' && !isFirewallWarning,
+  });
 
   return (
     <Box
@@ -753,7 +761,8 @@ export default function GatekeeperPopup({
         ref={cardRef}
         key={shakeKey}
         data-testid={`gatekeeper-card-${mode}`}
-        className={`glass-panel animate-fade-in${displayedError ? ' animate-shake' : ''}`}
+        data-ambient-state={gatekeeperAmbientState}
+        className={`glass-panel ambient-surface specular-edge animate-fade-in${displayedError ? ' animate-shake' : ''}`}
         elevation={3}
         sx={{
           width: '100%',

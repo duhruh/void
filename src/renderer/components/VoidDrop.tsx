@@ -68,6 +68,7 @@ import {
   VoidDropManager,
 } from '../utils/voidDropManager';
 import { encodeQrMatrix, getQrSvgPathData } from '../utils/qrCode';
+import { resolveAmbientState } from '../utils/ambientState';
 import { detectFileMimeType } from '../utils/mimeType';
 
 export const QUICK_DROP_TTL_MS = 300_000; // 5 minutes
@@ -1311,8 +1312,18 @@ export default function VoidDrop({
     }
   }, [handoffDrop?.url]);
 
+  const hasInFlightDrop = activeDrops.some(
+    (d) => d.status === 'connecting' || d.status === 'sending'
+  );
+  const voidDropAmbientState = resolveAmbientState({
+    aiActive: isGenerating || hasInFlightDrop,
+  });
+
   return (
-    <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', height: '100%' }}>
+    <Box
+      data-ambient-state={voidDropAmbientState}
+      sx={{ flex: 1, display: 'flex', overflow: 'hidden', height: '100%' }}
+    >
       {/* LEFT PANE: Active Drops Monitor */}
       <Box
         sx={{
@@ -1673,7 +1684,8 @@ export default function VoidDrop({
         )}
 
         <Paper
-          className="glass-panel"
+          data-ambient-state={voidDropAmbientState}
+          className="glass-panel ambient-surface specular-edge"
           elevation={0}
           sx={{
             p: 3,
