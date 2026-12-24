@@ -1237,4 +1237,102 @@ describe('Dashboard Component', () => {
       false
     );
   });
+
+  it('collapses and expands folders via chevron without changing selected folder', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('entertainment')).toBeInTheDocument();
+
+    // Select work/infra so we can confirm collapsing personal does not change selection
+    await act(async () => {
+      fireEvent.click(screen.getByText('infra'));
+    });
+
+    const collapsePersonal = screen.getByRole('button', { name: 'Collapse personal' });
+    expect(collapsePersonal).toHaveAttribute('aria-expanded', 'true');
+
+    await act(async () => {
+      fireEvent.click(collapsePersonal);
+    });
+
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+    expect(screen.queryByText('entertainment')).not.toBeInTheDocument();
+    expect(screen.getAllByText('infra')[0].closest('.nav-tree-item')).toHaveClass('selected');
+    expect(screen.queryByText('aws-root')).toBeInTheDocument();
+
+    const expandPersonal = screen.getByRole('button', { name: 'Expand personal' });
+    expect(expandPersonal).toHaveAttribute('aria-expanded', 'false');
+
+    await act(async () => {
+      fireEvent.click(expandPersonal);
+    });
+
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('entertainment')).toBeInTheDocument();
+  });
+
+  it('toggles all parent folders via Collapse all / Expand all button and reveals matches on search', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse all folders' }));
+    });
+
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+    expect(screen.queryByText('entertainment')).not.toBeInTheDocument();
+    expect(screen.queryByText('infra')).not.toBeInTheDocument();
+    expect(screen.getByText('personal')).toBeInTheDocument();
+    expect(screen.getByText('work')).toBeInTheDocument();
+
+    // Searching reveals nested matches even when parents are collapsed
+    const filterInput = screen.getByPlaceholderText('Filter folders...');
+    await act(async () => {
+      fireEvent.change(filterInput, { target: { value: 'bank' } });
+    });
+    expect(screen.getByText('banking')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.change(filterInput, { target: { value: '' } });
+    });
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Expand all folders' }));
+    });
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
+  });
+
+  it('persists collapsed folder state in localStorage across remounts', async () => {
+    let unmountFn!: () => void;
+    await act(async () => {
+      const rendered = render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+      unmountFn = rendered.unmount;
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse personal' }));
+    });
+
+    const saved = JSON.parse(localStorage.getItem('void-collapsed-folders') || '{}');
+    expect(saved.all).toContain('personal');
+
+    unmountFn();
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expand personal' })).toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
+  });
 });
