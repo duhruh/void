@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="src/assets/light.svg" alt="Void Logo" width="128" height="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src/assets/lockup-integrated-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="src/assets/lockup-integrated-light.svg">
+    <img src="src/assets/lockup-integrated-light.svg" alt="Void Logo" width="260">
+  </picture>
 </p>
 
 <h1 align="center">Void</h1>
