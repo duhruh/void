@@ -56,6 +56,7 @@ import type {
   AiStatusSnapshot,
   AiStreamEvent,
 } from '../main/core/ai/types';
+import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -384,6 +385,9 @@ declare global {
       ): Promise<SemanticIndexSearchResult[]>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
+    };
+    firewall?: {
+      getStatus(): Promise<FirewallStatusSnapshot>;
     };
   }
 }

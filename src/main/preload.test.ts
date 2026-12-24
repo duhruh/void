@@ -41,6 +41,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('audit', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('broker', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('ai', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('firewall', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('totp', expect.any(Object));
   });
 
@@ -691,5 +692,16 @@ describe('Preload Bridge', () => {
     expect(ipcRenderer.on).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
     unsub();
     expect(ipcRenderer.removeListener).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
+  });
+
+  it('should route window.firewall methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const fwExposed = mockCalls.find(call => call[0] === 'firewall')?.[1] as any;
+    expect(fwExposed).toBeDefined();
+
+    await fwExposed.getStatus();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('firewall:status');
   });
 });
