@@ -168,6 +168,16 @@ import {
 } from './core/ai/localRuntimeProvider';
 import { PasteGuard } from './firewall';
 import {
+  FIREWALL_ALLOWLIST_FILENAME,
+  FirewallAllowlistStore,
+} from './firewall/allowlistStore';
+import {
+  FirewallInterceptController,
+  VALID_FIREWALL_INTERCEPT_ACTIONS,
+  type FirewallInterceptAction,
+  type FirewallInterceptView,
+} from './firewall/interceptController';
+import {
   DropPreflightScanner,
   type DropPreflightScanInput,
 } from './firewall/dropPreflightScanner';
@@ -275,6 +285,7 @@ let pendingShowDashboard = false;
 let pendingDashboardAction: DashboardAction | null = null;
 let pwgenWindow: BrowserWindow | null = null;
 let pinentryWindow: BrowserWindow | null = null;
+let firewallInterceptWindow: BrowserWindow | null = null;
 let gatekeeperServer: GatekeeperServer | null = null;
 let pendingGatekeeperResolve: ((res: GatekeeperPromptResponse) => void) | null = null;
 let activeGatekeeperRequest: GatekeeperPromptRequest | null = null;
@@ -294,6 +305,8 @@ let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
 const pasteGuard = new PasteGuard({ aiOrchestrator });
+let firewallAllowlistStore: FirewallAllowlistStore | null = null;
+let firewallInterceptController: FirewallInterceptController | null = null;
 const dropPreflightScanner = new DropPreflightScanner({ pasteGuard });
 const originBridge = new OriginBridge();
 const targetInspector = new TargetInspector({
@@ -428,6 +441,100 @@ function getAuditLog(): AuditLog {
     auditLog = new AuditLog({ filePath });
   }
   return auditLog;
+}
+
+function getFirewallAllowlistStore(): FirewallAllowlistStore {
+  if (!firewallAllowlistStore) {
+    const filePath =
+      process.env.VITEST === 'true'
+        ? path.join(os.tmpdir(), `void-test-firewall-allowlist-${process.pid}-${randomUUID()}.json`)
+        : path.join(app.getPath('userData'), FIREWALL_ALLOWLIST_FILENAME);
+    firewallAllowlistStore = new FirewallAllowlistStore({ filePath });
+  }
+  return firewallAllowlistStore;
+}
+
+function broadcastFirewallInterceptChanged(intercept: FirewallInterceptView | null): void {
+  const targets = [firewallInterceptWindow, dashboardWindow];
+  for (const win of targets) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('firewall:intercept-changed', intercept);
+    }
+  }
+  if (intercept && process.env.VITEST !== 'true') {
+    void showFirewallInterceptWindow();
+  }
+}
+
+async function showFirewallInterceptWindow(): Promise<void> {
+  if (!firewallInterceptWindow || firewallInterceptWindow.isDestroyed()) {
+    const useDevServer = await checkDevServer();
+    createFirewallInterceptWindow(useDevServer);
+  }
+  if (!firewallInterceptWindow || firewallInterceptWindow.isDestroyed()) return;
+  firewallInterceptWindow.setContentProtection(true);
+  centerWindowOnCursorDisplay(firewallInterceptWindow);
+  firewallInterceptWindow.show();
+  firewallInterceptWindow.focus();
+}
+
+function getFirewallInterceptController(): FirewallInterceptController {
+  if (!firewallInterceptController) {
+    firewallInterceptController = new FirewallInterceptController({
+      allowlistStore: getFirewallAllowlistStore(),
+      auditLog: getAuditLog(),
+      onChanged: broadcastFirewallInterceptChanged,
+    });
+  }
+  return firewallInterceptController;
+}
+
+function createFirewallInterceptWindow(useDevServer: boolean) {
+  const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
+  firewallInterceptWindow = new BrowserWindow({
+    width: 560,
+    height: 460,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    show: false,
+    skipTaskbar: false,
+    transparent: true,
+    title: 'Void Privacy Firewall',
+    icon: nativeImage.createFromPath(iconPath),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  applyWindowSecurityGuards(firewallInterceptWindow, useDevServer);
+  // Enforce screen-capture protection unconditionally on Firewall Intercept window.
+  firewallInterceptWindow.setContentProtection(true);
+
+  const devServerUrl = 'http://localhost:5173/?mode=firewall-intercept';
+  const localFilePath = `file://${path.resolve(__dirname, '../../dist/index.html')}?mode=firewall-intercept`;
+  if (useDevServer && !app.isPackaged) {
+    firewallInterceptWindow.loadURL(devServerUrl);
+  } else {
+    firewallInterceptWindow.loadURL(localFilePath);
+  }
+
+  firewallInterceptWindow.on('close', (e) => {
+    const active = firewallInterceptController?.getActiveIntercept();
+    if (active) {
+      void firewallInterceptController?.resolveIntercept(active.sessionId, 'cancel');
+    }
+    if (!(app as any).isQuitting && process.env.E2E_TEST !== 'true') {
+      e.preventDefault();
+      firewallInterceptWindow?.hide();
+    }
+    return false;
+  });
 }
 
 function recordAuditEvent(input: AuditLogInput): void {
@@ -1155,6 +1262,10 @@ function updateContentProtection() {
   if (pinentryWindow && !pinentryWindow.isDestroyed()) {
     // Gatekeeper always enforces screen-capture protection unconditionally.
     pinentryWindow.setContentProtection(true);
+  }
+  if (firewallInterceptWindow && !firewallInterceptWindow.isDestroyed()) {
+    // Firewall Intercept window always enforces screen-capture protection unconditionally.
+    firewallInterceptWindow.setContentProtection(true);
   }
 }
 
@@ -2002,8 +2113,12 @@ function handleSecurityLockOrSuspend() {
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
   pasteGuard.purge();
+  firewallInterceptController?.clear();
   dropPreflightScanner.purge();
   vaultRegistry.purgeAllVolatileState();
+  if (firewallInterceptWindow && !firewallInterceptWindow.isDestroyed() && firewallInterceptWindow.isVisible()) {
+    firewallInterceptWindow.hide();
+  }
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
   }
@@ -2055,6 +2170,8 @@ function buildRendererAccessContext(event?: Electron.IpcMainInvokeEvent): Access
     caller = 'pwgen';
   } else if (win && win === pinentryWindow) {
     caller = 'gatekeeper';
+  } else if (win && win === firewallInterceptWindow) {
+    caller = 'firewall-intercept';
   }
   const frameTrusted = isTrustedRendererFrameUrl(event.senderFrame?.url);
   return {
@@ -4984,6 +5101,51 @@ function setupIpcHandlers() {
     return pasteGuard.getStatus();
   });
 
+  ipcMain.handle('firewall:get-intercept', async () => {
+    return getFirewallInterceptController().getActiveIntercept();
+  });
+
+  ipcMain.handle('firewall:resolve-intercept', async (_, sessionId: string, action: FirewallInterceptAction) => {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return {
+        ok: false,
+        sessionId: String(sessionId ?? ''),
+        action,
+        decision: 'cancelled',
+        error: 'Invalid intercept sessionId.',
+      };
+    }
+    if (!VALID_FIREWALL_INTERCEPT_ACTIONS.has(action)) {
+      return {
+        ok: false,
+        sessionId,
+        action,
+        decision: 'cancelled',
+        error: 'Unsupported intercept action.',
+      };
+    }
+    const result = await getFirewallInterceptController().resolveIntercept(sessionId, action);
+    if (result.ok && firewallInterceptWindow && !firewallInterceptWindow.isDestroyed()) {
+      if (!getFirewallInterceptController().getActiveIntercept()) {
+        firewallInterceptWindow.hide();
+      }
+    }
+    return result;
+  });
+
+  ipcMain.handle('firewall:allowlist-list', async () => {
+    return getFirewallAllowlistStore().list();
+  });
+
+  ipcMain.handle('firewall:allowlist-remove', async (_, ruleId: string) => {
+    if (typeof ruleId !== 'string' || !ruleId.trim()) return false;
+    return getFirewallAllowlistStore().remove(ruleId);
+  });
+
+  ipcMain.handle('firewall:allowlist-clear', async () => {
+    return getFirewallAllowlistStore().clear();
+  });
+
   ipcMain.handle('firewall:destination-status', async () => {
     return targetInspector.getPermissionStatus();
   });
@@ -5473,6 +5635,7 @@ app.on('before-quit', () => {
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
+  firewallInterceptController?.clear();
   dropPreflightScanner.purge();
   originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
@@ -5487,6 +5650,7 @@ app.on('will-quit', () => {
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
+  firewallInterceptController?.clear();
   dropPreflightScanner.purge();
   originBridge.clear();
   vaultRegistry.purgeAllVolatileState();

@@ -201,4 +201,64 @@ describe('AuditLogView Component', () => {
     expect(window.audit!.verify).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/Hash chain verified across 3 entries/i)).toBeInTheDocument();
   });
+
+  it('renders firewall intercept event and decision badges clearly', async () => {
+    const firewallEntries: AuditLogEntry[] = [
+      {
+        timestamp: '2026-12-24T21:00:00.000Z',
+        eventId: 'evt-fw-1',
+        prevHash: '0'.repeat(64),
+        entryHash: '1'.repeat(64),
+        eventType: 'firewall_intercept',
+        caller: { id: 'privacy-firewall', verified: true },
+        targetHandle: 'void://work/openai',
+        decision: 'redacted',
+        touchVerified: false,
+      },
+      {
+        timestamp: '2026-12-24T21:01:00.000Z',
+        eventId: 'evt-fw-2',
+        prevHash: '1'.repeat(64),
+        entryHash: '2'.repeat(64),
+        eventType: 'firewall_intercept',
+        caller: { id: 'privacy-firewall', verified: true },
+        targetHandle: 'void://work/stripe',
+        decision: 'swapped',
+        touchVerified: false,
+      },
+      {
+        timestamp: '2026-12-24T21:02:00.000Z',
+        eventId: 'evt-fw-3',
+        prevHash: '2'.repeat(64),
+        entryHash: '3'.repeat(64),
+        eventType: 'firewall_intercept',
+        caller: { id: 'privacy-firewall', verified: true },
+        targetHandle: 'firewall://https://chatgpt.com',
+        decision: 'allowed_once',
+        touchVerified: false,
+      },
+      {
+        timestamp: '2026-12-24T21:03:00.000Z',
+        eventId: 'evt-fw-4',
+        prevHash: '3'.repeat(64),
+        entryHash: '4'.repeat(64),
+        eventType: 'firewall_intercept',
+        caller: { id: 'privacy-firewall', verified: true },
+        targetHandle: 'void://work/slack',
+        decision: 'allowlisted',
+        touchVerified: false,
+      },
+    ];
+    vi.mocked(window.audit!.query).mockResolvedValue(firewallEntries);
+
+    await act(async () => {
+      render(<AuditLogView />);
+    });
+
+    expect(screen.getAllByText('Firewall Intercept').length).toBeGreaterThanOrEqual(4);
+    expect(screen.getAllByText('Redacted').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Swapped Handle').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Allowed Once').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Allowlisted').length).toBeGreaterThanOrEqual(1);
+  });
 });

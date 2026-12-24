@@ -6,6 +6,7 @@ import Dashboard from './components/Dashboard';
 import PwgenPopup from './components/PwgenPopup';
 import PinentryPopup from './components/PinentryPopup';
 import GatekeeperPopup from './components/GatekeeperPopup';
+import FirewallInterceptCard from './components/FirewallInterceptCard';
 import UpdateSplash from './components/UpdateSplash';
 import { AppConfig } from '../main/config';
 import {
@@ -20,6 +21,10 @@ import {
 
 export default function App() {
   const [route, setRoute] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const mode = new URLSearchParams(window.location.search).get('mode');
+      if (mode === 'firewall-intercept') return 'firewall-intercept';
+    }
     const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
     if (hash.includes('splash')) return 'splash';
     if (hash.includes('quick-create')) return 'quick-create';
@@ -27,6 +32,7 @@ export default function App() {
     if (hash.includes('pwgen')) return 'pwgen';
     if (hash.includes('gatekeeper')) return 'gatekeeper';
     if (hash.includes('pinentry')) return 'pinentry';
+    if (hash.includes('firewall-intercept')) return 'firewall-intercept';
     return 'dashboard';
   });
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -34,6 +40,11 @@ export default function App() {
   // Hash-based router
   useEffect(() => {
     const handleHashChange = () => {
+      const mode = new URLSearchParams(window.location.search).get('mode');
+      if (mode === 'firewall-intercept') {
+        setRoute('firewall-intercept');
+        return;
+      }
       const hash = window.location.hash || '';
       if (hash.includes('splash')) {
         setRoute('splash');
@@ -47,6 +58,8 @@ export default function App() {
         setRoute('gatekeeper');
       } else if (hash.includes('pinentry')) {
         setRoute('pinentry');
+      } else if (hash.includes('firewall-intercept')) {
+        setRoute('firewall-intercept');
       } else {
         setRoute('dashboard');
       }
@@ -141,6 +154,7 @@ export default function App() {
       route === 'pwgen' ||
       route === 'pinentry' ||
       route === 'gatekeeper' ||
+      route === 'firewall-intercept' ||
       route === 'splash'
     ) {
       body.style.backgroundColor = 'transparent';
@@ -265,6 +279,8 @@ export default function App() {
         <PwgenPopup config={config} />
       ) : route === 'gatekeeper' ? (
         <GatekeeperPopup config={config} />
+      ) : route === 'firewall-intercept' ? (
+        <FirewallInterceptCard onDismiss={() => window.close()} />
       ) : route === 'pinentry' ? (
         <PinentryPopup config={config} />
       ) : (

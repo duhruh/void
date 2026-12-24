@@ -57,6 +57,12 @@ import type {
   AiStreamEvent,
 } from '../main/core/ai/types';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
+import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
+import type {
+  FirewallInterceptAction,
+  FirewallInterceptResolveResult,
+  FirewallInterceptView,
+} from '../main/firewall/interceptController';
 import type {
   DropPreflightRedactionResult,
   DropPreflightResult,
@@ -399,6 +405,15 @@ declare global {
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;
+      getIntercept?(): Promise<FirewallInterceptView | null>;
+      resolveIntercept?(
+        sessionId: string,
+        action: FirewallInterceptAction
+      ): Promise<FirewallInterceptResolveResult>;
+      listAllowlist?(): Promise<FirewallAllowlistRule[]>;
+      removeAllowlistRule?(ruleId: string): Promise<boolean>;
+      clearAllowlist?(): Promise<number>;
+      onInterceptChanged?(callback: (intercept: FirewallInterceptView | null) => void): () => void;
       getDestinationStatus(): Promise<DestinationPermissionStatus>;
       getContext(): Promise<LocalContextSnapshot>;
       reportOrigin(
