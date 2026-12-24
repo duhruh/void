@@ -232,4 +232,21 @@ describe('Obsidian & Spectral Light CSS tokens (src/renderer/index.css)', () => 
       expect(indexCss).toContain(cls);
     }
   });
+
+  it('defines semantic 3-pane surface tokens for both themes and removes hardcoded light overlays from Dashboard', () => {
+    for (const token of ['--color-pane-folders', '--color-pane-list', '--color-pane-detail']) {
+      expect(indexCss).toContain(token);
+    }
+    const dashboardPath = path.resolve(__dirname, '../components/Dashboard.tsx');
+    const dashboardSrc = fs.readFileSync(dashboardPath, 'utf8');
+    expect(dashboardSrc).not.toContain('rgba(254, 247, 255');
+    expect(dashboardSrc).toContain('var(--color-pane-folders)');
+    expect(dashboardSrc).toContain('var(--color-pane-list)');
+    expect(dashboardSrc).toContain('var(--color-pane-detail)');
+
+    const devViewPath = path.resolve(__dirname, '../components/DeveloperView.tsx');
+    const devViewSrc = fs.readFileSync(devViewPath, 'utf8');
+    expect(devViewSrc).not.toContain('rgba(254, 247, 255');
+    expect(devViewSrc).toContain('var(--color-pane-folders)');
+  });
 });
