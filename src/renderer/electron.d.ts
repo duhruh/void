@@ -63,6 +63,10 @@ import type {
   SemanticIndexStatus,
 } from '../main/core/ai/semanticIndexManager';
 import type {
+  MicroModelProgressEvent,
+  MicroModelStatus,
+} from '../main/core/ai/modelDownloader';
+import type {
   BrokerPolicy,
   CreateVaultOptions,
   DetachedSignature,
@@ -365,6 +369,14 @@ declare global {
       ): Promise<{ streamId: string }>;
       cancelStream(streamId: string): Promise<boolean>;
       onStreamEvent(callback: (event: AiStreamEvent) => void): () => void;
+      getMicroStatus?(modelId?: string): Promise<MicroModelStatus>;
+      downloadMicroModel?(modelId?: string): Promise<MicroModelStatus>;
+      cancelMicroDownload?(modelId?: string): Promise<boolean>;
+      importLocalMicroModel?(localPath?: string, modelId?: string): Promise<MicroModelStatus>;
+      removeMicroModel?(
+        modelId?: string
+      ): Promise<{ removed: boolean; status: MicroModelStatus }>;
+      onMicroProgress?(callback: (event: MicroModelProgressEvent) => void): () => void;
       getIndexStatus?(vaultId?: string): Promise<SemanticIndexStatus>;
       searchIndex?(
         query: string,

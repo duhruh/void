@@ -41,6 +41,7 @@ import {
   validateIceServers,
 } from '../utils/voidDropSignaling';
 import SecurityPostureCard from './SecurityPostureCard';
+import EmbeddedMicroSettingsCard from './EmbeddedMicroSettingsCard';
 import AiIntelligenceSettingsPanel from './AiIntelligenceSettingsPanel';
 import { VoidLockup } from './motion';
 
@@ -1045,6 +1046,12 @@ export default function SettingsView({
                 open={true}
                 onUpgradeToAgePq={onUpgradeToAgePq}
                 onOpenIdentityManager={onOpenIdentityManager}
+              />
+
+              <EmbeddedMicroSettingsCard
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                isDarkMode={isDarkMode}
               />
 
               <AiIntelligenceSettingsPanel
