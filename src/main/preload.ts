@@ -57,6 +57,7 @@ import type {
   AiStatusSnapshot,
   AiStreamEvent,
 } from './core/ai/types';
+import type { FirewallStatusSnapshot } from './firewall/types';
 import type { DetectedLocalRuntime } from './core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -779,4 +780,8 @@ contextBridge.exposeInMainWorld('ai', {
       ipcRenderer.removeListener('ai:index-progress', listener);
     };
   },
+});
+
+contextBridge.exposeInMainWorld('firewall', {
+  getStatus: (): Promise<FirewallStatusSnapshot> => ipcRenderer.invoke('firewall:status'),
 });

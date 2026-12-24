@@ -166,6 +166,7 @@ import {
   LocalRuntimeProvider,
   detectLocalRuntimes,
 } from './core/ai/localRuntimeProvider';
+import { PasteGuard } from './firewall';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -284,6 +285,7 @@ let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
+const pasteGuard = new PasteGuard({ aiOrchestrator });
 let microModelDownloader: ModelDownloader | null = null;
 let embeddedMicroProvider: EmbeddedMicroProvider | null = null;
 const activeMicroDownloads = new Map<string, AbortController>();
@@ -1976,6 +1978,7 @@ function handleSecurityLockOrSuspend() {
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  pasteGuard.purge();
   vaultRegistry.purgeAllVolatileState();
   if (quickAccessWindow && !quickAccessWindow.isDestroyed() && quickAccessWindow.isVisible()) {
     quickAccessWindow.hide();
@@ -4920,6 +4923,10 @@ function setupIpcHandlers() {
       return semanticIndexManager.getStatus(targetVaultId);
     }
   );
+
+  ipcMain.handle('firewall:status', async () => {
+    return pasteGuard.getStatus();
+  });
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
@@ -5395,6 +5402,7 @@ app.on('before-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  pasteGuard.purge();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
@@ -5405,6 +5413,7 @@ app.on('will-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  pasteGuard.purge();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
