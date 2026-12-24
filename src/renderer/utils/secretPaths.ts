@@ -74,6 +74,61 @@ export function extractAllDirectories(secrets: string[]): string[] {
 }
 
 /**
+ * Return all proper ancestor directory paths for a given relative folder path
+ * (e.g. 'a/b/c' -> ['a', 'a/b'], 'a' -> []).
+ */
+export function getAncestorFolders(folder: string): string[] {
+  const normalized = normalizeSecretPath(folder);
+  if (!normalized) return [];
+  const parts = normalized.split('/');
+  const ancestors: string[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    ancestors.push(parts.slice(0, i).join('/'));
+  }
+  return ancestors;
+}
+
+/**
+ * Given a list of relative folder paths, return the set of folders that have
+ * at least one descendant folder in the list.
+ */
+export function getParentFolders(folders: string[]): Set<string> {
+  const known = new Set(folders);
+  const parents = new Set<string>();
+  for (const folder of folders) {
+    for (const ancestor of getAncestorFolders(folder)) {
+      if (known.has(ancestor)) {
+        parents.add(ancestor);
+      }
+    }
+  }
+  return parents;
+}
+
+/**
+ * Filter folders for display in the Pane 1 navigation tree.
+ * When a search query is active, collapsed state is ignored so matching nested folders are revealed.
+ */
+export function filterVisibleFolders(
+  folders: string[],
+  collapsedFolders: ReadonlySet<string>,
+  query: string
+): string[] {
+  const q = query.trim().toLowerCase();
+  if (q) {
+    return folders.filter((f) => f.toLowerCase().includes(q));
+  }
+  return folders.filter((folder) => {
+    for (const ancestor of getAncestorFolders(folder)) {
+      if (collapsedFolders.has(ancestor)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/**
  * Translate a Pane 1 folder key ('root' or relative folder path) to a full gopass path
  * considering the currently selected store/mount.
  */

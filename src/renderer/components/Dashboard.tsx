@@ -46,12 +46,17 @@ import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 import DriveFileMoveIcon from '@mui/icons-material/DriveFileMoveOutlined';
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutlineOutlined';
 import CloseIcon from '@mui/icons-material/CloseOutlined';
+import UnfoldLessIcon from '@mui/icons-material/UnfoldLessOutlined';
+import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
 import MoveSecretDialog, { MoveDialogMode, MoveDialogConfirmMeta } from './MoveSecretDialog';
 import {
   extractAllDirectories,
+  filterVisibleFolders,
+  getAncestorFolders,
+  getParentFolders,
   normalizeSecretPath,
   planSecretsMoveToDirectory,
   resolveFullFolderPath,
@@ -119,6 +124,45 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [folderQuery, setFolderQuery] = useState('');
   const [secretQuery, setSecretQuery] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const COLLAPSED_FOLDERS_STORAGE_KEY = 'void-collapsed-folders';
+  const [collapsedByStore, setCollapsedByStore] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem('void-collapsed-folders');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, string[]>;
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return {};
+  });
+  const dragExpandTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragExpandFolderRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_FOLDERS_STORAGE_KEY, JSON.stringify(collapsedByStore));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [collapsedByStore]);
+
+  const clearDragExpandTimer = () => {
+    if (dragExpandTimerRef.current) {
+      clearTimeout(dragExpandTimerRef.current);
+      dragExpandTimerRef.current = null;
+    }
+    dragExpandFolderRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      clearDragExpandTimer();
+    };
+  }, []);
 
   // Mounts/Stores State
   const [mounts, setMounts] = useState<Array<{ alias: string; path: string; isRoot: boolean }>>([]);
@@ -833,7 +877,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   }, [secrets, selectedStore, mounts, dataSourceVault]);
 
   // Compute folder tree structure
-  const folders = useMemo(() => {
+  const allStoreFolders = useMemo(() => {
     const set = new Set<string>();
     secretsInStore.forEach((pathStr) => {
       let prefix = '';
@@ -855,13 +899,68 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       }
     });
 
-    const list = Array.from(set);
-    if (!folderQuery) return list.sort();
+    return Array.from(set).sort();
+  }, [secretsInStore, selectedStore]);
 
-    return list
-      .filter((f) => f.toLowerCase().includes(folderQuery.toLowerCase()))
-      .sort();
-  }, [secretsInStore, selectedStore, folderQuery]);
+  const collapsedFolders = useMemo(
+    () => new Set(collapsedByStore[selectedStore] || []),
+    [collapsedByStore, selectedStore]
+  );
+
+  const parentFolders = useMemo(
+    () => getParentFolders(allStoreFolders),
+    [allStoreFolders]
+  );
+
+  const folders = useMemo(
+    () => filterVisibleFolders(allStoreFolders, collapsedFolders, folderQuery),
+    [allStoreFolders, collapsedFolders, folderQuery]
+  );
+
+  const allParentsCollapsed = useMemo(
+    () =>
+      parentFolders.size > 0 &&
+      Array.from(parentFolders).every((f) => collapsedFolders.has(f)),
+    [parentFolders, collapsedFolders]
+  );
+
+  const toggleFolderCollapsed = (folderKey: string) => {
+    setCollapsedByStore((prev) => {
+      const current = new Set(prev[selectedStore] || []);
+      if (current.has(folderKey)) {
+        current.delete(folderKey);
+      } else {
+        current.add(folderKey);
+      }
+      return { ...prev, [selectedStore]: Array.from(current) };
+    });
+  };
+
+  const expandFolderKey = (folderKey: string) => {
+    setCollapsedByStore((prev) => {
+      const list = prev[selectedStore] || [];
+      if (!list.includes(folderKey)) return prev;
+      return { ...prev, [selectedStore]: list.filter((f) => f !== folderKey) };
+    });
+  };
+
+  const expandAncestorsOf = (folderKey: string) => {
+    const ancestors = getAncestorFolders(folderKey);
+    if (ancestors.length === 0) return;
+    setCollapsedByStore((prev) => {
+      const list = prev[selectedStore] || [];
+      const next = list.filter((f) => !ancestors.includes(f));
+      if (next.length === list.length) return prev;
+      return { ...prev, [selectedStore]: next };
+    });
+  };
+
+  const handleToggleAllFolders = () => {
+    setCollapsedByStore((prev) => ({
+      ...prev,
+      [selectedStore]: allParentsCollapsed ? [] : Array.from(parentFolders),
+    }));
+  };
 
   // Compute secrets inside chosen folder
   const secretsInFolder = useMemo(() => {
@@ -1090,19 +1189,35 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
       if (
         options?.renamedFolderFrom &&
-        options?.renamedFolderTo !== undefined &&
-        selectedFolder
+        options?.renamedFolderTo !== undefined
       ) {
-        const currentFull = resolveFullFolderPath(selectedFolder, selectedStore);
-        if (
-          currentFull === options.renamedFolderFrom ||
-          currentFull.startsWith(`${options.renamedFolderFrom}/`)
-        ) {
-          const updatedFull =
-            currentFull === options.renamedFolderFrom
-              ? options.renamedFolderTo
-              : `${options.renamedFolderTo}${currentFull.slice(options.renamedFolderFrom.length)}`;
-          setSelectedFolder(toRelativeFolderPath(updatedFull, selectedStore));
+        const oldRel = toRelativeFolderPath(options.renamedFolderFrom, selectedStore);
+        const newRel = toRelativeFolderPath(options.renamedFolderTo, selectedStore);
+        if (oldRel) {
+          setCollapsedByStore((prev) => {
+            const list = prev[selectedStore] || [];
+            const filtered = list.filter(
+              (f) => f !== oldRel && !f.startsWith(`${oldRel}/`)
+            );
+            if (filtered.length === list.length) return prev;
+            return { ...prev, [selectedStore]: filtered };
+          });
+        }
+        if (newRel && newRel !== 'root') {
+          expandAncestorsOf(newRel);
+        }
+        if (selectedFolder) {
+          const currentFull = resolveFullFolderPath(selectedFolder, selectedStore);
+          if (
+            currentFull === options.renamedFolderFrom ||
+            currentFull.startsWith(`${options.renamedFolderFrom}/`)
+          ) {
+            const updatedFull =
+              currentFull === options.renamedFolderFrom
+                ? options.renamedFolderTo
+                : `${options.renamedFolderTo}${currentFull.slice(options.renamedFolderFrom.length)}`;
+            setSelectedFolder(toRelativeFolderPath(updatedFull, selectedStore));
+          }
         }
       } else if (selectedFolder && selectedFolder !== 'root' && moved.length > 0) {
         const currentFull = resolveFullFolderPath(selectedFolder, selectedStore);
@@ -1473,16 +1588,34 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     if (dropTargetFolder !== folderKey) {
       setDropTargetFolder(folderKey);
     }
+    if (
+      folderKey !== 'root' &&
+      parentFolders.has(folderKey) &&
+      collapsedFolders.has(folderKey) &&
+      dragExpandFolderRef.current !== folderKey
+    ) {
+      clearDragExpandTimer();
+      dragExpandFolderRef.current = folderKey;
+      dragExpandTimerRef.current = setTimeout(() => {
+        expandFolderKey(folderKey);
+        dragExpandTimerRef.current = null;
+        dragExpandFolderRef.current = null;
+      }, 550);
+    }
   };
 
   const handleFolderDragLeave = (folderKey: string) => {
     if (dropTargetFolder === folderKey) {
       setDropTargetFolder(null);
     }
+    if (dragExpandFolderRef.current === folderKey) {
+      clearDragExpandTimer();
+    }
   };
 
   const handleFolderDrop = async (e: React.DragEvent, folderKey: string) => {
     e.preventDefault();
+    clearDragExpandTimer();
     setDropTargetFolder(null);
     setDraggedSecrets([]);
     if (isReadOnlyVault) return;
@@ -2198,7 +2331,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Box>
         )}
 
-        <Box sx={{ padding: '0 16px 12px 16px' }}>
+        <Box sx={{ padding: '0 16px 12px 16px', display: 'flex', gap: 0.75, alignItems: 'center' }}>
           <TextField
             size="small"
             fullWidth
@@ -2213,6 +2346,27 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               ),
             }}
           />
+          <Tooltip title={allParentsCollapsed ? 'Expand all folders' : 'Collapse all folders'}>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={allParentsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
+                disabled={parentFolders.size === 0}
+                onClick={handleToggleAllFolders}
+                sx={{
+                  border: '1px solid var(--color-surface-variant)',
+                  borderRadius: '8px',
+                  p: '6px',
+                }}
+              >
+                {allParentsCollapsed ? (
+                  <UnfoldMoreIcon fontSize="small" />
+                ) : (
+                  <UnfoldLessIcon fontSize="small" />
+                )}
+              </IconButton>
+            </span>
+          </Tooltip>
         </Box>
 
         <Divider />
@@ -2283,7 +2437,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             const isSelected = selectedFolder === folder;
             const isDropTarget = dropTargetFolder === folder;
             const displayName = folder.split('/').pop();
-            const indent = folder.split('/').length * 8;
+            const depth = folder.split('/').length - 1;
+            const hasChildren = parentFolders.has(folder);
+            const isCollapsed = !folderQuery.trim() && collapsedFolders.has(folder);
             const fullFolderPath = resolveFullFolderPath(folder, selectedStore);
             const isGopassStore = !dataSourceVault || dataSourceVault.kind === 'gopass';
             const isMountRoot =
@@ -2294,6 +2450,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 key={folder}
                 className={`nav-tree-item ${isSelected ? 'selected' : ''}`}
                 onClick={() => setSelectedFolder(isSelected ? null : folder)}
+                onDoubleClick={() => {
+                  if (hasChildren) {
+                    toggleFolderCollapsed(folder);
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setFolderContextMenu({
@@ -2307,7 +2468,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 onDragLeave={() => handleFolderDragLeave(folder)}
                 onDrop={(e) => handleFolderDrop(e, folder)}
                 sx={{
-                  pl: `${indent + 12}px`,
+                  pl: `${depth * 14 + 8}px`,
                   pr: '6px',
                   backgroundColor: isDropTarget
                     ? 'var(--color-primary-container)'
@@ -2331,8 +2492,41 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                   },
                 }}
               >
-                <ListItemIcon sx={{ minWidth: '32px', color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)' }}>
-                  {isSelected ? <OpenFolderIcon fontSize="small" /> : <FolderIcon fontSize="small" />}
+                {hasChildren ? (
+                  <IconButton
+                    size="small"
+                    aria-label={isCollapsed ? `Expand ${displayName}` : `Collapse ${displayName}`}
+                    aria-expanded={!isCollapsed}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFolderCollapsed(folder);
+                    }}
+                    sx={{
+                      p: '2px',
+                      mr: 0.25,
+                      width: 20,
+                      height: 20,
+                      color: 'var(--color-outline)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <ChevronRightIcon
+                      sx={{
+                        fontSize: '16px',
+                        transform: isCollapsed ? 'rotate(0deg)' : 'rotate(90deg)',
+                        transition: 'transform 150ms ease',
+                      }}
+                    />
+                  </IconButton>
+                ) : (
+                  <Box sx={{ width: 20, mr: 0.25, flexShrink: 0 }} />
+                )}
+                <ListItemIcon sx={{ minWidth: '28px', color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)' }}>
+                  {isSelected || (hasChildren && !isCollapsed) ? (
+                    <OpenFolderIcon fontSize="small" />
+                  ) : (
+                    <FolderIcon fontSize="small" />
+                  )}
                 </ListItemIcon>
                 <ListItemText
                   primary={displayName}
@@ -2393,7 +2587,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                   <Typography variant="caption" color="text.secondary" sx={{ fontSize: '10px' }}>/</Typography>
                   <Typography 
                     variant="caption" 
-                    onClick={() => setSelectedFolder(folderPath)}
+                    onClick={() => {
+                      expandAncestorsOf(folderPath);
+                      setSelectedFolder(folderPath);
+                    }}
                     sx={{ 
                       cursor: 'pointer', 
                       color: 'var(--color-primary)',
@@ -2519,6 +2716,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     e.dataTransfer.effectAllowed = 'move';
                   }}
                   onDragEnd={() => {
+                    clearDragExpandTimer();
                     setDraggedSecrets([]);
                     setDropTargetFolder(null);
                   }}
@@ -3771,6 +3969,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           },
         }}
       >
+        {folderContextMenu && parentFolders.has(folderContextMenu.folderKey) && (
+          <MenuItem
+            onClick={() => {
+              const key = folderContextMenu.folderKey;
+              setFolderContextMenu(null);
+              toggleFolderCollapsed(key);
+            }}
+            sx={{ fontSize: '13px', py: 1, px: 2 }}
+          >
+            {collapsedFolders.has(folderContextMenu.folderKey) ? 'Expand Folder' : 'Collapse Folder'}
+          </MenuItem>
+        )}
         <MenuItem
           disabled={Boolean(
             isReadOnlyVault ||

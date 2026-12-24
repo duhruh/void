@@ -9,6 +9,9 @@ import {
   validateSecretPath,
   planFolderMove,
   planSecretsMoveToDirectory,
+  getAncestorFolders,
+  getParentFolders,
+  filterVisibleFolders,
 } from './secretPaths';
 
 describe('secretPaths utilities', () => {
@@ -195,6 +198,65 @@ describe('secretPaths utilities', () => {
       );
       expect(plan.valid).toBe(true);
       expect(plan.conflicts).toEqual(['personal/banking/chase']);
+    });
+  });
+
+  describe('folder tree collapse helpers', () => {
+    const folders = [
+      'personal',
+      'personal/banking',
+      'personal/banking/cards',
+      'personal/entertainment',
+      'work',
+      'work/infra',
+      'standalone',
+    ];
+
+    it('getAncestorFolders returns ordered proper ancestors', () => {
+      expect(getAncestorFolders('personal/banking/cards')).toEqual([
+        'personal',
+        'personal/banking',
+      ]);
+      expect(getAncestorFolders('personal')).toEqual([]);
+      expect(getAncestorFolders('')).toEqual([]);
+    });
+
+    it('getParentFolders identifies only folders with descendant folders', () => {
+      const parents = getParentFolders(folders);
+      expect(Array.from(parents).sort()).toEqual([
+        'personal',
+        'personal/banking',
+        'work',
+      ]);
+      expect(parents.has('standalone')).toBe(false);
+      expect(parents.has('personal/entertainment')).toBe(false);
+      expect(parents.has('personal/banking/cards')).toBe(false);
+    });
+
+    it('filterVisibleFolders hides descendants of collapsed folders and reveals on search', () => {
+      const collapsed = new Set(['personal']);
+      expect(filterVisibleFolders(folders, collapsed, '')).toEqual([
+        'personal',
+        'work',
+        'work/infra',
+        'standalone',
+      ]);
+
+      // Collapsing a nested parent hides only its deeper children
+      const nestedCollapsed = new Set(['personal/banking']);
+      expect(filterVisibleFolders(folders, nestedCollapsed, '')).toEqual([
+        'personal',
+        'personal/banking',
+        'personal/entertainment',
+        'work',
+        'work/infra',
+        'standalone',
+      ]);
+
+      // Active search reveals matches inside collapsed branches
+      expect(filterVisibleFolders(folders, collapsed, 'card')).toEqual([
+        'personal/banking/cards',
+      ]);
     });
   });
 });
