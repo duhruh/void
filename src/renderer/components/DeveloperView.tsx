@@ -201,10 +201,10 @@ export default function DeveloperView({
         sx={{
           width: '240px',
           flexShrink: 0,
-          borderRight: '1px solid var(--color-surface-variant)',
+          borderRight: '1px solid var(--specular-edge)',
           display: 'flex',
           flexDirection: 'column',
-          backgroundColor: isDarkMode ? 'rgba(30, 27, 36, 0.4)' : 'rgba(254, 247, 255, 0.4)',
+          backgroundColor: 'var(--color-pane-folders)',
         }}
       >
         <Box sx={{ p: '16px 16px 12px 16px', display: 'flex', flexDirection: 'column', gap: 0.75 }}>

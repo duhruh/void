@@ -2255,10 +2255,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       <Box
         sx={{
           width: '260px',
-          borderRight: '1px solid var(--color-surface-variant)',
+          borderRight: '1px solid var(--specular-edge)',
           display: 'flex',
           flexDirection: 'column',
-          backgroundColor: 'rgba(254, 247, 255, 0.4)',
+          backgroundColor: 'var(--color-pane-folders)',
         }}
       >
         <Box sx={{ padding: '16px 16px 8px 16px', display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -2577,10 +2577,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       <Box
         sx={{
           width: '280px',
-          borderRight: '1px solid var(--color-surface-variant)',
+          borderRight: '1px solid var(--specular-edge)',
           display: 'flex',
           flexDirection: 'column',
-          backgroundColor: 'rgba(254, 247, 255, 0.2)',
+          backgroundColor: 'var(--color-pane-list)',
         }}
       >
         <Box sx={{ px: 2, pt: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -2834,7 +2834,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       </Box>
 
       {/* PANE 3: Detailed Editor (Right Pane) */}
-      <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', backgroundColor: 'var(--color-surface)', minWidth: 0 }}>
+      <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', backgroundColor: 'var(--color-pane-detail)', minWidth: 0 }}>
         
         {/* Editor Header */}
         <Box sx={{ padding: '16px 24px', display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--color-surface-variant)' }}>

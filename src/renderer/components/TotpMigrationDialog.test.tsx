@@ -231,4 +231,33 @@ describe('TotpMigrationDialog state persistence across live-code ticks', () => {
     );
     expect(onImported).toHaveBeenCalledTimes(1);
   });
+
+  it('closes cleanly via Close button, while webcam scanning is active, and on Escape', async () => {
+    const onClose = vi.fn();
+    render(
+      <TotpMigrationDialog
+        open
+        onClose={onClose}
+        secrets={secrets}
+        onImported={vi.fn()}
+      />
+    );
+
+    // Close button
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Toggle webcam scanning on, then close cleanly without throwing ReferenceError
+    const scanBtn = screen.getByRole('button', { name: /Scan with Webcam/i });
+    fireEvent.click(scanBtn);
+    expect(screen.getByRole('button', { name: /Stop Webcam/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /Scan with Webcam/i })).toBeInTheDocument();
+
+    // Escape key on dialog
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
 });

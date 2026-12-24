@@ -559,7 +559,6 @@ export default function TotpMigrationDialog({
   };
 
   const handleClose = () => {
-    stopCamera();
     setScanning(false);
     onClose();
   };
