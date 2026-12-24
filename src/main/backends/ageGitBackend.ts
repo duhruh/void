@@ -431,6 +431,70 @@ export class AgeGitBackend implements VaultBackend {
     }
   }
 
+  async move(
+    fromId: string,
+    toPath: string,
+    _ctx: AccessContext = {},
+    options?: { force?: boolean }
+  ): Promise<void> {
+    const fromNorm = this.sanitizeLogicalId(fromId);
+    const toNorm = this.sanitizeLogicalId(toPath);
+
+    const fromEntryPath = await this.resolveSafePath(`${fromNorm}.age`);
+    const fromBinaryPath = await this.resolveSafePath(`${fromNorm}.bin.age`);
+    const toEntryPath = await this.resolveSafePath(`${toNorm}.age`);
+    const toBinaryPath = await this.resolveSafePath(`${toNorm}.bin.age`);
+
+    const exists = async (filePath: string): Promise<boolean> => {
+      try {
+        await this.fsDeps.stat(filePath);
+        return true;
+      } catch (err) {
+        if (isErrnoCode(err, 'ENOENT')) {
+          return false;
+        }
+        throw err;
+      }
+    };
+
+    const fromEntryExists = await exists(fromEntryPath);
+    const fromBinaryExists = await exists(fromBinaryPath);
+    if (!fromEntryExists && !fromBinaryExists) {
+      throw new EntryNotFoundError(fromNorm, this.id);
+    }
+
+    if (fromNorm === toNorm) {
+      return;
+    }
+
+    const toEntryExists = await exists(toEntryPath);
+    const toBinaryExists = await exists(toBinaryPath);
+    if ((toEntryExists || toBinaryExists) && !options?.force) {
+      throw new VaultError(`Entry already exists at destination: ${toNorm}`, 'ENTRY_EXISTS');
+    }
+
+    await this.fsDeps.mkdir(path.dirname(toEntryPath), { recursive: true });
+
+    if (fromEntryExists) {
+      await this.fsDeps.rename(fromEntryPath, toEntryPath);
+    } else if (options?.force && toEntryExists) {
+      await this.fsDeps.unlink(toEntryPath);
+    }
+
+    if (fromBinaryExists) {
+      await this.fsDeps.rename(fromBinaryPath, toBinaryPath);
+    } else if (options?.force && toBinaryExists) {
+      await this.fsDeps.unlink(toBinaryPath);
+    }
+
+    if (this.autoCommit) {
+      const message = this.includePathsInCommitMessage
+        ? `Move ${fromNorm} to ${toNorm}`
+        : 'void: move entry';
+      await this.activeVcsAdapter.commit(this.repoPath, message);
+    }
+  }
+
   async readBinaryStream(id: string, ctx: AccessContext = {}): Promise<NodeJS.ReadableStream> {
     const logicalId = this.sanitizeLogicalId(id);
     const binaryPath = await this.resolveSafePath(`${logicalId}.bin.age`);

@@ -79,6 +79,9 @@ import {
   showSecret,
   insertSecret,
   deleteSecret,
+  moveSecret,
+  moveSecrets,
+  type MoveOperation,
   syncSecrets,
   setGopassPath,
   executeGopassBinary,
@@ -1991,6 +1994,49 @@ function setupIpcHandlers() {
     }
   });
 
+  ipcMain.handle('gopass:move', async (_, fromPath: string, toPath: string, force = false) => {
+    assertNonEmptyString(fromPath, 'fromPath');
+    assertNonEmptyString(toPath, 'toPath');
+    assertGopassStoreWritable(fromPath);
+    assertGopassStoreWritable(toPath);
+    await moveSecret(fromPath, toPath, Boolean(force));
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+      dashboardWindow.webContents.send('gopass:secrets-changed', toPath);
+    }
+    if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+      quickAccessWindow.webContents.send('gopass:secrets-changed', toPath);
+    }
+    if (currentConfig.gopass_core.auto_sync_on_write) {
+      syncSecrets().catch(err => console.error('Sync failed:', err));
+    }
+  });
+
+  ipcMain.handle('gopass:move-batch', async (_, moves: MoveOperation[], force = false) => {
+    if (!Array.isArray(moves)) {
+      throw new Error('moves must be an array.');
+    }
+    for (const op of moves) {
+      assertNonEmptyString(op?.from, 'move source');
+      assertNonEmptyString(op?.to, 'move destination');
+      assertGopassStoreWritable(op.from);
+      assertGopassStoreWritable(op.to);
+    }
+    const result = await moveSecrets(moves, Boolean(force));
+    if (result.moved.length > 0) {
+      const lastTarget = result.moved[result.moved.length - 1].to;
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('gopass:secrets-changed', lastTarget);
+      }
+      if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+        quickAccessWindow.webContents.send('gopass:secrets-changed', lastTarget);
+      }
+      if (currentConfig.gopass_core.auto_sync_on_write) {
+        syncSecrets().catch(err => console.error('Sync failed:', err));
+      }
+    }
+    return result;
+  });
+
   ipcMain.handle('gopass:sync', async () => {
     return syncSecrets();
   });
@@ -2895,6 +2941,55 @@ function setupIpcHandlers() {
     const ctx = buildRendererAccessContext(event);
     await vaultRegistry.deleteEntry(vaultId, id, ctx);
   });
+
+  ipcMain.handle(
+    'vault:move',
+    async (event, vaultId: string, fromId: string, toPath: string, force = false) => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      assertNonEmptyString(fromId, 'entry id');
+      assertNonEmptyString(toPath, 'destination path');
+      const ctx = buildRendererAccessContext(event);
+      await vaultRegistry.moveEntry(vaultId, fromId, toPath, ctx, { force: Boolean(force) });
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('gopass:secrets-changed', toPath);
+      }
+      if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+        quickAccessWindow.webContents.send('gopass:secrets-changed', toPath);
+      }
+      if (currentConfig.gopass_core.auto_sync_on_write) {
+        vaultRegistry.sync(vaultId).catch(err => console.error('Vault sync failed:', err));
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'vault:move-batch',
+    async (event, vaultId: string, moves: MoveOperation[], force = false) => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      if (!Array.isArray(moves)) {
+        throw new Error('moves must be an array.');
+      }
+      for (const op of moves) {
+        assertNonEmptyString(op?.from, 'move source');
+        assertNonEmptyString(op?.to, 'move destination');
+      }
+      const ctx = buildRendererAccessContext(event);
+      const result = await vaultRegistry.moveEntries(vaultId, moves, ctx, { force: Boolean(force) });
+      if (result.moved.length > 0) {
+        const lastTarget = result.moved[result.moved.length - 1].to;
+        if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+          dashboardWindow.webContents.send('gopass:secrets-changed', lastTarget);
+        }
+        if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+          quickAccessWindow.webContents.send('gopass:secrets-changed', lastTarget);
+        }
+        if (currentConfig.gopass_core.auto_sync_on_write) {
+          vaultRegistry.sync(vaultId).catch(err => console.error('Vault sync failed:', err));
+        }
+      }
+      return result;
+    }
+  );
 
   ipcMain.handle('vault:sync', async (_, vaultId?: string) => {
     assertOptionalString(vaultId, 'vaultId');

@@ -631,4 +631,68 @@ describe('AgeGitBackend', () => {
     backend.purgeVolatileState();
     expect(clearCacheSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('moves entries and binary attachments safely with collision guard, force overwrite, and path validation', async () => {
+    const repoPath = await makeTempRepo();
+    const crypto = makeMockCryptoProvider();
+    const vcs = makeMockVcsAdapter('jj');
+    const backend = new AgeGitBackend({
+      id: 'age-move',
+      repoPath,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      resolveIdentity: () => ({ id: '/keys/id.txt', label: 'id', provider: 'age' }),
+    });
+
+    await backend.put(
+      {
+        id: 'old/login',
+        path: 'old/login',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        secret: 's1',
+        metadata: { username: 'alice' },
+        body: 'note',
+      },
+      {}
+    );
+    await backend.writeBinaryStream('old/login', Readable.from([Buffer.from('bin-bytes')]), {});
+    await backend.put(
+      {
+        id: 'existing/target',
+        path: 'existing/target',
+        type: 'login',
+        tags: [],
+        updatedAt: 2,
+        brokerable: false,
+        secret: 's2',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+
+    // Reject path traversal
+    await expect(backend.move('old/login', '../escape', {})).rejects.toThrow(PolicyViolationError);
+    // Reject collision without force
+    await expect(backend.move('old/login', 'existing/target', {})).rejects.toThrow(/already exists/i);
+    // Reject missing source
+    await expect(backend.move('does/not/exist', 'new/dest', {})).rejects.toThrow(EntryNotFoundError);
+
+    // Move to new nested directory preserves entry & binary
+    await backend.move('old/login', 'new/dir/login', {});
+    expect((await backend.get('new/dir/login', {})).secret).toBe('s1');
+    const binStream = await backend.readBinaryStream('new/dir/login', {});
+    const chunks: Buffer[] = [];
+    for await (const c of binStream as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
+    expect(Buffer.concat(chunks).toString('utf8')).toBe('bin-bytes');
+    await expect(backend.get('old/login', {})).rejects.toThrow(EntryNotFoundError);
+
+    // Force overwrite replaces existing target
+    await backend.move('new/dir/login', 'existing/target', {}, { force: true });
+    expect((await backend.get('existing/target', {})).secret).toBe('s1');
+    expect(vcs.commit).toHaveBeenCalledWith(repoPath, 'void: move entry');
+  });
 });

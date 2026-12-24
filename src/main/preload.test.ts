@@ -71,6 +71,13 @@ describe('Preload Bridge', () => {
     await vaultExposed.deleteEntry('work', 'e1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:delete', 'work', 'e1');
 
+    await vaultExposed.moveEntry('work', 'e1', 'folder/e1', true);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:move', 'work', 'e1', 'folder/e1', true);
+
+    const vaultMoves = [{ from: 'e1', to: 'folder/e1' }];
+    await vaultExposed.moveEntries('work', vaultMoves, false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:move-batch', 'work', vaultMoves, false);
+
     await vaultExposed.sync();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:sync');
 
@@ -178,6 +185,15 @@ describe('Preload Bridge', () => {
     // Test deleteSecret
     await gopassExposed.deleteSecret('my/path');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:delete', 'my/path');
+
+    // Test moveSecret
+    await gopassExposed.moveSecret('old/path', 'new/path', true);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:move', 'old/path', 'new/path', true);
+
+    // Test moveSecrets
+    const gopassMoves = [{ from: 'a/1', to: 'b/1' }];
+    await gopassExposed.moveSecrets(gopassMoves, false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:move-batch', gopassMoves, false);
 
     // Test syncSecrets
     await gopassExposed.syncSecrets();
