@@ -48,6 +48,7 @@ import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutli
 import CloseIcon from '@mui/icons-material/CloseOutlined';
 import UnfoldLessIcon from '@mui/icons-material/UnfoldLessOutlined';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
+import CleaningServicesIcon from '@mui/icons-material/CleaningServicesOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
@@ -81,6 +82,7 @@ import DocQaDrawer, { type DocQaSelectableEntry } from './DocQaDrawer';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
+import VaultCleanupModal from './VaultCleanupModal';
 import type { MoveOperation, VaultDescriptor } from '../../main/core/types';
 import Chip from '@mui/material/Chip';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
@@ -185,6 +187,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   dataSourceVaultRef.current = dataSourceVault;
   const secretIdByPathRef = React.useRef<Record<string, string>>(secretIdByPath);
   secretIdByPathRef.current = secretIdByPath;
+  const [vaultCleanupOpen, setVaultCleanupOpen] = useState(false);
 
   // Binary/File State
   const [binaryBase64, setBinaryBase64] = useState<string | null>(null);
@@ -639,6 +642,38 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
     if (window.windowControl?.onDashboardAction) {
       const unsubscribeAction = window.windowControl.onDashboardAction((action) => {
+        if (action.action === 'intent') {
+          if (action.intent === 'share') {
+            setVoidDropPrefill({
+              id: Date.now(),
+              text: '',
+              name: action.entry || 'Void Drop',
+              quickPreset: true,
+            });
+            setActiveTab('drop');
+          } else if (action.intent === 'redact-drop') {
+            setVoidDropPrefill({
+              id: Date.now(),
+              text: '',
+              name: 'Redacted Drop',
+            });
+            setActiveTab('drop');
+          } else if (action.intent === 'audit') {
+            setActiveTab('audit');
+          } else if (action.intent === 'lease') {
+            if (configRef.current.developer?.enabled) {
+              setActiveTab('developer');
+            } else {
+              setActiveTab('vault');
+              if (action.handle) {
+                selectSecret(action.handle);
+              }
+            }
+          } else if (action.intent === 'ask') {
+            setActiveTab('vault');
+          }
+          return;
+        }
         setActiveTab('vault');
         if (action.action === 'edit') {
           selectSecret(action.path);
@@ -2433,6 +2468,25 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Tooltip>
         </Box>
 
+        <Box sx={{ px: 2, pb: 1.25 }}>
+          <Button
+            size="small"
+            fullWidth
+            variant="outlined"
+            startIcon={<CleaningServicesIcon fontSize="small" />}
+            disabled={!dataSourceVault && vaults.length === 0}
+            onClick={() => setVaultCleanupOpen(true)}
+            sx={{
+              textTransform: 'none',
+              borderRadius: '8px',
+              fontSize: '12px',
+              py: '4px',
+            }}
+          >
+            Vault Cleanup
+          </Button>
+        </Box>
+
         <Divider />
 
         <List sx={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
@@ -3618,6 +3672,24 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               : 'Migration complete. Original GPG vault preserved read-only.'
           );
         }}
+      />
+
+      {/* VAULT CLEANUP & TAXONOMY REFACTORING MODAL */}
+      <VaultCleanupModal
+        open={vaultCleanupOpen}
+        onClose={() => setVaultCleanupOpen(false)}
+        vaultId={
+          dataSourceVault?.id ??
+          (selectedStore !== 'all' ? selectedStore : vaults.find((v) => v.isDefault)?.id ?? vaults[0]?.id)
+        }
+        vaultAlias={
+          dataSourceVault?.alias ??
+          vaults.find((v) => v.id === selectedStore || v.isDefault)?.alias
+        }
+        onApplied={async () => {
+          await loadSecretsList(selectedStore);
+        }}
+        onNotify={(msg) => showToast(msg)}
       />
 
       {/* About Dialog */}

@@ -56,7 +56,9 @@ import type {
   AiRequestContext,
   AiStatusSnapshot,
   AiStreamEvent,
+  IngestedEntryDraft,
 } from './core/ai/types';
+import type { IngestApproveResult, IngestParseResult } from './core/ai/ingestionService';
 import type { FirewallStatusSnapshot } from './firewall/types';
 import type { FirewallAllowlistRule } from './firewall/allowlistStore';
 import type {
@@ -79,6 +81,14 @@ import type {
   SemanticIndexStatus,
 } from './core/ai/semanticIndexManager';
 import type { DocQaSessionSnapshot } from './core/ai/docQaService';
+import type { ParsedIntentCommand } from './core/ai/intentCommandParser';
+import type {
+  RefactorReceipt,
+  RollbackRefactorResult,
+  TaxonomyAnalyzeOptions,
+  TaxonomyOperation,
+  TaxonomyPlan,
+} from './core/ai/taxonomyService';
 import type {
   MicroModelProgressEvent,
   MicroModelStatus,
@@ -790,6 +800,20 @@ contextBridge.exposeInMainWorld('ai', {
     options !== undefined
       ? ipcRenderer.invoke('ai:index-search', query, options)
       : ipcRenderer.invoke('ai:index-search', query),
+  semanticSearch: (
+    query: string,
+    topK?: number,
+    vaultId?: string
+  ): Promise<SemanticIndexSearchResult[]> => {
+    const options: { vaultId?: string; topK?: number } = {};
+    if (topK !== undefined) options.topK = topK;
+    if (vaultId !== undefined) options.vaultId = vaultId;
+    return Object.keys(options).length > 0
+      ? ipcRenderer.invoke('ai:index-search', query, options)
+      : ipcRenderer.invoke('ai:index-search', query);
+  },
+  parseIntentCommand: (query: string): Promise<ParsedIntentCommand | null> =>
+    ipcRenderer.invoke('ai:parse-intent-command', query),
   rebuildIndex: (vaultId?: string): Promise<SemanticIndexStatus> =>
     vaultId !== undefined
       ? ipcRenderer.invoke('ai:index-rebuild', vaultId)
@@ -811,6 +835,42 @@ contextBridge.exposeInMainWorld('ai', {
     ipcRenderer.invoke('ai:doc-qa-cancel-stream', streamId),
   docQaCloseSession: (sessionId: string): Promise<boolean> =>
     ipcRenderer.invoke('ai:doc-qa-close-session', sessionId),
+  taxonomyAnalyze: (
+    vaultId?: string,
+    options?: TaxonomyAnalyzeOptions
+  ): Promise<TaxonomyPlan> =>
+    options !== undefined
+      ? ipcRenderer.invoke('ai:taxonomy-analyze', vaultId, options)
+      : vaultId !== undefined
+        ? ipcRenderer.invoke('ai:taxonomy-analyze', vaultId)
+        : ipcRenderer.invoke('ai:taxonomy-analyze'),
+  taxonomyApply: (
+    vaultId: string,
+    operations: TaxonomyOperation[]
+  ): Promise<RefactorReceipt> => ipcRenderer.invoke('ai:taxonomy-apply', vaultId, operations),
+  taxonomyRollback: (
+    vaultId: string,
+    refactorId: string
+  ): Promise<RollbackRefactorResult> =>
+    ipcRenderer.invoke('ai:taxonomy-rollback', vaultId, refactorId),
+  taxonomyGetLastRefactor: (vaultId?: string): Promise<RefactorReceipt | null> =>
+    vaultId !== undefined
+      ? ipcRenderer.invoke('ai:taxonomy-last-refactor', vaultId)
+      : ipcRenderer.invoke('ai:taxonomy-last-refactor'),
+  ingestParse: (
+    rawText: string,
+    existingPaths?: string[],
+    vaultId?: string
+  ): Promise<IngestParseResult> =>
+    ipcRenderer.invoke('ai:ingest-parse', rawText, existingPaths, vaultId),
+  ingestApprove: (
+    sessionId: string,
+    editedDraft: IngestedEntryDraft,
+    vaultId?: string
+  ): Promise<IngestApproveResult> =>
+    ipcRenderer.invoke('ai:ingest-approve', sessionId, editedDraft, vaultId),
+  ingestCancel: (sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:ingest-cancel', sessionId),
 });
 
 contextBridge.exposeInMainWorld('firewall', {

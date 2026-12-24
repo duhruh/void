@@ -143,20 +143,33 @@ import {
   AiSecurityError,
   DocQaService,
   EmbeddedMicroProvider,
+  IngestionService,
   ModelDownloader,
   SemanticIndexManager,
+  TaxonomyService,
+  buildNonSecretEmbeddingText,
   getDefaultMicroModel,
   getDefaultModelsDir,
   getMicroModelById,
+  parseIntentCommand,
   type AiCapability,
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
+  type IngestApproveResult,
+  type IngestParseResult,
+  type IngestedEntryDraft,
   type MicroModelProgressEvent,
   type NonSecretIndexEntry,
+  type ParsedIntentCommand,
+  type RefactorReceipt,
+  type RollbackRefactorResult,
   type SemanticIndexProgressEvent,
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
+  type TaxonomyAnalyzeOptions,
+  type TaxonomyOperation,
+  type TaxonomyPlan,
 } from './core/ai';
 import {
   CloudKeyStore,
@@ -227,6 +240,7 @@ import {
 import type { VoidDropSenderSignatureLayer } from './voidDropEnvelope';
 import {
   createVcsSyncAdapter,
+  detectVcsAdapter,
   GitSyncAdapter,
   isJjInstalled,
   JjSyncAdapter,
@@ -305,6 +319,7 @@ let auditLog: AuditLog | null = null;
 let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
+const ingestionService = new IngestionService({ aiOrchestrator });
 const pasteGuard = new PasteGuard({ aiOrchestrator });
 let firewallAllowlistStore: FirewallAllowlistStore | null = null;
 let firewallInterceptController: FirewallInterceptController | null = null;
@@ -438,6 +453,24 @@ const docQaService = new DocQaService({
         userInitiated: true,
       }),
   },
+});
+
+function getTaxonomyReceiptFilePath(vaultId: string): string {
+  const safeId = vaultId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const baseDir =
+    process.env.VITEST === 'true'
+      ? path.join(os.tmpdir(), `void-test-taxonomy-receipts-${process.pid}`)
+      : path.join(app.getPath('userData'), 'taxonomy-receipts');
+  return path.join(baseDir, `${safeId}.json`);
+}
+
+const taxonomyService = new TaxonomyService({
+  getVaultBackend: (vaultId) => vaultRegistry.get(vaultId),
+  getVaultRepoPath: (vaultId) => resolveVaultConfigForIndex(vaultId)?.path,
+  getVcsAdapter: async (_vaultId, repoPath) => detectVcsAdapter(repoPath),
+  aiOrchestrator,
+  semanticIndexManager,
+  getReceiptFilePath: (vaultId) => getTaxonomyReceiptFilePath(vaultId),
 });
 
 function getBrokerPolicyStore(): BrokerPolicyStore {
@@ -2131,6 +2164,7 @@ function handleSecurityLockOrSuspend() {
   leaseManager.purgeAll();
   aiOrchestrator.clearVolatileState();
   docQaService.purgeAll();
+  ingestionService.purgeAll();
   semanticIndexManager.purge();
   pasteGuard.purge();
   firewallInterceptController?.clear();
@@ -5093,6 +5127,16 @@ function setupIpcHandlers() {
   );
 
   ipcMain.handle(
+    'ai:parse-intent-command',
+    async (_, query: string): Promise<ParsedIntentCommand | null> => {
+      if (typeof query !== 'string') {
+        return null;
+      }
+      return parseIntentCommand(query);
+    }
+  );
+
+  ipcMain.handle(
     'ai:index-rebuild',
     async (_, vaultId?: string): Promise<SemanticIndexStatus> => {
       const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
@@ -5175,6 +5219,145 @@ function setupIpcHandlers() {
   ipcMain.handle('ai:doc-qa-close-session', async (_, sessionId: string) => {
     assertNonEmptyString(sessionId, 'sessionId');
     return docQaService.closeSession(sessionId);
+  });
+
+  ipcMain.handle(
+    'ai:taxonomy-analyze',
+    async (_, vaultId?: string, options?: TaxonomyAnalyzeOptions): Promise<TaxonomyPlan> => {
+      if (vaultId !== undefined) {
+        assertNonEmptyString(vaultId, 'vaultId');
+      }
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No vault is available to analyze.');
+      }
+      return taxonomyService.analyze(targetVaultId, options);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-apply',
+    async (_, vaultId: string, operations: TaxonomyOperation[]): Promise<RefactorReceipt> => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      if (!Array.isArray(operations)) {
+        throw new Error('operations must be an array.');
+      }
+      return taxonomyService.applyRefactor(vaultId, operations);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-rollback',
+    async (_, vaultId: string, refactorId: string): Promise<RollbackRefactorResult> => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      assertNonEmptyString(refactorId, 'refactorId');
+      return taxonomyService.rollbackRefactor(vaultId, refactorId);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:taxonomy-last-refactor',
+    async (_, vaultId?: string): Promise<RefactorReceipt | null> => {
+      if (vaultId !== undefined) {
+        assertNonEmptyString(vaultId, 'vaultId');
+      }
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        return null;
+      }
+      return taxonomyService.getLastRefactor(targetVaultId);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:ingest-parse',
+    async (
+      _,
+      rawText: string,
+      existingPaths?: string[],
+      vaultId?: string
+    ): Promise<IngestParseResult> => {
+      assertNonEmptyString(rawText, 'rawText');
+      assertOptionalString(vaultId, 'vaultId');
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      let resolvedPaths: string[] = Array.isArray(existingPaths)
+        ? existingPaths.filter((p): p is string => typeof p === 'string')
+        : [];
+      if (resolvedPaths.length === 0 && targetVaultId) {
+        try {
+          const summaries = await vaultRegistry.listEntries(targetVaultId);
+          resolvedPaths = summaries.map((s) => s.path || s.id);
+        } catch {
+          resolvedPaths = [];
+        }
+      }
+      return ingestionService.parse(rawText, resolvedPaths, targetVaultId);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:ingest-approve',
+    async (
+      event,
+      sessionId: string,
+      editedDraft: IngestedEntryDraft,
+      vaultId?: string
+    ): Promise<IngestApproveResult> => {
+      assertNonEmptyString(sessionId, 'sessionId');
+      assertOptionalString(vaultId, 'vaultId');
+      const ctx = buildRendererAccessContext(event);
+      return ingestionService.approve(sessionId, editedDraft, async (entry, sessionVaultId) => {
+        const targetVaultId = vaultId ?? sessionVaultId ?? vaultRegistry.getDefault()?.id;
+        if (!targetVaultId) {
+          throw new Error('No active vault is available to save the ingested entry.');
+        }
+        await vaultRegistry.putEntry(targetVaultId, entry, ctx);
+
+        if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+          dashboardWindow.webContents.send('gopass:secrets-changed', entry.path);
+        }
+        if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+          quickAccessWindow.webContents.send('gopass:secrets-changed', entry.path);
+        }
+
+        // Best-effort encrypted semantic index update (strictly non-secret metadata only)
+        try {
+          const nonSecretText = buildNonSecretEmbeddingText(entry);
+          if (nonSecretText) {
+            const [vector] = await aiOrchestrator.embed([nonSecretText], {
+              tier: 1,
+              capability: 'embed',
+              allowCloud: false,
+            });
+            if (vector && vector.length > 0) {
+              const status = semanticIndexManager.getStatus(targetVaultId);
+              if (!status.loadedVaultIds.includes(targetVaultId)) {
+                await semanticIndexManager.load(targetVaultId);
+              }
+              await semanticIndexManager.upsert(entry.id, nonSecretText, vector);
+              await semanticIndexManager.persistEncrypted();
+            }
+          }
+        } catch (err) {
+          console.warn('Semantic index update skipped after ingestion:', err);
+        }
+
+        // Trigger VCS sync when configured on vault or globally
+        const vc = resolveVaultConfigForIndex(targetVaultId);
+        if (vc?.autoSyncOnWrite || currentConfig.gopass_core.auto_sync_on_write) {
+          vaultRegistry
+            .sync(targetVaultId)
+            .catch((err) => console.error('Vault sync failed after ingestion:', err));
+        }
+      });
+    }
+  );
+
+  ipcMain.handle('ai:ingest-cancel', async (_, sessionId: string): Promise<boolean> => {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return false;
+    }
+    return ingestionService.cancel(sessionId);
   });
 
   ipcMain.handle('firewall:status', async () => {
@@ -5713,6 +5896,7 @@ app.on('before-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   docQaService.purgeAll();
+  ingestionService.purgeAll();
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();
@@ -5729,6 +5913,7 @@ app.on('will-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   docQaService.purgeAll();
+  ingestionService.purgeAll();
   semanticIndexManager.purge();
   clipboardWatcher.stop();
   pasteGuard.purge();

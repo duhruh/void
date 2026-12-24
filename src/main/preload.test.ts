@@ -692,6 +692,38 @@ describe('Preload Bridge', () => {
     expect(ipcRenderer.on).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
     unsub();
     expect(ipcRenderer.removeListener).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
+
+    await aiExposed.taxonomyAnalyze('vault-main');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-analyze', 'vault-main');
+
+    await aiExposed.taxonomyAnalyze('vault-main', { allowCloud: true });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-analyze', 'vault-main', {
+      allowCloud: true,
+    });
+
+    await aiExposed.taxonomyApply('vault-main', []);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-apply', 'vault-main', []);
+
+    await aiExposed.taxonomyRollback('vault-main', 'ref-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-rollback', 'vault-main', 'ref-1');
+
+    await aiExposed.taxonomyGetLastRefactor('vault-main');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-last-refactor', 'vault-main');
+
+    await aiExposed.semanticSearch('austin staging postgres');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:index-search', 'austin staging postgres');
+
+    await aiExposed.semanticSearch('home router wifi', 5, 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:index-search', 'home router wifi', {
+      topK: 5,
+      vaultId: 'vault-1',
+    });
+
+    await aiExposed.parseIntentCommand('/share work/aws for 1h signed');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(
+      'ai:parse-intent-command',
+      '/share work/aws for 1h signed'
+    );
   });
 
   it('should route window.firewall methods to ipcRenderer.invoke', async () => {

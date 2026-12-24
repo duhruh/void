@@ -198,11 +198,23 @@ export async function extractPdfTextInMemory(
   const workingCopy = new Uint8Array(pdfBytes.byteLength);
   workingCopy.set(pdfBytes);
 
-  // Dynamic import works from CommonJS dist-electron output for ESM pdfjs-dist/legacy/build/pdf.mjs.
-  const dynamicImport = new Function('specifier', 'return import(specifier)') as (
-    specifier: string
-  ) => Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')>;
-  const pdfjs = await dynamicImport('pdfjs-dist/legacy/build/pdf.mjs');
+  // Prefer standard dynamic import (works natively under Vitest/Node 20+), falling back
+  // to indirect import() when running inside CommonJS dist-electron output (ERR_REQUIRE_ESM).
+  type PdfJsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
+  let pdfjs: PdfJsModule;
+  try {
+    pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as PdfJsModule;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ERR_REQUIRE_ESM' || code === 'ERR_REQUIRE_ASYNC_MODULE') {
+      const dynamicImport = new Function('specifier', 'return import(specifier)') as (
+        specifier: string
+      ) => Promise<unknown>;
+      pdfjs = (await dynamicImport('pdfjs-dist/legacy/build/pdf.mjs')) as PdfJsModule;
+    } else {
+      throw err;
+    }
+  }
 
   let loadingTask: ReturnType<typeof pdfjs.getDocument> | null = null;
   let pdfDoc: Awaited<ReturnType<typeof pdfjs.getDocument>['promise']> | null = null;

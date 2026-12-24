@@ -9,10 +9,45 @@ export interface QuickCreateDraft {
   metadata?: Record<string, string>;
 }
 
+export type DashboardIntentAction =
+  | {
+      action: 'intent';
+      intent: 'share';
+      entry?: string;
+      duration?: string;
+      durationSeconds?: number;
+      signed?: boolean;
+    }
+  | {
+      action: 'intent';
+      intent: 'lease';
+      handle?: string;
+      agent?: string;
+      duration?: string;
+      durationSeconds?: number;
+    }
+  | {
+      action: 'intent';
+      intent: 'audit';
+      filter?: string;
+      today?: boolean;
+    }
+  | {
+      action: 'intent';
+      intent: 'redact-drop';
+      preflightScan: true;
+    }
+  | {
+      action: 'intent';
+      intent: 'ask';
+      query?: string;
+    };
+
 export type DashboardAction =
   | { action: 'create'; draft?: QuickCreateDraft }
   | { action: 'edit'; path: string }
-  | { action: 'ask'; path: string; vaultId?: string };
+  | { action: 'ask'; path: string; vaultId?: string }
+  | DashboardIntentAction;
 
 export type QuickAccessCommand =
   | {
