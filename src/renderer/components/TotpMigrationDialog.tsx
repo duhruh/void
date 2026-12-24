@@ -48,8 +48,12 @@ interface ImportCandidate {
   uri: string;
   config: TotpConfig;
   action: ImportAction;
-  targetPath: string;
-  liveCode: string;
+  attachPath: string | null;
+  createPath: string;
+}
+
+interface LiveCodeEntry {
+  formattedCode: string;
   remainingSeconds: number;
 }
 
@@ -60,29 +64,88 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, '') || 'account';
 }
 
-function suggestMatchingSecret(secrets: string[], config: TotpConfig): string | null {
-  const issuer = config.issuer?.toLowerCase().trim() || '';
+function getCandidateTargetPath(c: ImportCandidate): string {
+  return c.action === 'attach' ? (c.attachPath || '').trim() : c.createPath.trim();
+}
+
+/**
+ * Suggests the best matching existing vault secret path for an imported TOTP entry.
+ * When an issuer is present, an issuer/domain match is REQUIRED so an unrelated domain
+ * sharing the user's email (e.g. `aaa.com/user@example.com`) never outscores the real
+ * service secret (e.g. `amazon.com/default`).
+ */
+export function suggestMatchingSecret(secrets: string[], config: TotpConfig): string | null {
+  const rawIssuer = config.issuer?.toLowerCase().trim() || '';
   const account = config.account?.toLowerCase().trim() || '';
-  if (!issuer && !account) return null;
+  if (!rawIssuer && !account) return null;
+
+  const normalizedIssuer = rawIssuer.replace(/^https?:\/\//, '').replace(/^www\./, '');
+  const issuerStem = normalizedIssuer.split('.')[0].replace(/[^a-z0-9]+/g, '');
+  const issuerTokens = normalizedIssuer
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
 
   let best: string | null = null;
   let bestScore = 0;
 
   for (const s of secrets) {
     const lower = s.toLowerCase();
+    const segments = lower.split('/').filter(Boolean);
     let score = 0;
-    if (issuer && lower.includes(issuer)) score += 3;
-    if (account) {
-      if (lower.includes(account)) score += 4;
-      const localPart = account.split('@')[0];
-      if (localPart && localPart.length >= 3 && lower.includes(localPart)) score += 2;
+
+    if (rawIssuer.length >= 2) {
+      let issuerMatched = false;
+
+      // Strongest signal: exact segment or domain host match (e.g. "amazon" or "amazon.com")
+      const hasExactSegment = segments.some((seg) => {
+        if (seg === normalizedIssuer || seg === issuerStem) return true;
+        if (issuerStem.length >= 3 && (seg.startsWith(`${issuerStem}.`) || seg.startsWith(`${issuerStem}-`))) {
+          return true;
+        }
+        return false;
+      });
+
+      if (hasExactSegment) {
+        score += 10;
+        issuerMatched = true;
+      } else if (lower.includes(normalizedIssuer)) {
+        score += 6;
+        issuerMatched = true;
+      } else if (issuerStem.length >= 3 && lower.includes(issuerStem)) {
+        score += 6;
+        issuerMatched = true;
+      } else if (issuerTokens.length > 0 && issuerTokens.every((tok) => lower.includes(tok))) {
+        score += 5;
+        issuerMatched = true;
+      }
+
+      // Never match an unrelated service solely because the email/account matches
+      if (!issuerMatched) {
+        continue;
+      }
+
+      // Use account/email strictly as a tie-breaker among issuer matches
+      if (account) {
+        if (lower.includes(account)) {
+          score += 3;
+        } else {
+          const localPart = account.split('@')[0];
+          if (localPart && localPart.length >= 3 && lower.includes(localPart)) {
+            score += 1;
+          }
+        }
+      }
+    } else if (account && lower.includes(account)) {
+      score += 4;
     }
+
     if (score > bestScore) {
       bestScore = score;
       best = s;
     }
   }
-  return bestScore >= 3 ? best : null;
+
+  return bestScore > 0 ? best : null;
 }
 
 export default function TotpMigrationDialog({
@@ -100,6 +163,10 @@ export default function TotpMigrationDialog({
   const [importUriInput, setImportUriInput] = useState('');
   const [importError, setImportError] = useState('');
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
+  const [liveCodes, setLiveCodes] = useState<Record<string, LiveCodeEntry>>({});
+  const candidatesRef = useRef<ImportCandidate[]>([]);
+  candidatesRef.current = candidates;
+  const ingestUriRef = useRef<(raw: string) => Promise<void>>(async () => {});
   const [skippedHotp, setSkippedHotp] = useState<Array<{ name: string; issuer: string }>>([]);
   const [scannedBatches, setScannedBatches] = useState<Map<string, Set<number>>>(new Map());
   const [batchProgressText, setBatchProgressText] = useState('');
@@ -170,7 +237,7 @@ export default function TotpMigrationDialog({
           if (!videoRef.current || !canvasRef.current) return;
           const decoded = decodeQrFromVideoFrame(videoRef.current, canvasRef.current);
           if (decoded) {
-            void ingestUri(decoded);
+            void ingestUriRef.current(decoded);
           }
         }, 300);
       } catch (err: any) {
@@ -188,24 +255,35 @@ export default function TotpMigrationDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, tab, scanning, stopCamera]);
 
-  // Refresh live codes for decoded import candidates
+  const candidateIdsKey = useMemo(() => candidates.map((c) => c.id).join(','), [candidates]);
+
+  // Refresh live codes in a separate state map so the 1s tick never overwrites user edits in `candidates`.
   useEffect(() => {
-    if (!open || candidates.length === 0 || !window.totp?.generate) return;
+    if (!open || !candidateIdsKey || !window.totp?.generate) return;
 
     let cancelled = false;
     const tick = async () => {
-      const updated = await Promise.all(
-        candidates.map(async (c) => {
+      const snapshot = candidatesRef.current;
+      const entries = await Promise.all(
+        snapshot.map(async (c) => {
           try {
             const res = await window.totp.generate(c.uri);
-            return { ...c, liveCode: res.formattedCode, remainingSeconds: res.remainingSeconds };
+            return [c.id, { formattedCode: res.formattedCode, remainingSeconds: res.remainingSeconds }] as const;
           } catch {
-            return c;
+            return null;
           }
         })
       );
       if (!cancelled) {
-        setCandidates(updated);
+        setLiveCodes((prev) => {
+          const next = { ...prev };
+          for (const item of entries) {
+            if (item) {
+              next[item[0]] = item[1];
+            }
+          }
+          return next;
+        });
       }
     };
 
@@ -217,7 +295,7 @@ export default function TotpMigrationDialog({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [open, candidates.length]);
+  }, [open, candidateIdsKey]);
 
   const ingestUri = useCallback(
     async (raw: string) => {
@@ -264,33 +342,36 @@ export default function TotpMigrationDialog({
             setSkippedHotp((prev) => [...prev, ...batch.skippedHotp]);
           }
 
+          const initialLiveUpdates: Record<string, LiveCodeEntry> = {};
           const newCandidates: ImportCandidate[] = await Promise.all(
             batch.entries.map(async (entry, idx) => {
+              const id = `${entry.config.secret}-${Date.now()}-${idx}`;
               const matched = suggestMatchingSecret(secrets, entry.config);
               const defaultPath = `totp/${slugify(entry.config.issuer || 'service')}/${slugify(
                 entry.config.account || `account-${idx + 1}`
               )}`;
-              let liveCode = '------';
+              let formattedCode = '------';
               let remainingSeconds = 30;
               try {
                 const res = await window.totp.generate(entry.uri);
-                liveCode = res.formattedCode;
+                formattedCode = res.formattedCode;
                 remainingSeconds = res.remainingSeconds;
               } catch {
                 // ignore
               }
+              initialLiveUpdates[id] = { formattedCode, remainingSeconds };
               return {
-                id: `${entry.config.secret}-${Date.now()}-${idx}`,
+                id,
                 uri: entry.uri,
                 config: entry.config,
                 action: matched ? 'attach' : 'create',
-                targetPath: matched || defaultPath,
-                liveCode,
-                remainingSeconds,
+                attachPath: matched,
+                createPath: defaultPath,
               };
             })
           );
 
+          setLiveCodes((prev) => ({ ...prev, ...initialLiveUpdates }));
           setCandidates((prev) => {
             const existingSecrets = new Set(prev.map((c) => c.config.secret));
             const unique = newCandidates.filter((c) => !existingSecrets.has(c.config.secret));
@@ -304,19 +385,23 @@ export default function TotpMigrationDialog({
           const matched = suggestMatchingSecret(secrets, cfg);
           const defaultPath = `totp/${slugify(cfg.issuer || 'service')}/${slugify(cfg.account || 'account')}`;
           const res = await window.totp.generate(canonical);
+          const id = `${cfg.secret}-${Date.now()}`;
           setScanning(false);
+          setLiveCodes((prev) => ({
+            ...prev,
+            [id]: { formattedCode: res.formattedCode, remainingSeconds: res.remainingSeconds },
+          }));
           setCandidates((prev) => {
             if (prev.some((c) => c.config.secret === cfg.secret)) return prev;
             return [
               ...prev,
               {
-                id: `${cfg.secret}-${Date.now()}`,
+                id,
                 uri: canonical,
                 config: cfg,
                 action: matched ? 'attach' : 'create',
-                targetPath: matched || defaultPath,
-                liveCode: res.formattedCode,
-                remainingSeconds: res.remainingSeconds,
+                attachPath: matched,
+                createPath: defaultPath,
               },
             ];
           });
@@ -328,6 +413,8 @@ export default function TotpMigrationDialog({
     },
     [secrets]
   );
+
+  ingestUriRef.current = ingestUri;
 
   const handleImageBlob = async (blob: Blob) => {
     setDecodingQr(true);
@@ -375,14 +462,14 @@ export default function TotpMigrationDialog({
   const handleCommitImport = async () => {
     const useVaultApi = Boolean(activeVault && activeVault.kind !== 'gopass' && window.vault?.putEntry);
     if (!useVaultApi && !window.gopass) return;
-    const active = candidates.filter((c) => c.action !== 'skip' && c.targetPath.trim());
+    const active = candidates.filter((c) => c.action !== 'skip' && getCandidateTargetPath(c));
     if (active.length === 0) return;
 
     setImporting(true);
     setImportError('');
     try {
       for (const item of active) {
-        const path = item.targetPath.trim();
+        const path = getCandidateTargetPath(item);
         if (useVaultApi && activeVault && window.vault?.putEntry && window.vault?.getEntry) {
           if (item.action === 'attach') {
             const entryId = secretIdByPath?.[path] || path;
@@ -433,6 +520,7 @@ export default function TotpMigrationDialog({
       await onImported();
       setImportSuccess(`Imported ${active.length} TOTP ${active.length === 1 ? 'account' : 'accounts'}.`);
       setCandidates([]);
+      setLiveCodes({});
       setScannedBatches(new Map());
       setBatchProgressText('');
     } catch (err: any) {
@@ -614,6 +702,7 @@ export default function TotpMigrationDialog({
                     setScannedBatches(new Map());
                     setBatchProgressText('');
                     setCandidates([]);
+                    setLiveCodes({});
                     setSkippedHotp([]);
                   }}
                   sx={{ textTransform: 'none' }}
@@ -704,7 +793,9 @@ export default function TotpMigrationDialog({
                       </Box>
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
                         <Chip
-                          label={`${cand.liveCode} (${cand.remainingSeconds}s)`}
+                          label={`${liveCodes[cand.id]?.formattedCode || '------'} (${
+                            liveCodes[cand.id]?.remainingSeconds ?? 30
+                          }s)`}
                           size="small"
                           sx={{ fontFamily: 'monospace', fontWeight: 700 }}
                         />
@@ -733,10 +824,10 @@ export default function TotpMigrationDialog({
                         <Autocomplete
                           size="small"
                           options={secrets}
-                          value={cand.targetPath || null}
+                          value={cand.attachPath}
                           onChange={(_, val) => {
                             setCandidates((prev) =>
-                              prev.map((c) => (c.id === cand.id ? { ...c, targetPath: val || '' } : c))
+                              prev.map((c) => (c.id === cand.id ? { ...c, attachPath: val || null } : c))
                             );
                           }}
                           renderInput={(params) => <TextField {...params} label="Existing secret path" />}
@@ -748,11 +839,11 @@ export default function TotpMigrationDialog({
                         <TextField
                           size="small"
                           label="New secret path"
-                          value={cand.targetPath}
+                          value={cand.createPath}
                           onChange={(e) => {
                             const val = e.target.value;
                             setCandidates((prev) =>
-                              prev.map((c) => (c.id === cand.id ? { ...c, targetPath: val } : c))
+                              prev.map((c) => (c.id === cand.id ? { ...c, createPath: val } : c))
                             );
                           }}
                           sx={{ flex: 1, minWidth: 220 }}
@@ -914,7 +1005,7 @@ export default function TotpMigrationDialog({
 
       <DialogActions>
         <Button onClick={handleClose}>Close</Button>
-        {tab === 'import' && candidates.some((c) => c.action !== 'skip') && (
+        {tab === 'import' && candidates.some((c) => c.action !== 'skip' && getCandidateTargetPath(c)) && (
           <Button
             variant="contained"
             disabled={importing}
@@ -922,7 +1013,7 @@ export default function TotpMigrationDialog({
             startIcon={importing ? <CircularProgress size={16} color="inherit" /> : undefined}
             sx={{ textTransform: 'none' }}
           >
-            Import Selected ({candidates.filter((c) => c.action !== 'skip').length})
+            Import Selected ({candidates.filter((c) => c.action !== 'skip' && getCandidateTargetPath(c)).length})
           </Button>
         )}
       </DialogActions>
