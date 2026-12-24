@@ -56,7 +56,9 @@ import type {
   AiRequestContext,
   AiStatusSnapshot,
   AiStreamEvent,
+  IngestedEntryDraft,
 } from './core/ai/types';
+import type { IngestApproveResult, IngestParseResult } from './core/ai/ingestionService';
 import type { FirewallStatusSnapshot } from './firewall/types';
 import type { FirewallAllowlistRule } from './firewall/allowlistStore';
 import type {
@@ -78,6 +80,7 @@ import type {
   SemanticIndexSearchResult,
   SemanticIndexStatus,
 } from './core/ai/semanticIndexManager';
+import type { ParsedIntentCommand } from './core/ai/intentCommandParser';
 import type {
   RefactorReceipt,
   RollbackRefactorResult,
@@ -796,6 +799,20 @@ contextBridge.exposeInMainWorld('ai', {
     options !== undefined
       ? ipcRenderer.invoke('ai:index-search', query, options)
       : ipcRenderer.invoke('ai:index-search', query),
+  semanticSearch: (
+    query: string,
+    topK?: number,
+    vaultId?: string
+  ): Promise<SemanticIndexSearchResult[]> => {
+    const options: { vaultId?: string; topK?: number } = {};
+    if (topK !== undefined) options.topK = topK;
+    if (vaultId !== undefined) options.vaultId = vaultId;
+    return Object.keys(options).length > 0
+      ? ipcRenderer.invoke('ai:index-search', query, options)
+      : ipcRenderer.invoke('ai:index-search', query);
+  },
+  parseIntentCommand: (query: string): Promise<ParsedIntentCommand | null> =>
+    ipcRenderer.invoke('ai:parse-intent-command', query),
   rebuildIndex: (vaultId?: string): Promise<SemanticIndexStatus> =>
     vaultId !== undefined
       ? ipcRenderer.invoke('ai:index-rebuild', vaultId)
@@ -829,6 +846,20 @@ contextBridge.exposeInMainWorld('ai', {
     vaultId !== undefined
       ? ipcRenderer.invoke('ai:taxonomy-last-refactor', vaultId)
       : ipcRenderer.invoke('ai:taxonomy-last-refactor'),
+  ingestParse: (
+    rawText: string,
+    existingPaths?: string[],
+    vaultId?: string
+  ): Promise<IngestParseResult> =>
+    ipcRenderer.invoke('ai:ingest-parse', rawText, existingPaths, vaultId),
+  ingestApprove: (
+    sessionId: string,
+    editedDraft: IngestedEntryDraft,
+    vaultId?: string
+  ): Promise<IngestApproveResult> =>
+    ipcRenderer.invoke('ai:ingest-approve', sessionId, editedDraft, vaultId),
+  ingestCancel: (sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke('ai:ingest-cancel', sessionId),
 });
 
 contextBridge.exposeInMainWorld('firewall', {

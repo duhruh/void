@@ -33,6 +33,7 @@ import type {
 import type { UpdateStatus } from '../main/updater';
 import type { FileTokenInfo } from '../main/fileTokenStore';
 import type { QuickCreateDraft, DashboardAction } from './utils/quickCreate';
+import type { ParsedIntentCommand } from '../main/core/ai/intentCommandParser';
 import type { SecretField } from '../main/clipboardSecurity';
 import type {
   AuditChainVerificationResult,
@@ -55,6 +56,7 @@ import type {
   AiRequestContext,
   AiStatusSnapshot,
   AiStreamEvent,
+  IngestedEntryDraft,
 } from '../main/core/ai/types';
 import type {
   RefactorReceipt,
@@ -63,6 +65,7 @@ import type {
   TaxonomyOperation,
   TaxonomyPlan,
 } from '../main/core/ai/taxonomyService';
+import type { IngestApproveResult, IngestParseResult } from '../main/core/ai/ingestionService';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
 import type {
@@ -407,12 +410,29 @@ declare global {
         query: string,
         options?: { vaultId?: string; topK?: number }
       ): Promise<SemanticIndexSearchResult[]>;
+      semanticSearch?(
+        query: string,
+        topK?: number,
+        vaultId?: string
+      ): Promise<SemanticIndexSearchResult[]>;
+      parseIntentCommand?(query: string): Promise<ParsedIntentCommand | null>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
       taxonomyAnalyze?(vaultId?: string, options?: TaxonomyAnalyzeOptions): Promise<TaxonomyPlan>;
       taxonomyApply?(vaultId: string, operations: TaxonomyOperation[]): Promise<RefactorReceipt>;
       taxonomyRollback?(vaultId: string, refactorId: string): Promise<RollbackRefactorResult>;
       taxonomyGetLastRefactor?(vaultId?: string): Promise<RefactorReceipt | null>;
+      ingestParse?(
+        rawText: string,
+        existingPaths?: string[],
+        vaultId?: string
+      ): Promise<IngestParseResult>;
+      ingestApprove?(
+        sessionId: string,
+        editedDraft: IngestedEntryDraft,
+        vaultId?: string
+      ): Promise<IngestApproveResult>;
+      ingestCancel?(sessionId: string): Promise<boolean>;
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;

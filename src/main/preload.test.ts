@@ -709,6 +709,21 @@ describe('Preload Bridge', () => {
 
     await aiExposed.taxonomyGetLastRefactor('vault-main');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-last-refactor', 'vault-main');
+
+    await aiExposed.semanticSearch('austin staging postgres');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:index-search', 'austin staging postgres');
+
+    await aiExposed.semanticSearch('home router wifi', 5, 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:index-search', 'home router wifi', {
+      topK: 5,
+      vaultId: 'vault-1',
+    });
+
+    await aiExposed.parseIntentCommand('/share work/aws for 1h signed');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(
+      'ai:parse-intent-command',
+      '/share work/aws for 1h signed'
+    );
   });
 
   it('should route window.firewall methods to ipcRenderer.invoke', async () => {

@@ -24,9 +24,22 @@ import VisibilityIcon from '@mui/icons-material/VisibilityOutlined';
 import CopyIcon from '@mui/icons-material/ContentCopyOutlined';
 import CloseIcon from '@mui/icons-material/CloseOutlined';
 import RefreshIcon from '@mui/icons-material/RefreshOutlined';
+import ShareIcon from '@mui/icons-material/ShareOutlined';
+import HistoryIcon from '@mui/icons-material/HistoryOutlined';
+import ShieldIcon from '@mui/icons-material/ShieldOutlined';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import Fuse from 'fuse.js';
 import { AppConfig } from '../../main/config';
 import type { TotpEncoder } from '../../main/totp';
+import type { LocalContextSnapshot } from '../../main/firewall/contextAwareness';
+import type { SemanticIndexSearchResult } from '../../main/core/ai/semanticIndexManager';
+import {
+  boostPathsByLocalContext,
+  parseIntentCommand,
+  toDashboardAction,
+  type ParsedIntentCommand,
+} from '../../main/core/ai/intentCommandParser';
 import {
   DEFAULT_PASSWORD_LENGTH,
   QuickAccessCommand,
@@ -46,6 +59,10 @@ import {
 } from '../utils/totpPathCache';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { resolveAmbientState } from '../utils/ambientState';
+import type { IngestedEntryDraft } from '../../main/core/ai/types';
+import type { IngestParseSource } from '../../main/core/ai/ingestionService';
+import IngestDraftCard, { isUnstructuredPasteInput } from './IngestDraftCard';
+import VoidSingularity from './motion/VoidSingularity';
 
 interface TotpPreviewState {
   path: string;
@@ -116,12 +133,26 @@ interface QuickAccessProps {
   config: AppConfig;
 }
 
+const renderIntentIcon = (kind: ParsedIntentCommand['kind']) => {
+  switch (kind) {
+    case 'share':
+      return <ShareIcon fontSize="small" />;
+    case 'lease':
+      return <KeyIcon fontSize="small" />;
+    case 'audit':
+      return <HistoryIcon fontSize="small" />;
+    case 'redact-drop':
+      return <ShieldIcon fontSize="small" />;
+    case 'ask':
+      return <HelpOutlineIcon fontSize="small" />;
+  }
+};
+
 export default function QuickAccess({ config }: QuickAccessProps) {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
   const [query, setQuery] = useState('');
   const [secrets, setSecrets] = useState<string[]>([]);
-  const [filtered, setFiltered] = useState<string[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [isCreatingInstant, setIsCreatingInstant] = useState(false);
@@ -129,14 +160,119 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const [totpCache, setTotpCache] = useState<TotpPathCacheSnapshot>(() => loadTotpPathCache());
   const [totpPreview, setTotpPreview] = useState<TotpPreviewState | null>(null);
   const [previewLoadingPath, setPreviewLoadingPath] = useState<string | null>(null);
+  const [ingestOpen, setIngestOpen] = useState(false);
+  const [ingestParsing, setIngestParsing] = useState(false);
+  const [ingestSaving, setIngestSaving] = useState(false);
+  const [ingestDraft, setIngestDraft] = useState<IngestedEntryDraft | null>(null);
+  const [ingestSource, setIngestSource] = useState<IngestParseSource>('heuristic');
+  const [ingestSessionId, setIngestSessionId] = useState<string | null>(null);
+  const [ingestError, setIngestError] = useState('');
+  const ingestSessionIdRef = useRef<string | null>(null);
+  const [localContext, setLocalContext] = useState<LocalContextSnapshot | null>(null);
+  const [semanticResults, setSemanticResults] = useState<SemanticIndexSearchResult[]>([]);
+  const [isSemanticLoading, setIsSemanticLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const previewRequestIdRef = useRef(0);
+  const semanticRequestIdRef = useRef(0);
+  const semanticTimerRef = useRef<number | null>(null);
+
+  const resetIngestState = (cancelRemote = false) => {
+    const activeSessionId = ingestSessionIdRef.current;
+    ingestSessionIdRef.current = null;
+    if (cancelRemote && activeSessionId && window.ai?.ingestCancel) {
+      void window.ai.ingestCancel(activeSessionId);
+    }
+    setIngestOpen(false);
+    setIngestParsing(false);
+    setIngestSaving(false);
+    setIngestDraft(null);
+    setIngestSource('heuristic');
+    setIngestSessionId(null);
+    setIngestError('');
+  };
 
   const activeCommand = useMemo(() => parseQuickAccessCommand(query), [query]);
   const totpMode = useMemo(() => parseTotpModeQuery(query), [query]);
+  const parsedIntent = useMemo(
+    () => (activeCommand || totpMode.active ? null : parseIntentCommand(query)),
+    [query, activeCommand, totpMode.active]
+  );
+  const directIntentCommand = parsedIntent?.mode === 'command' ? parsedIntent : null;
+  const suggestedIntentAction = parsedIntent?.mode === 'suggestion' ? parsedIntent : null;
   const instantDuplicate =
     activeCommand?.kind === 'instant-create' && secrets.includes(activeCommand.path);
+
+  const fuseIndex = useMemo(
+    () =>
+      new Fuse(secrets, {
+        threshold: 0.4,
+        distance: 100,
+      }),
+    [secrets]
+  );
+
+  const contextBoost = useMemo(
+    () => boostPathsByLocalContext(secrets, localContext),
+    [secrets, localContext]
+  );
+  const contextReasonMap = contextBoost.reasonsByPath;
+
+  const filtered = useMemo(() => {
+    if (activeCommand || directIntentCommand) {
+      return [];
+    }
+
+    if (totpMode.active) {
+      if (!totpMode.searchTerm) {
+        const known = secrets.filter((s) => getTotpPathStatus(s, totpCache) === 'known');
+        return (known.length > 0 ? known : secrets).slice(0, 50);
+      }
+      const results = fuseIndex.search(totpMode.searchTerm).map((r) => r.item);
+      return results
+        .map((item, idx) => ({ item, idx, rank: TOTP_PRIORITY[getTotpPathStatus(item, totpCache)] }))
+        .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+        .map((entry) => entry.item);
+    }
+
+    if (!query) {
+      return contextBoost.orderedPaths.slice(0, 50);
+    }
+
+    const start = performance.now();
+    const rawResults = fuseIndex.search(query).map((r) => r.item);
+    const results = localContext
+      ? boostPathsByLocalContext(rawResults, localContext).orderedPaths
+      : rawResults;
+    const latency = performance.now() - start;
+    if (latency > 50) {
+      console.warn(`Fuzzy search latency exceeded 50ms: ${latency.toFixed(2)}ms`);
+    }
+    return results.slice(0, 50);
+  }, [
+    query,
+    secrets,
+    fuseIndex,
+    contextBoost,
+    localContext,
+    activeCommand,
+    directIntentCommand,
+    totpMode,
+    totpCache,
+  ]);
+
+  const visibleSemanticResults = useMemo(() => {
+    if (semanticResults.length === 0) return [];
+    const seen = new Set(filtered);
+    return semanticResults.filter((item) => item.entryId && !seen.has(item.entryId));
+  }, [filtered, semanticResults]);
+
+  const totalResultCount = filtered.length + visibleSemanticResults.length;
+
+  const getPathAtIndex = (index: number): string | undefined => {
+    if (index < filtered.length) return filtered[index];
+    return visibleSemanticResults[index - filtered.length]?.entryId;
+  };
 
   const defaultVaultIdRef = useRef<string | null>(null);
   const defaultVaultKindRef = useRef<'gopass' | 'age-git' | 'void-native' | null>(null);
@@ -145,6 +281,28 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     previewRequestIdRef.current += 1;
     setTotpPreview(null);
     setPreviewLoadingPath(null);
+  };
+
+  const clearSemanticState = () => {
+    semanticRequestIdRef.current += 1;
+    if (semanticTimerRef.current !== null) {
+      window.clearTimeout(semanticTimerRef.current);
+      semanticTimerRef.current = null;
+    }
+    setSemanticResults([]);
+    setIsSemanticLoading(false);
+  };
+
+  const fetchLocalContext = async () => {
+    if (!window.firewall?.getContext) {
+      return;
+    }
+    try {
+      const snapshot = await window.firewall.getContext();
+      setLocalContext(snapshot ?? null);
+    } catch {
+      // Context awareness is optional and must never block QuickAccess search.
+    }
   };
 
   const resolveDefaultVault = async () => {
@@ -174,7 +332,6 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         const entries = await window.vault.listEntries(defaultVault.id);
         const paths = entries.map((e) => e.path || e.id);
         setSecrets(paths);
-        setFiltered(paths.slice(0, 50));
         return;
       } catch (err) {
         console.error('Failed to load secrets from default vault in QuickAccess:', err);
@@ -185,7 +342,6 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       try {
         const paths = await window.gopass.listSecrets();
         setSecrets(paths);
-        setFiltered(paths.slice(0, 50)); // default list top 50
       } catch (err) {
         console.error('Failed to load secrets in QuickAccess:', err);
       }
@@ -194,6 +350,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
   useEffect(() => {
     fetchSecrets();
+    fetchLocalContext();
 
     const cleanups: Array<() => void> = [];
 
@@ -214,8 +371,11 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         setSelectedIndex(0);
         setHoveredIndex(null);
         clearPreviewState();
+        resetIngestState(true);
+        clearSemanticState();
         setTotpCache(loadTotpPathCache());
         fetchSecrets();
+        fetchLocalContext();
         setTimeout(() => {
           inputRef.current?.focus();
         }, 50);
@@ -227,12 +387,14 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       const unsubPurge = window.windowControl.onPurgeVolatileState(() => {
         setQuery('');
         setSecrets([]);
-        setFiltered([]);
         setCommandError('');
         setIsCreatingInstant(false);
         setSelectedIndex(0);
         setHoveredIndex(null);
         clearPreviewState();
+        resetIngestState(true);
+        clearSemanticState();
+        setLocalContext(null);
       });
       if (unsubPurge) cleanups.push(unsubPurge);
     }
@@ -245,6 +407,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     }
 
     return () => {
+      clearSemanticState();
       cleanups.forEach((fn) => fn());
     };
   }, []);
@@ -254,58 +417,57 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     setCommandError('');
   }, [query]);
 
-  // Update fuzzy filtering on query change
+  // Reset selection to the top match whenever the query or active mode changes
   useEffect(() => {
-    if (activeCommand) {
-      setFiltered([]);
-      setSelectedIndex(0);
-      return;
-    }
-
-    if (totpMode.active) {
-      if (!totpMode.searchTerm) {
-        const known = secrets.filter((s) => getTotpPathStatus(s, totpCache) === 'known');
-        setFiltered((known.length > 0 ? known : secrets).slice(0, 50));
-      } else {
-        const fuse = new Fuse(secrets, {
-          threshold: 0.4,
-          distance: 100,
-        });
-        const results = fuse.search(totpMode.searchTerm).map((r) => r.item);
-        const sorted = results
-          .map((item, idx) => ({ item, idx, rank: TOTP_PRIORITY[getTotpPathStatus(item, totpCache)] }))
-          .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
-          .map((entry) => entry.item);
-        setFiltered(sorted);
-      }
-      setSelectedIndex(0);
-      return;
-    }
-
-    if (!query) {
-      setFiltered(secrets.slice(0, 50));
-      setSelectedIndex(0);
-      return;
-    }
-
-    // Ultra-low latency fuzzy search using Fuse.js
-    const start = performance.now();
-    const fuse = new Fuse(secrets, {
-      threshold: 0.4,
-      distance: 100,
-    });
-    const results = fuse.search(query).map((r) => r.item);
-    const end = performance.now();
-
-    // Ensure we meet the <30ms requirement
-    const latency = end - start;
-    if (latency > 30) {
-      console.warn(`Fuzzy search latency exceeded 30ms: ${latency.toFixed(2)}ms`);
-    }
-
-    setFiltered(results);
     setSelectedIndex(0);
-  }, [query, secrets, activeCommand, totpMode, totpCache]);
+  }, [query, activeCommand, directIntentCommand, totpMode.active, totpMode.searchTerm]);
+
+  // Layer asynchronous encrypted semantic search (ai-index.age) beneath deterministic matches
+  useEffect(() => {
+    clearSemanticState();
+
+    const trimmed = query.trim();
+    if (activeCommand || totpMode.active || directIntentCommand || trimmed.length < 3) {
+      return;
+    }
+
+    const searchFn = window.ai?.semanticSearch
+      ? (q: string, topK: number, vaultId?: string) => window.ai!.semanticSearch!(q, topK, vaultId)
+      : window.ai?.searchIndex
+        ? (q: string, topK: number, vaultId?: string) =>
+            window.ai!.searchIndex!(q, vaultId !== undefined ? { topK, vaultId } : { topK })
+        : null;
+
+    if (!searchFn) {
+      return;
+    }
+
+    const requestId = semanticRequestIdRef.current;
+    semanticTimerRef.current = window.setTimeout(async () => {
+      if (semanticRequestIdRef.current !== requestId) return;
+      setIsSemanticLoading(true);
+      try {
+        const activeVaultId = defaultVaultIdRef.current ?? undefined;
+        const hits = await searchFn(trimmed, 8, activeVaultId);
+        if (semanticRequestIdRef.current !== requestId) return;
+        setSemanticResults(Array.isArray(hits) ? hits : []);
+      } catch {
+        if (semanticRequestIdRef.current !== requestId) return;
+        setSemanticResults([]);
+      } finally {
+        if (semanticRequestIdRef.current === requestId) {
+          setIsSemanticLoading(false);
+        }
+      }
+    }, 120);
+
+    return () => {
+      if (semanticTimerRef.current !== null) {
+        window.clearTimeout(semanticTimerRef.current);
+        semanticTimerRef.current = null;
+      }
+    };
+  }, [query, activeCommand, totpMode.active, directIntentCommand]);
 
   // Countdown tick for inline live TOTP preview
   useEffect(() => {
@@ -343,6 +505,16 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       window.clearInterval(timer);
     };
   }, [totpPreview?.path, totpPreview?.expired]);
+
+  const executeIntentCommand = async (cmd: ParsedIntentCommand) => {
+    if (!window.windowControl?.openDashboard) return;
+    clearPreviewState();
+    clearSemanticState();
+    await window.windowControl.openDashboard(toDashboardAction(cmd));
+    if (window.windowControl.hideQuickAccess) {
+      await window.windowControl.hideQuickAccess();
+    }
+  };
 
   const openQuickCreateWithDraft = async (draft?: QuickCreateDraft) => {
     if (!window.windowControl) return;
@@ -652,13 +824,18 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex((prev) => (prev < filtered.length - 1 ? prev + 1 : prev));
+      setSelectedIndex((prev) => (prev < totalResultCount - 1 ? prev + 1 : prev));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIndex((prev) => (prev > 0 ? prev - 1 : prev));
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (ingestOpen) {
+        void handleIngestCancel();
+        return;
+      }
       clearPreviewState();
+      clearSemanticState();
       if (window.windowControl) {
         await window.windowControl.hideQuickAccess();
       }
@@ -670,14 +847,20 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         return;
       }
 
-      if (filtered[selectedIndex]) {
+      if (directIntentCommand) {
+        await executeIntentCommand(directIntentCommand);
+        return;
+      }
+
+      const activePath = getPathAtIndex(selectedIndex);
+      if (activePath) {
         await copyToClipboardAndClose(
-          filtered[selectedIndex],
+          activePath,
           totpMode.active ? 'totp' : 'password'
         );
       }
     } else {
-      const activePath = filtered[selectedIndex];
+      const activePath = getPathAtIndex(selectedIndex);
       if (!activePath) return;
 
       if (matchesShortcut(e, scPassword)) {
@@ -709,14 +892,73 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   // Scroll active item into view
   useEffect(() => {
     if (listRef.current) {
-      const activeElement = listRef.current.children[selectedIndex] as HTMLElement;
+      const activeElement = listRef.current.querySelector(
+        `[data-result-index="${selectedIndex}"]`
+      ) as HTMLElement | null;
       if (activeElement) {
         activeElement.scrollIntoView({ block: 'nearest' });
       }
     }
   }, [selectedIndex]);
 
-  const ambientState = resolveAmbientState({ aiActive: isCreatingInstant });
+  const handleSearchPaste = async (e: React.ClipboardEvent<HTMLElement>) => {
+    const pasted = e.clipboardData?.getData('text/plain') ?? '';
+    if (!pasted || !isUnstructuredPasteInput(pasted) || !window.ai?.ingestParse) {
+      return;
+    }
+    e.preventDefault();
+    clearPreviewState();
+    clearSemanticState();
+    resetIngestState(true);
+    setCommandError('');
+    setIngestOpen(true);
+    setIngestParsing(true);
+    try {
+      const targetVaultId = defaultVaultIdRef.current ?? undefined;
+      const result = await window.ai.ingestParse(pasted, secrets, targetVaultId);
+      ingestSessionIdRef.current = result.sessionId;
+      setIngestSessionId(result.sessionId);
+      setIngestDraft(result.draft);
+      setIngestSource(result.source);
+    } catch (err: any) {
+      console.error('Unstructured paste ingestion failed:', err);
+      setIngestError(err?.message || 'Failed to parse pasted content');
+    } finally {
+      setIngestParsing(false);
+    }
+  };
+
+  const handleIngestApprove = async (editedDraft: IngestedEntryDraft) => {
+    if (!ingestSessionId || !window.ai?.ingestApprove) return;
+    setIngestSaving(true);
+    setIngestError('');
+    try {
+      const targetVaultId = defaultVaultIdRef.current ?? undefined;
+      await window.ai.ingestApprove(ingestSessionId, editedDraft, targetVaultId);
+      ingestSessionIdRef.current = null;
+      resetIngestState(false);
+      setQuery('');
+      await fetchSecrets();
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 30);
+    } catch (err: any) {
+      console.error('Failed to approve ingested entry:', err);
+      setIngestError(err?.message || 'Failed to save ingested entry');
+      setIngestSaving(false);
+    }
+  };
+
+  const handleIngestCancel = async () => {
+    resetIngestState(true);
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 30);
+  };
+
+  const ambientState = resolveAmbientState({
+    aiActive: isCreatingInstant || isSemanticLoading || ingestParsing,
+  });
 
   const previewRemaining = totpPreview?.remainingSeconds ?? 0;
   const previewPeriod = totpPreview?.period ?? 30;
@@ -772,12 +1014,26 @@ export default function QuickAccess({ config }: QuickAccessProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handleSearchPaste}
             sx={{
               fontSize: '16px',
               fontFamily: 'var(--font-body)',
               color: 'var(--color-on-surface)',
             }}
           />
+          {isSemanticLoading && (
+            <Box
+              data-testid="semantic-search-indicator"
+              sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}
+            >
+              <VoidSingularity
+                variant="aurora-tide"
+                size={18}
+                isDarkMode={isDarkMode}
+                label="Searching semantic index"
+              />
+            </Box>
+          )}
           {totpMode.active && (
             <Chip
               size="small"
@@ -787,11 +1043,31 @@ export default function QuickAccess({ config }: QuickAccessProps) {
               sx={{ height: 22, fontSize: '11px', fontWeight: 600, flexShrink: 0 }}
             />
           )}
+          {directIntentCommand && (
+            <Chip
+              size="small"
+              label="Command"
+              color="primary"
+              variant="outlined"
+              sx={{ height: 22, fontSize: '11px', fontWeight: 600, flexShrink: 0 }}
+            />
+          )}
         </Box>
 
         {/* Results list */}
         <Box sx={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
-          {activeCommand ? (
+          {ingestOpen ? (
+            <IngestDraftCard
+              draft={ingestDraft}
+              source={ingestSource}
+              isParsing={ingestParsing}
+              isSaving={ingestSaving}
+              isDarkMode={isDarkMode}
+              error={ingestError}
+              onApprove={handleIngestApprove}
+              onCancel={handleIngestCancel}
+            />
+          ) : activeCommand ? (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
               <List disablePadding>
                 <ListItem
@@ -855,14 +1131,109 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                 </Typography>
               )}
             </Box>
-          ) : filtered.length === 0 ? (
-            <Box sx={{ padding: '32px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 1 }}>
-              <Typography variant="body2" sx={{ color: 'var(--color-outline)' }}>
-                No secrets found matching "{query}"
-              </Typography>
-              <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
-                Press <strong>Ctrl+N</strong> to create one in Quick Create
-              </Typography>
+          ) : directIntentCommand ? (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              <List disablePadding>
+                <ListItem
+                  disablePadding
+                  data-testid="intent-command-card"
+                  onClick={() => void executeIntentCommand(directIntentCommand)}
+                  sx={{
+                    padding: '12px 16px',
+                    borderRadius: '12px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 1.5,
+                    backgroundColor: 'var(--color-primary-container)',
+                    color: 'var(--color-on-primary-container)',
+                    border: '1px solid rgba(181, 153, 255, 0.35)',
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                    <ListItemIcon sx={{ minWidth: 40, color: 'var(--color-primary)' }}>
+                      {renderIntentIcon(directIntentCommand.kind)}
+                    </ListItemIcon>
+                    <ListItemText
+                      primary={directIntentCommand.label}
+                      secondary={directIntentCommand.description}
+                      primaryTypographyProps={{ fontWeight: 600, fontSize: '14px' }}
+                      secondaryTypographyProps={{
+                        fontSize: '11.5px',
+                        color: 'var(--color-primary)',
+                      }}
+                    />
+                  </Box>
+                  <Chip
+                    size="small"
+                    label="Confirm UI ↵"
+                    color="primary"
+                    variant="outlined"
+                    sx={{ height: 22, fontSize: '10.5px', fontWeight: 600, flexShrink: 0 }}
+                  />
+                </ListItem>
+              </List>
+            </Box>
+          ) : filtered.length === 0 && visibleSemanticResults.length === 0 ? (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              <Box sx={{ padding: '32px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <Typography variant="body2" sx={{ color: 'var(--color-outline)' }}>
+                  No secrets found matching "{query}"
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
+                  Press <strong>Ctrl+N</strong> to create one in Quick Create
+                </Typography>
+              </Box>
+              {suggestedIntentAction && (
+                <List disablePadding>
+                  <ListItem
+                    disablePadding
+                    data-testid="intent-suggestion-row"
+                    onClick={() => void executeIntentCommand(suggestedIntentAction)}
+                    sx={{
+                      padding: '8px 16px',
+                      borderRadius: '12px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1,
+                      border: '1px dashed rgba(181, 153, 255, 0.35)',
+                      backgroundColor: 'rgba(103, 80, 164, 0.06)',
+                      color: 'var(--color-on-surface)',
+                      '&:hover': {
+                        backgroundColor: 'rgba(103, 80, 164, 0.12)',
+                      },
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                      <ListItemIcon sx={{ minWidth: 40, color: 'var(--color-primary)' }}>
+                        {renderIntentIcon(suggestedIntentAction.kind)}
+                      </ListItemIcon>
+                      <ListItemText
+                        primary={suggestedIntentAction.label}
+                        secondary={suggestedIntentAction.description}
+                        primaryTypographyProps={{ fontWeight: 500, fontSize: '13.5px', noWrap: true }}
+                        secondaryTypographyProps={{ fontSize: '11px', noWrap: true, color: 'var(--color-outline)' }}
+                      />
+                    </Box>
+                    <Chip
+                      size="small"
+                      label="Action"
+                      variant="outlined"
+                      sx={{
+                        height: 20,
+                        fontSize: '10.5px',
+                        fontWeight: 600,
+                        flexShrink: 0,
+                        color: 'var(--color-primary)',
+                        borderColor: 'rgba(181, 153, 255, 0.45)',
+                      }}
+                    />
+                  </ListItem>
+                </List>
+              )}
             </Box>
           ) : (
             <List ref={listRef} disablePadding>
@@ -874,10 +1245,12 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                 const showRowActions = isSelected || hoveredIndex === index;
                 const totpStatus = getTotpPathStatus(item, totpCache);
                 const isPreviewActive = totpPreview?.path === item && !totpPreview.expired;
+                const contextReasons = contextReasonMap[item];
 
                 return (
                   <ListItem
                     key={item}
+                    data-result-index={index}
                     disablePadding
                     onClick={() => copyToClipboardAndClose(item, totpMode.active ? 'totp' : 'password')}
                     onMouseEnter={() => setHoveredIndex(index)}
@@ -926,6 +1299,23 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                         }}
                       />
                     </Box>
+
+                    {contextReasons && contextReasons.length > 0 && (
+                      <Chip
+                        size="small"
+                        label="Context"
+                        variant="outlined"
+                        title={`Matched local context: ${contextReasons.join(', ')}`}
+                        sx={{
+                          height: 20,
+                          fontSize: '10px',
+                          fontWeight: 600,
+                          flexShrink: 0,
+                          color: 'var(--color-primary)',
+                          borderColor: 'rgba(181, 153, 255, 0.45)',
+                        }}
+                      />
+                    )}
 
                     {!showRowActions && totpStatus === 'known' && (
                       <Chip
@@ -998,6 +1388,161 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                   </ListItem>
                 );
               })}
+
+              {visibleSemanticResults.length > 0 && (
+                <>
+                  <Box
+                    sx={{
+                      px: 2,
+                      pt: filtered.length > 0 ? 1 : 0.25,
+                      pb: 0.5,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 0.75,
+                    }}
+                  >
+                    <AutoAwesomeIcon sx={{ fontSize: 13, color: 'var(--color-primary)' }} />
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        fontSize: '10.5px',
+                        fontWeight: 600,
+                        letterSpacing: '0.04em',
+                        textTransform: 'uppercase',
+                        color: 'var(--color-outline)',
+                      }}
+                    >
+                      Semantic Matches
+                    </Typography>
+                  </Box>
+                  {visibleSemanticResults.map((hit, sIdx) => {
+                    const index = filtered.length + sIdx;
+                    const item = hit.entryId;
+                    const parts = item.split('/');
+                    const name = parts[parts.length - 1];
+                    const folder = parts.slice(0, -1).join(' / ');
+                    const isSelected = index === selectedIndex;
+
+                    return (
+                      <ListItem
+                        key={`semantic:${item}`}
+                        data-result-index={index}
+                        data-testid="semantic-result-row"
+                        disablePadding
+                        onClick={() => copyToClipboardAndClose(item, totpMode.active ? 'totp' : 'password')}
+                        onMouseEnter={() => setHoveredIndex(index)}
+                        onMouseLeave={() => setHoveredIndex((c) => (c === index ? null : c))}
+                        sx={{
+                          padding: '8px 16px',
+                          borderRadius: '12px',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 1,
+                          backgroundColor: isSelected ? 'var(--color-primary-container)' : 'transparent',
+                          color: isSelected ? 'var(--color-on-primary-container)' : 'var(--color-on-surface)',
+                          transition: 'background-color 100ms var(--easing-standard)',
+                          '&:hover': {
+                            backgroundColor: isSelected
+                              ? 'var(--color-primary-container)'
+                              : 'rgba(103, 80, 164, 0.08)',
+                          },
+                          marginBottom: '4px',
+                        }}
+                      >
+                        <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                          <ListItemIcon
+                            sx={{
+                              minWidth: 40,
+                              color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)',
+                            }}
+                          >
+                            <AutoAwesomeIcon fontSize="small" />
+                          </ListItemIcon>
+                          <ListItemText
+                            primary={name}
+                            secondary={folder || 'root'}
+                            sx={{ minWidth: 0 }}
+                            primaryTypographyProps={{
+                              fontWeight: isSelected ? 500 : 400,
+                              fontSize: '14px',
+                              noWrap: true,
+                            }}
+                            secondaryTypographyProps={{
+                              fontSize: '11px',
+                              noWrap: true,
+                              color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)',
+                            }}
+                          />
+                        </Box>
+                        <Chip
+                          size="small"
+                          label="Semantic"
+                          variant="outlined"
+                          sx={{
+                            height: 20,
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            flexShrink: 0,
+                            color: 'var(--color-outline)',
+                            borderColor: 'var(--color-outline)',
+                          }}
+                        />
+                      </ListItem>
+                    );
+                  })}
+                </>
+              )}
+
+              {suggestedIntentAction && (
+                <ListItem
+                  data-testid="intent-suggestion-row"
+                  disablePadding
+                  onClick={() => void executeIntentCommand(suggestedIntentAction)}
+                  sx={{
+                    mt: 0.75,
+                    padding: '8px 16px',
+                    borderRadius: '12px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 1,
+                    border: '1px dashed rgba(181, 153, 255, 0.35)',
+                    backgroundColor: 'rgba(103, 80, 164, 0.06)',
+                    color: 'var(--color-on-surface)',
+                    '&:hover': {
+                      backgroundColor: 'rgba(103, 80, 164, 0.12)',
+                    },
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                    <ListItemIcon sx={{ minWidth: 40, color: 'var(--color-primary)' }}>
+                      {renderIntentIcon(suggestedIntentAction.kind)}
+                    </ListItemIcon>
+                    <ListItemText
+                      primary={suggestedIntentAction.label}
+                      secondary={suggestedIntentAction.description}
+                      primaryTypographyProps={{ fontWeight: 500, fontSize: '13.5px', noWrap: true }}
+                      secondaryTypographyProps={{ fontSize: '11px', noWrap: true, color: 'var(--color-outline)' }}
+                    />
+                  </Box>
+                  <Chip
+                    size="small"
+                    label="Action"
+                    variant="outlined"
+                    sx={{
+                      height: 20,
+                      fontSize: '10.5px',
+                      fontWeight: 600,
+                      flexShrink: 0,
+                      color: 'var(--color-primary)',
+                      borderColor: 'rgba(181, 153, 255, 0.45)',
+                    }}
+                  />
+                </ListItem>
+              )}
             </List>
           )}
         </Box>
@@ -1171,6 +1716,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                 <span><strong>/new</strong> domain user</span>
                 <span>•</span>
                 <span><strong>/totp</strong> 2FA</span>
+                <span>•</span>
+                <span><strong>/share /lease /audit /redact /ask</strong></span>
                 <span>•</span>
                 <span><strong>{formatShortcutForDisplay(scPassword)}</strong> Pass</span>
                 <span>•</span>

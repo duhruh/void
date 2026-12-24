@@ -23,7 +23,11 @@ import VisibilityOffIcon from '@mui/icons-material/VisibilityOffOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmberOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
+import ContentPasteGoIcon from '@mui/icons-material/ContentPasteGoOutlined';
 import { AppConfig } from '../../main/config';
+import type { IngestedEntryDraft } from '../../main/core/ai/types';
+import type { IngestParseSource } from '../../main/core/ai/ingestionService';
+import IngestDraftCard from './IngestDraftCard';
 import {
   DEFAULT_PASSWORD_LENGTH,
   DEFAULT_PIN_LENGTH,
@@ -60,6 +64,14 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
   const [isSaving, setIsSaving] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [error, setError] = useState('');
+  const [ingestMode, setIngestMode] = useState(false);
+  const [ingestRawText, setIngestRawText] = useState('');
+  const [ingestParsing, setIngestParsing] = useState(false);
+  const [ingestSaving, setIngestSaving] = useState(false);
+  const [ingestDraft, setIngestDraft] = useState<IngestedEntryDraft | null>(null);
+  const [ingestSource, setIngestSource] = useState<IngestParseSource>('heuristic');
+  const [ingestSessionId, setIngestSessionId] = useState<string | null>(null);
+  const [ingestError, setIngestError] = useState('');
 
   const domainInputRef = useRef<HTMLInputElement>(null);
   const usernameInputRef = useRef<HTMLInputElement>(null);
@@ -191,6 +203,14 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
       setError('');
       setCopiedFeedback(false);
       setIsSaving(false);
+      setIngestMode(false);
+      setIngestRawText('');
+      setIngestParsing(false);
+      setIngestSaving(false);
+      setIngestDraft(null);
+      setIngestSource('heuristic');
+      setIngestSessionId(null);
+      setIngestError('');
 
       if (draft?.password) {
         setPassword(draft.password);
@@ -354,11 +374,69 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
     }
   };
 
+  const resetIngestState = useCallback((cancelRemote = false) => {
+    if (cancelRemote && ingestSessionId && window.ai?.ingestCancel) {
+      void window.ai.ingestCancel(ingestSessionId);
+    }
+    setIngestMode(false);
+    setIngestRawText('');
+    setIngestParsing(false);
+    setIngestSaving(false);
+    setIngestDraft(null);
+    setIngestSource('heuristic');
+    setIngestSessionId(null);
+    setIngestError('');
+  }, [ingestSessionId]);
+
+  const handleParseUnstructured = useCallback(async (textOverride?: string) => {
+    const payload = (textOverride ?? ingestRawText).trim();
+    if (!payload) {
+      setIngestError('Paste unstructured text before parsing.');
+      return;
+    }
+    if (!window.ai?.ingestParse) {
+      setIngestError('Local ingestion service is unavailable.');
+      return;
+    }
+    setIngestParsing(true);
+    setIngestError('');
+    try {
+      const targetVaultId = defaultVaultIdRef.current ?? undefined;
+      const result = await window.ai.ingestParse(payload, existingSecrets, targetVaultId);
+      setIngestSessionId(result.sessionId);
+      setIngestDraft(result.draft);
+      setIngestSource(result.source);
+    } catch (err: any) {
+      setIngestError(err?.message || 'Failed to parse unstructured text');
+    } finally {
+      setIngestParsing(false);
+    }
+  }, [existingSecrets, ingestRawText]);
+
+  const handleApproveIngest = useCallback(async (editedDraft: IngestedEntryDraft) => {
+    if (!ingestSessionId || !window.ai?.ingestApprove) return;
+    setIngestSaving(true);
+    setIngestError('');
+    try {
+      const targetVaultId = defaultVaultIdRef.current ?? undefined;
+      await window.ai.ingestApprove(ingestSessionId, editedDraft, targetVaultId);
+      setIngestSessionId(null);
+      resetIngestState(false);
+      if (window.windowControl?.hideQuickCreate) {
+        await window.windowControl.hideQuickCreate();
+      }
+    } catch (err: any) {
+      setIngestError(err?.message || 'Failed to save ingested entry');
+      setIngestSaving(false);
+    }
+  }, [ingestSessionId, resetIngestState]);
+
   const handleCancel = useCallback(async () => {
+    resetIngestState(true);
     if (window.windowControl?.hideQuickCreate) {
       await window.windowControl.hideQuickCreate();
     }
-  }, []);
+  }, [resetIngestState]);
 
   const handleOpenFullEditor = async () => {
     const draft: QuickCreateDraft = {
@@ -381,6 +459,7 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (ingestMode) return;
     if (!canSubmit || (!window.gopass && !window.vault?.putEntry)) return;
 
     setIsSaving(true);
@@ -425,7 +504,10 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
       if (e.key === 'Escape') {
         e.preventDefault();
         handleCancel();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+        return;
+      }
+      if (ingestMode) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
         e.preventDefault();
         handleReroll();
       } else if (e.altKey && e.key === '1') {
@@ -441,7 +523,7 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleCancel, handleReroll, handleTypeChange]);
+  }, [handleCancel, handleReroll, handleTypeChange, ingestMode]);
 
   const leftLabel = type === 'website' ? 'Domain / URL' : type === 'pin' ? 'Authority' : 'Secret Path';
   const leftPlaceholder =
@@ -581,6 +663,63 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
             gap: '22px',
           }}
         >
+          {ingestMode ? (
+            ingestParsing || ingestDraft ? (
+              <IngestDraftCard
+                draft={ingestDraft}
+                source={ingestSource}
+                isParsing={ingestParsing}
+                isSaving={ingestSaving}
+                error={ingestError}
+                onApprove={handleApproveIngest}
+                onCancel={() => resetIngestState(true)}
+              />
+            ) : (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                <TextField
+                  multiline
+                  minRows={4}
+                  maxRows={9}
+                  autoFocus
+                  label="Paste unstructured text"
+                  placeholder="Paste an onboarding email, .env dump, service-account JSON, recovery codes, router sticker, or otpauth:// URI..."
+                  value={ingestRawText}
+                  onChange={(e) => setIngestRawText(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  inputProps={{
+                    style: { fontFamily: 'var(--font-mono)', fontSize: '0.8rem' },
+                  }}
+                />
+                {ingestError && (
+                  <Typography variant="caption" role="alert" sx={{ color: '#ff6b6b', fontWeight: 500 }}>
+                    {ingestError}
+                  </Typography>
+                )}
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => resetIngestState(true)}
+                    sx={{ textTransform: 'none' }}
+                  >
+                    Back
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="contained"
+                    onClick={() => void handleParseUnstructured()}
+                    disabled={!ingestRawText.trim()}
+                    sx={{ textTransform: 'none' }}
+                  >
+                    Parse Draft
+                  </Button>
+                </Box>
+              </Box>
+            )
+          ) : (
+          <>
           {/* Side-by-side Primary Inputs (no slash, no websites/ or pins/ prefix) */}
           <Box sx={{ display: 'flex', gap: 2 }}>
             <TextField
@@ -832,9 +971,12 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
               </Typography>
             </Box>
           )}
+          </>
+          )}
         </Box>
 
-        {/* Full-bleed Footer */}
+        {/* Full-bleed Footer (hidden in ingest mode since IngestDraftCard renders its own actions) */}
+        {!ingestMode && (
         <Box
           sx={{
             display: 'flex',
@@ -846,22 +988,44 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
             flexShrink: 0,
           }}
         >
-          <Button
-            type="button"
-            size="small"
-            variant="text"
-            endIcon={<OpenInNewIcon sx={{ fontSize: '15px !important' }} />}
-            onClick={handleOpenFullEditor}
-            sx={{
-              px: 1.25,
-              py: 0.75,
-              fontSize: '0.82rem',
-              color: 'var(--color-on-surface-variant)',
-              textTransform: 'none',
-            }}
-          >
-            Full Editor
-          </Button>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+            <Button
+              type="button"
+              size="small"
+              variant="text"
+              endIcon={<OpenInNewIcon sx={{ fontSize: '15px !important' }} />}
+              onClick={handleOpenFullEditor}
+              sx={{
+                px: 1.25,
+                py: 0.75,
+                fontSize: '0.82rem',
+                color: 'var(--color-on-surface-variant)',
+                textTransform: 'none',
+              }}
+            >
+              Full Editor
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              variant="text"
+              startIcon={<ContentPasteGoIcon sx={{ fontSize: '15px !important' }} />}
+              onClick={() => {
+                setIngestError('');
+                setIngestMode(true);
+              }}
+              sx={{
+                px: 1.25,
+                py: 0.75,
+                fontSize: '0.82rem',
+                color: 'var(--color-primary)',
+                textTransform: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Paste unstructured text
+            </Button>
+          </Box>
 
           <Box sx={{ display: 'flex', gap: 1.25 }}>
             <Button
@@ -897,6 +1061,7 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
             </Button>
           </Box>
         </Box>
+        )}
       </Paper>
     </Box>
   );
