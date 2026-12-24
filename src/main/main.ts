@@ -167,6 +167,10 @@ import {
   detectLocalRuntimes,
 } from './core/ai/localRuntimeProvider';
 import { PasteGuard } from './firewall';
+import { OriginBridge, type BrowserOriginReport } from './firewall/originBridge';
+import { TargetInspector } from './firewall/targetInspector';
+import { ClipboardWatcher } from './firewall/clipboardWatcher';
+import { ContextAwareness } from './firewall/contextAwareness';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -286,6 +290,20 @@ let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
 const pasteGuard = new PasteGuard({ aiOrchestrator });
+const originBridge = new OriginBridge();
+const targetInspector = new TargetInspector({
+  isBrowserExtensionConnected: () => originBridge.hasFreshOrigin(),
+});
+const contextAwareness = new ContextAwareness({
+  targetInspector,
+  originBridge,
+});
+const clipboardWatcher = new ClipboardWatcher({
+  clipboard,
+  pasteGuard,
+  targetInspector,
+  originBridge,
+});
 let microModelDownloader: ModelDownloader | null = null;
 let embeddedMicroProvider: EmbeddedMicroProvider | null = null;
 const activeMicroDownloads = new Map<string, AbortController>();
@@ -4927,6 +4945,19 @@ function setupIpcHandlers() {
   ipcMain.handle('firewall:status', async () => {
     return pasteGuard.getStatus();
   });
+
+  ipcMain.handle('firewall:destination-status', async () => {
+    return targetInspector.getPermissionStatus();
+  });
+
+  ipcMain.handle('firewall:context', async () => {
+    return contextAwareness.getSnapshot();
+  });
+
+  ipcMain.handle('firewall:report-origin', async (_, report: BrowserOriginReport) => {
+    const origin = originBridge.reportOrigin(report);
+    return { accepted: origin !== null, origin };
+  });
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
@@ -5402,7 +5433,9 @@ app.on('before-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  clipboardWatcher.stop();
   pasteGuard.purge();
+  originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
@@ -5413,7 +5446,9 @@ app.on('will-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  clipboardWatcher.stop();
   pasteGuard.purge();
+  originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();
