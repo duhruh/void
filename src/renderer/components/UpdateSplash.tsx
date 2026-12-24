@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
-import { VoidLockup } from './motion';
+import { VoidSingularity } from './motion';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { SEASONAL_EVENTS_BY_ID, resolveSeasonalState } from '../seasonal/seasonalSchedule';
 import { SEASONAL_THEMES } from '../seasonal/seasonalThemes';
@@ -143,8 +143,8 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
           height: '100%',
           borderRadius: '28px',
           background: isDarkMode
-            ? 'linear-gradient(160deg, rgba(30, 27, 36, 0.96) 0%, rgba(20, 18, 24, 0.98) 100%)'
-            : 'linear-gradient(160deg, rgba(254, 247, 255, 0.97) 0%, rgba(243, 237, 250, 0.98) 100%)',
+            ? 'linear-gradient(160deg, rgba(17, 16, 24, 0.97) 0%, rgba(11, 10, 16, 0.99) 100%)'
+            : 'linear-gradient(160deg, rgba(250, 249, 253, 0.98) 0%, rgba(244, 241, 250, 0.99) 100%)',
           border: '1px solid var(--glass-border)',
           boxShadow: 'var(--elevation-3)',
           display: 'flex',
@@ -212,7 +212,7 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
           </Typography>
         </Box>
 
-        {/* Center Hero Unified V[◉]ID Lockup (A3) */}
+        {/* Center Hero Standalone [◉] Singularity Mascot */}
         <Box
           sx={{
             position: 'relative',
@@ -228,8 +228,8 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
             aria-hidden="true"
             sx={{
               position: 'absolute',
-              width: 220,
-              height: 120,
+              width: 152,
+              height: 152,
               borderRadius: '50%',
               pointerEvents: 'none',
               background:
@@ -243,12 +243,11 @@ export default function UpdateSplash({ isDarkMode = true, config }: UpdateSplash
             }}
           />
           <Box sx={{ position: 'relative', zIndex: 1 }}>
-            <VoidLockup
-              variant="integrated"
-              animated={status.phase !== 'error'}
+            <VoidSingularity
+              variant="aurora-tide"
+              size={96}
               speed={isComplete ? 'calm' : 'crisp'}
-              height={72}
-              ratio={1.1}
+              tone={status.phase === 'error' ? 'alert' : 'spectral'}
               isDarkMode={isDarkMode}
               label="Void"
             />
