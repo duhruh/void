@@ -177,6 +177,14 @@ import {
   type FirewallInterceptAction,
   type FirewallInterceptView,
 } from './firewall/interceptController';
+import {
+  DropPreflightScanner,
+  type DropPreflightScanInput,
+} from './firewall/dropPreflightScanner';
+import { OriginBridge, type BrowserOriginReport } from './firewall/originBridge';
+import { TargetInspector } from './firewall/targetInspector';
+import { ClipboardWatcher } from './firewall/clipboardWatcher';
+import { ContextAwareness } from './firewall/contextAwareness';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
 import { GopassBackend } from './backends/gopassBackend';
@@ -299,6 +307,21 @@ const aiOrchestrator = new AiOrchestrator();
 const pasteGuard = new PasteGuard({ aiOrchestrator });
 let firewallAllowlistStore: FirewallAllowlistStore | null = null;
 let firewallInterceptController: FirewallInterceptController | null = null;
+const dropPreflightScanner = new DropPreflightScanner({ pasteGuard });
+const originBridge = new OriginBridge();
+const targetInspector = new TargetInspector({
+  isBrowserExtensionConnected: () => originBridge.hasFreshOrigin(),
+});
+const contextAwareness = new ContextAwareness({
+  targetInspector,
+  originBridge,
+});
+const clipboardWatcher = new ClipboardWatcher({
+  clipboard,
+  pasteGuard,
+  targetInspector,
+  originBridge,
+});
 let microModelDownloader: ModelDownloader | null = null;
 let embeddedMicroProvider: EmbeddedMicroProvider | null = null;
 const activeMicroDownloads = new Map<string, AbortController>();
@@ -2091,6 +2114,7 @@ function handleSecurityLockOrSuspend() {
   semanticIndexManager.purge();
   pasteGuard.purge();
   firewallInterceptController?.clear();
+  dropPreflightScanner.purge();
   vaultRegistry.purgeAllVolatileState();
   if (firewallInterceptWindow && !firewallInterceptWindow.isDestroyed() && firewallInterceptWindow.isVisible()) {
     firewallInterceptWindow.hide();
@@ -2686,6 +2710,38 @@ function setupIpcHandlers() {
       }
     }
   );
+
+  ipcMain.handle(
+    'voidDrop:preflight-scan',
+    async (_, input: DropPreflightScanInput) => {
+      if (!input || typeof input !== 'object') {
+        throw new Error('Invalid pre-flight scan request.');
+      }
+      return dropPreflightScanner.scanPayload({
+        ...(typeof input.text === 'string' ? { text: input.text } : {}),
+        ...(typeof input.bytesBase64 === 'string' ? { bytesBase64: input.bytesBase64 } : {}),
+        ...(typeof input.mimeType === 'string' ? { mimeType: input.mimeType } : {}),
+        ...(typeof input.fileName === 'string' ? { fileName: input.fileName } : {}),
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'voidDrop:preflight-apply-redaction',
+    async (_, scanId: string) => {
+      if (typeof scanId !== 'string' || !scanId.trim()) {
+        throw new Error('Invalid pre-flight scanId.');
+      }
+      return dropPreflightScanner.applyRedaction(scanId.trim());
+    }
+  );
+
+  ipcMain.handle('voidDrop:preflight-clear', async (_, scanId: string) => {
+    if (typeof scanId !== 'string' || !scanId.trim()) {
+      return false;
+    }
+    return dropPreflightScanner.clearScan(scanId.trim());
+  });
 
   ipcMain.handle('pinentry:get-active', async () => {
     return activePinentryRequest;
@@ -5089,6 +5145,19 @@ function setupIpcHandlers() {
   ipcMain.handle('firewall:allowlist-clear', async () => {
     return getFirewallAllowlistStore().clear();
   });
+
+  ipcMain.handle('firewall:destination-status', async () => {
+    return targetInspector.getPermissionStatus();
+  });
+
+  ipcMain.handle('firewall:context', async () => {
+    return contextAwareness.getSnapshot();
+  });
+
+  ipcMain.handle('firewall:report-origin', async (_, report: BrowserOriginReport) => {
+    const origin = originBridge.reportOrigin(report);
+    return { accepted: origin !== null, origin };
+  });
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
@@ -5564,8 +5633,11 @@ app.on('before-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  clipboardWatcher.stop();
   pasteGuard.purge();
   firewallInterceptController?.clear();
+  dropPreflightScanner.purge();
+  originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   voidUpdater.applyUpdateOnQuitIfPending();
@@ -5576,8 +5648,11 @@ app.on('will-quit', () => {
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();
   semanticIndexManager.purge();
+  clipboardWatcher.stop();
   pasteGuard.purge();
   firewallInterceptController?.clear();
+  dropPreflightScanner.purge();
+  originBridge.clear();
   vaultRegistry.purgeAllVolatileState();
   voidDropRamStore.shutdown();
   globalShortcut.unregisterAll();

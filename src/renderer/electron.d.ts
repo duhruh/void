@@ -63,6 +63,14 @@ import type {
   FirewallInterceptResolveResult,
   FirewallInterceptView,
 } from '../main/firewall/interceptController';
+import type {
+  DropPreflightRedactionResult,
+  DropPreflightResult,
+  DropPreflightScanInput,
+} from '../main/firewall/dropPreflightScanner';
+import type { DestinationPermissionStatus } from '../main/firewall/targetInspector';
+import type { LocalContextSnapshot } from '../main/firewall/contextAwareness';
+import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/firewall/originBridge';
 import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -321,6 +329,9 @@ declare global {
         request: VoidDropEncryptRecipientRequest
       ): Promise<VoidDropEncryptRecipientResult>;
       signOpenPgp?(request: VoidDropSignOpenPgpRequest): Promise<DetachedSignature>;
+      preflightScan?(input: DropPreflightScanInput): Promise<DropPreflightResult>;
+      preflightApplyRedaction?(scanId: string): Promise<DropPreflightRedactionResult>;
+      preflightClear?(scanId: string): Promise<boolean>;
       onChanged(callback: (drops: VoidDropRecord[]) => void): () => void;
     };
     audit?: {
@@ -403,6 +414,11 @@ declare global {
       removeAllowlistRule?(ruleId: string): Promise<boolean>;
       clearAllowlist?(): Promise<number>;
       onInterceptChanged?(callback: (intercept: FirewallInterceptView | null) => void): () => void;
+      getDestinationStatus(): Promise<DestinationPermissionStatus>;
+      getContext(): Promise<LocalContextSnapshot>;
+      reportOrigin(
+        report: BrowserOriginReport
+      ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }>;
     };
   }
 }
