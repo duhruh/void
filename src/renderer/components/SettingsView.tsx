@@ -41,6 +41,7 @@ import {
   validateIceServers,
 } from '../utils/voidDropSignaling';
 import SecurityPostureCard from './SecurityPostureCard';
+import AiIntelligenceSettingsPanel from './AiIntelligenceSettingsPanel';
 import { VoidLockup } from './motion';
 
 export type SettingsCategory =
@@ -1044,6 +1045,11 @@ export default function SettingsView({
                 open={true}
                 onUpgradeToAgePq={onUpgradeToAgePq}
                 onOpenIdentityManager={onOpenIdentityManager}
+              />
+
+              <AiIntelligenceSettingsPanel
+                config={config}
+                onUpdateConfig={onUpdateConfig}
               />
 
               <Box sx={CARD_SX}>
