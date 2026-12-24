@@ -263,6 +263,8 @@ async function capture() {
         insertSecret: () => Promise.resolve(),
         quickCreateSecret: () => Promise.resolve(),
         deleteSecret: () => Promise.resolve(),
+        moveSecret: () => Promise.resolve(),
+        moveSecrets: () => Promise.resolve({ succeeded: [], failed: [] }),
         syncSecrets: () => Promise.resolve(),
         pwgen: (argsStr) => {
           if (argsStr && argsStr.includes('--symbols')) {
@@ -783,6 +785,8 @@ async function capture() {
             remainingSeconds: 22,
             period: 30,
           }),
+          decodeQrImage: () => Promise.resolve(null),
+          decodeQrRgba: () => Promise.resolve(null),
         };
       }
     }, {
@@ -1144,7 +1148,7 @@ async function capture() {
     await mockApis(pageSplash, {
       updateStatus: {
         phase: 'downloading',
-        currentVersion: '1.8.0',
+        currentVersion: '1.10.0',
         targetVersion: pkgVersion,
         progress: 68,
         message: `Downloading Void v${pkgVersion}...`,
