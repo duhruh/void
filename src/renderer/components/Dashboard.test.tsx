@@ -79,6 +79,8 @@ describe('Dashboard Component', () => {
       }),
       insertSecret: vi.fn().mockResolvedValue(undefined),
       deleteSecret: vi.fn().mockResolvedValue(undefined),
+      moveSecret: vi.fn().mockResolvedValue(undefined),
+      moveSecrets: vi.fn().mockResolvedValue({ moved: [], failed: [] }),
       syncSecrets: vi.fn().mockResolvedValue(undefined),
       listMounts: vi.fn().mockResolvedValue([
         { alias: 'root', path: '/mock/root', isRoot: true }
@@ -236,7 +238,7 @@ describe('Dashboard Component', () => {
       },
       rawBody: '',
     });
-    window.gopass.readBinarySecret = vi.fn().mockResolvedValue('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+    window.gopass.readBinarySecret = vi.fn().mockResolvedValue(btoa('%PDF-1.4\n'));
 
     await act(async () => {
       render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
@@ -954,5 +956,383 @@ describe('Dashboard Component', () => {
 
     fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
     expect(openQuickCreate).not.toHaveBeenCalled();
+  });
+
+  it('renames and moves a secret into a new directory via MoveSecretDialog', async () => {
+    window.gopass.listSecrets = vi
+      .fn()
+      .mockResolvedValueOnce([
+        'personal/banking/chase',
+        'personal/entertainment/netflix',
+        'work/infra/aws-root',
+      ])
+      .mockResolvedValueOnce([
+        'finance/cards/chase-checking',
+        'personal/entertainment/netflix',
+        'work/infra/aws-root',
+      ]);
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Rename or move secret (F2)' }));
+    });
+
+    expect(screen.getByText('Rename / Move Secret')).toBeInTheDocument();
+
+    const dirInput = screen.getByLabelText('Directory');
+    const nameInput = screen.getByLabelText('Secret Name');
+    await act(async () => {
+      fireEvent.change(dirInput, { target: { value: 'finance/cards' } });
+      fireEvent.change(nameInput, { target: { value: 'chase-checking' } });
+    });
+
+    expect(screen.getByText('New directory')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Move$/i }));
+    });
+
+    expect(window.gopass.moveSecret).toHaveBeenCalledWith(
+      'personal/banking/chase',
+      'finance/cards/chase-checking',
+      false
+    );
+  });
+
+  it('blocks overwrite in MoveSecretDialog until overwrite checkbox is checked', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Rename or move secret (F2)' }));
+    });
+
+    const dirInput = screen.getByLabelText('Directory');
+    const nameInput = screen.getByLabelText('Secret Name');
+    await act(async () => {
+      fireEvent.change(dirInput, { target: { value: 'work/infra' } });
+      fireEvent.change(nameInput, { target: { value: 'aws-root' } });
+    });
+
+    expect(screen.getByText('A secret already exists at this path.')).toBeInTheDocument();
+    const overwriteBtn = screen.getByRole('button', { name: /Overwrite & Move/i });
+    expect(overwriteBtn).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('checkbox', { name: /Overwrite existing secret/i }));
+    });
+    expect(overwriteBtn).toBeEnabled();
+
+    await act(async () => {
+      fireEvent.click(overwriteBtn);
+    });
+
+    expect(window.gopass.moveSecret).toHaveBeenCalledWith(
+      'personal/banking/chase',
+      'work/infra/aws-root',
+      true
+    );
+  });
+
+  it('renames and moves a directory via folder action button', async () => {
+    window.gopass.listSecrets = vi
+      .fn()
+      .mockResolvedValueOnce([
+        'personal/banking/chase',
+        'personal/banking/amex',
+        'work/infra/aws-root',
+      ])
+      .mockResolvedValueOnce([
+        'finance/cards/chase',
+        'finance/cards/amex',
+        'work/infra/aws-root',
+      ]);
+    window.gopass.moveSecrets = vi.fn().mockResolvedValue({
+      moved: [
+        { from: 'personal/banking/chase', to: 'finance/cards/chase' },
+        { from: 'personal/banking/amex', to: 'finance/cards/amex' },
+      ],
+      failed: [],
+    });
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    const folderActions = screen.getAllByRole('button', { name: /Rename or move folder/i });
+    await act(async () => {
+      fireEvent.click(folderActions[1]);
+    });
+
+    expect(screen.getByText('Rename / Move Directory')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Parent Directory'), { target: { value: 'finance' } });
+      fireEvent.change(screen.getByLabelText('Directory Name'), { target: { value: 'cards' } });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Move$/i }));
+    });
+
+    expect(window.gopass.moveSecrets).toHaveBeenCalledWith(
+      [
+        { from: 'personal/banking/chase', to: 'finance/cards/chase' },
+        { from: 'personal/banking/amex', to: 'finance/cards/amex' },
+      ],
+      false
+    );
+  });
+
+  it('supports ctrl-click multi-select bulk move and drag-and-drop onto a folder', async () => {
+    window.gopass.moveSecrets = vi.fn().mockResolvedValue({
+      moved: [
+        { from: 'personal/banking/chase', to: 'archive/chase' },
+        { from: 'personal/entertainment/netflix', to: 'archive/netflix' },
+      ],
+      failed: [],
+    });
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('netflix'), { ctrlKey: true });
+    });
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Move\.\.\./i }));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Destination Directory'), { target: { value: 'archive' } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Move$/i }));
+    });
+
+    expect(window.gopass.moveSecrets).toHaveBeenCalledWith(
+      [
+        { from: 'personal/banking/chase', to: 'archive/chase' },
+        { from: 'personal/entertainment/netflix', to: 'archive/netflix' },
+      ],
+      false
+    );
+
+    const dataStore: Record<string, string> = {};
+    const dataTransfer = {
+      types: ['application/x-void-secret-path'],
+      effectAllowed: 'move',
+      dropEffect: 'move',
+      setData: (type: string, val: string) => {
+        dataStore[type] = val;
+      },
+      getData: (type: string) => dataStore[type] || '',
+    };
+
+    const secretEl = screen.getByText('chase').closest('li')!;
+    const targetFolderEl = screen.getByText('infra').closest('li')!;
+    await act(async () => {
+      fireEvent.dragStart(secretEl, { dataTransfer });
+      fireEvent.dragOver(targetFolderEl, { dataTransfer });
+      fireEvent.drop(targetFolderEl, { dataTransfer });
+    });
+
+    expect(window.gopass.moveSecret).toHaveBeenCalledWith(
+      'personal/banking/chase',
+      'work/infra/chase',
+      false
+    );
+  });
+
+  it('renames/moves secret via Edit Mode Secret Path and dispatches to window.vault for non-gopass vaults', async () => {
+    const moveEntry = vi.fn().mockResolvedValue(undefined);
+    window.vault = {
+      copyField: vi.fn(),
+      listVaults: vi.fn().mockResolvedValue([
+        {
+          id: 'native-1',
+          alias: 'native-1',
+          kind: 'void-native',
+          supportsEncryptedIndex: true,
+          supportsNativePQ: true,
+          readOnly: false,
+          isDefault: true,
+        },
+      ]),
+      listEntries: vi.fn().mockResolvedValue([
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          path: 'personal/banking/chase',
+          type: 'login',
+          tags: [],
+          updatedAt: 1,
+          brokerable: false,
+          vaultId: 'native-1',
+        },
+      ]),
+      getEntry: vi.fn().mockResolvedValue({
+        id: '11111111-1111-4111-8111-111111111111',
+        path: 'personal/banking/chase',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        vaultId: 'native-1',
+        secret: 'mypassword123',
+        metadata: { username: 'alice' },
+        body: 'note',
+      }),
+      moveEntry,
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+
+    const editButtons = screen.getAllByRole('button', { name: /^Edit$/i });
+    await act(async () => {
+      fireEvent.click(editButtons[editButtons.length - 1]);
+    });
+
+    const pathInput = screen.getByLabelText(/Secret Path/i);
+    expect(pathInput).toHaveValue('personal/banking/chase');
+
+    await act(async () => {
+      fireEvent.change(pathInput, { target: { value: 'finance/chase-renamed' } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    });
+
+    expect(moveEntry).toHaveBeenCalledWith(
+      'native-1',
+      '11111111-1111-4111-8111-111111111111',
+      'finance/chase-renamed',
+      false
+    );
+  });
+
+  it('collapses and expands folders via chevron without changing selected folder', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('entertainment')).toBeInTheDocument();
+
+    // Select work/infra so we can confirm collapsing personal does not change selection
+    await act(async () => {
+      fireEvent.click(screen.getByText('infra'));
+    });
+
+    const collapsePersonal = screen.getByRole('button', { name: 'Collapse personal' });
+    expect(collapsePersonal).toHaveAttribute('aria-expanded', 'true');
+
+    await act(async () => {
+      fireEvent.click(collapsePersonal);
+    });
+
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+    expect(screen.queryByText('entertainment')).not.toBeInTheDocument();
+    expect(screen.getAllByText('infra')[0].closest('.nav-tree-item')).toHaveClass('selected');
+    expect(screen.queryByText('aws-root')).toBeInTheDocument();
+
+    const expandPersonal = screen.getByRole('button', { name: 'Expand personal' });
+    expect(expandPersonal).toHaveAttribute('aria-expanded', 'false');
+
+    await act(async () => {
+      fireEvent.click(expandPersonal);
+    });
+
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('entertainment')).toBeInTheDocument();
+  });
+
+  it('toggles all parent folders via Collapse all / Expand all button and reveals matches on search', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse all folders' }));
+    });
+
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+    expect(screen.queryByText('entertainment')).not.toBeInTheDocument();
+    expect(screen.queryByText('infra')).not.toBeInTheDocument();
+    expect(screen.getByText('personal')).toBeInTheDocument();
+    expect(screen.getByText('work')).toBeInTheDocument();
+
+    // Searching reveals nested matches even when parents are collapsed
+    const filterInput = screen.getByPlaceholderText('Filter folders...');
+    await act(async () => {
+      fireEvent.change(filterInput, { target: { value: 'bank' } });
+    });
+    expect(screen.getByText('banking')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.change(filterInput, { target: { value: '' } });
+    });
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Expand all folders' }));
+    });
+    expect(screen.getByText('banking')).toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
+  });
+
+  it('persists collapsed folder state in localStorage across remounts', async () => {
+    let unmountFn!: () => void;
+    await act(async () => {
+      const rendered = render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+      unmountFn = rendered.unmount;
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse personal' }));
+    });
+
+    const saved = JSON.parse(localStorage.getItem('void-collapsed-folders') || '{}');
+    expect(saved.all).toContain('personal');
+
+    unmountFn();
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    expect(screen.queryByText('banking')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expand personal' })).toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
   });
 });

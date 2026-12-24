@@ -63,6 +63,8 @@ vi.mock('./gopass', () => {
     showSecret: vi.fn(),
     insertSecret: vi.fn(),
     deleteSecret: vi.fn(),
+    moveSecret: vi.fn(),
+    moveSecrets: vi.fn(),
     syncSecrets: vi.fn(),
     setGopassPath: vi.fn(),
     executeGopassBinary: vi.fn(),
@@ -290,6 +292,8 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:insert', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:quick-create', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:delete', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:move', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('gopass:move-batch', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('gopass:sync', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('config:load', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('config:save', expect.any(Function));
@@ -327,6 +331,8 @@ describe('Main Process Entry', () => {
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:get', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:put', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:delete', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:move', expect.any(Function));
+    expect(ipcMain.handle).toHaveBeenCalledWith('vault:move-batch', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:sync', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:recipients', expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith('vault:pwgen', expect.any(Function));
@@ -427,8 +433,9 @@ describe('Main Process Entry', () => {
 
     vi.mocked(showSecret).mockResolvedValue({
       password: 'top-secret-password',
-      metadata: { Username: 'alice@example.com', OTP: '654321' },
+      metadata: { Username: 'alice@example.com' },
       rawBody: '',
+      totpUri: 'otpauth://totp/Work:alice%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Work',
     });
 
     mockSpawn.mockImplementation(() => {
@@ -467,10 +474,10 @@ describe('Main Process Entry', () => {
     expect(mockSpawn).not.toHaveBeenCalled();
     expect(clipboard.writeBuffer).not.toHaveBeenCalled();
 
-    // TOTP copy should apply secret handling and be purged on lock-screen
+    // TOTP copy should compute a live 6-digit code, apply secret handling, and be purged on lock-screen
     const totpResult = await copyFieldHandler({}, 'work/email', 'totp');
     expect(totpResult).toEqual({ ok: true, copied: true });
-    expect(clipboard.writeText).toHaveBeenCalledWith('654321');
+    expect(clipboard.writeText).toHaveBeenLastCalledWith(expect.stringMatching(/^\d{6}$/));
     if (process.platform === 'win32' || process.platform === 'darwin') {
       expect(mockSpawn).toHaveBeenCalledTimes(1);
     }

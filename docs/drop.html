@@ -75,6 +75,11 @@
       display: flex;
       flex-direction: column;
       gap: 24px;
+      transition: max-width 0.3s ease;
+    }
+
+    .container.wide {
+      max-width: min(960px, 100%);
     }
 
     header {
@@ -595,11 +600,192 @@
       color: var(--color-outline);
       margin-top: 8px;
     }
+
+    .media-preview-wrapper {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .media-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .media-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .media-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--color-outline);
+    }
+
+    .media-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .mime-badge {
+      font-family: var(--font-mono);
+      background-color: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--glass-border);
+      color: var(--color-on-surface-variant);
+      font-size: 11px;
+      padding: 3px 10px;
+      border-radius: 100px;
+    }
+
+    .media-stage {
+      width: 100%;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--glass-border);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 120px;
+    }
+
+    .media-stage.audio-stage {
+      padding: 28px 20px;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .preview-image {
+      display: block;
+      max-width: 100%;
+      max-height: 70vh;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      cursor: zoom-in;
+    }
+
+    .preview-video {
+      display: block;
+      width: 100%;
+      max-height: 70vh;
+      background: #000;
+      outline: none;
+    }
+
+    .preview-audio {
+      width: 100%;
+      max-width: 520px;
+      outline: none;
+    }
+
+    .preview-pdf {
+      display: block;
+      width: 100%;
+      height: 72vh;
+      min-height: 520px;
+      border: none;
+      background: #1a1820;
+    }
+
+    .media-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .media-actions a.btn-secondary {
+      text-decoration: none;
+    }
+
+    .media-fallback-note {
+      font-size: 12px;
+      color: var(--color-on-surface-variant);
+      text-align: center;
+      padding: 12px 16px;
+      line-height: 1.5;
+    }
+
+    .lightbox-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 4, 10, 0.92);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 9999;
+      cursor: zoom-out;
+    }
+
+    .lightbox-overlay img {
+      max-width: 95vw;
+      max-height: 92vh;
+      object-fit: contain;
+      border-radius: 8px;
+      box-shadow: 0 12px 48px rgba(0, 0, 0, 0.65);
+      cursor: default;
+    }
+
+    .lightbox-close {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(28, 24, 36, 0.85);
+      color: var(--color-on-surface);
+      font-size: 22px;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.2s ease;
+    }
+
+    .lightbox-close:hover {
+      background: rgba(160, 133, 228, 0.35);
+    }
+
+    @media (max-width: 640px) {
+      body {
+        padding: 16px;
+      }
+
+      .card {
+        padding: 20px;
+        border-radius: 20px;
+      }
+
+      .preview-pdf {
+        height: 60vh;
+        min-height: 380px;
+      }
+    }
   </style>
 </head>
 <body>
 
-  <div class="container">
+  <div class="container" id="drop-container">
     <header>
       <div class="logo-glow">
         <svg viewBox="0 0 24 24">
@@ -629,9 +815,39 @@
     const STALE_HEARTBEAT_MS = 45000;
     const POLL_INTERVAL_MS = 2000;
 
+    const container = document.getElementById('drop-container');
     const card = document.getElementById('drop-card');
     let activeCleanup = null;
     let currentParams = null;
+    let activeObjectUrls = [];
+    let activeLightboxCleanup = null;
+
+    function trackObjectUrl(url) {
+      if (url) activeObjectUrls.push(url);
+      return url;
+    }
+
+    function revokeObjectUrls() {
+      if (activeLightboxCleanup) {
+        try { activeLightboxCleanup(); } catch {}
+        activeLightboxCleanup = null;
+      }
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        for (const url of activeObjectUrls) {
+          try { URL.revokeObjectURL(url); } catch {}
+        }
+      }
+      activeObjectUrls = [];
+    }
+
+    function setWideLayout(enabled) {
+      if (!container) return;
+      container.classList.toggle('wide', Boolean(enabled));
+    }
+
+    window.addEventListener('beforeunload', () => {
+      revokeObjectUrls();
+    });
 
     function parseHash(rawHash) {
       const clean = (rawHash || '').replace(/^#/, '').trim();
@@ -657,6 +873,8 @@
     }
 
     function renderLoadingShell(title, subtitle) {
+      revokeObjectUrls();
+      setWideLayout(false);
       card.innerHTML = '';
       card.style.alignItems = 'center';
 
@@ -726,6 +944,8 @@
     }
 
     function showError(message, hint, allowRetry) {
+      revokeObjectUrls();
+      setWideLayout(false);
       card.innerHTML = '';
       card.style.alignItems = 'center';
 
@@ -875,6 +1095,7 @@
     }
 
     function restartConnection() {
+      revokeObjectUrls();
       if (activeCleanup) {
         try { activeCleanup(); } catch {}
         activeCleanup = null;
@@ -1554,6 +1775,7 @@
             name,
             size,
             isFile,
+            mimeType: typeof raw.mimeType === 'string' ? raw.mimeType : '',
             totalEncryptedBytes,
             sha256,
             isAesEncrypted: raw.isAesEncrypted !== false,
@@ -1604,6 +1826,7 @@
           name,
           size,
           isFile,
+          mimeType: typeof raw.mimeType === 'string' ? raw.mimeType : '',
           totalEncryptedBytes,
           sha256,
           isAesEncrypted: raw.isAesEncrypted !== false,
@@ -2387,7 +2610,298 @@
       return sigPanel;
     }
 
+    const PREVIEW_IMAGE_TYPES = new Set([
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+      'image/avif',
+      'image/bmp',
+      'image/x-icon',
+      'image/svg+xml'
+    ]);
+
+    const PREVIEW_VIDEO_TYPES = new Set([
+      'video/mp4',
+      'video/webm',
+      'video/ogg',
+      'video/quicktime'
+    ]);
+
+    const PREVIEW_AUDIO_TYPES = new Set([
+      'audio/mpeg',
+      'audio/wav',
+      'audio/ogg',
+      'audio/mp4',
+      'audio/flac',
+      'audio/aac',
+      'audio/webm'
+    ]);
+
+    const DROP_EXTENSION_MIME_MAP = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      avif: 'image/avif',
+      svg: 'image/svg+xml',
+      bmp: 'image/bmp',
+      ico: 'image/x-icon',
+      mp4: 'video/mp4',
+      m4v: 'video/mp4',
+      webm: 'video/webm',
+      ogv: 'video/ogg',
+      mov: 'video/quicktime',
+      mkv: 'video/x-matroska',
+      avi: 'video/x-msvideo',
+      mp3: 'audio/mpeg',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      oga: 'audio/ogg',
+      opus: 'audio/ogg',
+      m4a: 'audio/mp4',
+      flac: 'audio/flac',
+      aac: 'audio/aac',
+      weba: 'audio/webm',
+      pdf: 'application/pdf'
+    };
+
+    const DROP_MP4_BRANDS = new Set([
+      'isom', 'iso2', 'mp41', 'mp42', 'avc1', 'mp71', 'm4v ',
+      '3gp4', '3gp5', '3gp6', 'dash', 'msnv'
+    ]);
+
+    function asciiAt(bytes, offset, length) {
+      if (offset < 0 || offset + length > bytes.length) return '';
+      let out = '';
+      for (let i = offset; i < offset + length; i++) {
+        out += String.fromCharCode(bytes[i]);
+      }
+      return out;
+    }
+
+    function bytesStartWith(bytes, sig) {
+      if (bytes.length < sig.length) return false;
+      for (let i = 0; i < sig.length; i++) {
+        if (bytes[i] !== sig[i]) return false;
+      }
+      return true;
+    }
+
+    function sniffMimeTypeFromBytes(bytes) {
+      if (!bytes || bytes.length === 0) return null;
+
+      if (bytesStartWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return 'application/pdf';
+      if (bytesStartWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+      if (bytesStartWith(bytes, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+
+      if (bytes.length >= 6) {
+        const gifHeader = asciiAt(bytes, 0, 6);
+        if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') return 'image/gif';
+      }
+
+      if (bytes.length >= 12 && asciiAt(bytes, 0, 4) === 'RIFF') {
+        const formType = asciiAt(bytes, 8, 4);
+        if (formType === 'WEBP') return 'image/webp';
+        if (formType === 'WAVE') return 'audio/wav';
+        if (formType === 'AVI ') return 'video/x-msvideo';
+      }
+
+      if (
+        bytes.length >= 14 &&
+        bytes[0] === 0x42 && bytes[1] === 0x4d &&
+        bytes[6] === 0x00 && bytes[7] === 0x00 &&
+        bytes[8] === 0x00 && bytes[9] === 0x00
+      ) {
+        return 'image/bmp';
+      }
+
+      if (bytesStartWith(bytes, [0x00, 0x00, 0x01, 0x00])) return 'image/x-icon';
+
+      if (bytes.length >= 12 && asciiAt(bytes, 4, 4) === 'ftyp') {
+        const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+        const ftypEnd = boxSize >= 12 ? Math.min(bytes.length, boxSize) : bytes.length;
+        const brands = [asciiAt(bytes, 8, 4).toLowerCase()];
+        for (let offset = 16; offset + 4 <= ftypEnd; offset += 4) {
+          brands.push(asciiAt(bytes, offset, 4).toLowerCase());
+        }
+        if (brands.some(b => b === 'avif' || b === 'avis')) return 'image/avif';
+        if (brands.some(b => b === 'qt  ')) return 'video/quicktime';
+        if (brands.some(b => b === 'm4a ' || b === 'm4b ')) return 'audio/mp4';
+        if (brands.some(b => DROP_MP4_BRANDS.has(b))) return 'video/mp4';
+      }
+
+      if (bytesStartWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) {
+        const headerAscii = asciiAt(bytes, 0, Math.min(bytes.length, 128)).toLowerCase();
+        if (headerAscii.includes('webm')) return 'video/webm';
+        if (headerAscii.includes('matroska')) return 'video/x-matroska';
+      }
+
+      if (bytes.length >= 4 && asciiAt(bytes, 0, 4) === 'OggS') {
+        const headerRaw = asciiAt(bytes, 0, Math.min(bytes.length, 512));
+        if (headerRaw.includes('\x80theora') || headerRaw.includes('fishead')) return 'video/ogg';
+        if (headerRaw.includes('OpusHead') || headerRaw.includes('\x01vorbis')) return 'audio/ogg';
+        return 'application/ogg';
+      }
+
+      if (bytes.length >= 4 && asciiAt(bytes, 0, 4) === 'fLaC') return 'audio/flac';
+
+      if (
+        (bytes.length >= 3 && asciiAt(bytes, 0, 3) === 'ID3') ||
+        (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] === 0xfb || bytes[1] === 0xf3 || bytes[1] === 0xf2))
+      ) {
+        return 'audio/mpeg';
+      }
+
+      try {
+        const slice = bytes.subarray(0, Math.min(bytes.length, 512));
+        let text = new TextDecoder('utf-8', { fatal: false }).decode(slice);
+        if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+        let rest = text.trimStart();
+        if (/^<svg[\s>]/i.test(rest)) return 'image/svg+xml';
+        let progressed = true;
+        while (progressed && rest.length > 0) {
+          progressed = false;
+          const trimmed = rest.trimStart();
+          if (trimmed.length !== rest.length) {
+            rest = trimmed;
+            progressed = true;
+          }
+          if (rest.startsWith('<?xml')) {
+            const endIdx = rest.indexOf('?>');
+            if (endIdx !== -1) {
+              rest = rest.slice(endIdx + 2);
+              progressed = true;
+              continue;
+            }
+            break;
+          }
+          if (rest.startsWith('<!--')) {
+            const endIdx = rest.indexOf('-->');
+            if (endIdx !== -1) {
+              rest = rest.slice(endIdx + 3);
+              progressed = true;
+              continue;
+            }
+            break;
+          }
+          if (/^<!DOCTYPE\s+svg\b/i.test(rest)) {
+            return 'image/svg+xml';
+          }
+        }
+        if (/^<svg[\s>]/i.test(rest.trimStart())) return 'image/svg+xml';
+      } catch {}
+
+      return null;
+    }
+
+    function getFileExtension(filename) {
+      if (!filename) return '';
+      const base = filename.split(/[\\/]/).pop() || filename;
+      const dot = base.lastIndexOf('.');
+      if (dot === -1 || dot === base.length - 1) return '';
+      return base.slice(dot + 1).toLowerCase();
+    }
+
+    function normalizeMime(raw) {
+      if (!raw || typeof raw !== 'string') return '';
+      const base = raw.split(';')[0].trim().toLowerCase();
+      if (!base || base === 'application/octet-stream') return '';
+      return base;
+    }
+
+    function classifyPreviewKind(mime) {
+      if (PREVIEW_IMAGE_TYPES.has(mime)) return 'image';
+      if (PREVIEW_VIDEO_TYPES.has(mime)) return 'video';
+      if (PREVIEW_AUDIO_TYPES.has(mime)) return 'audio';
+      if (mime === 'application/pdf') return 'pdf';
+      return 'none';
+    }
+
+    function resolvePreviewInfo(buffer, metadata) {
+      const sample = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 512));
+      const declared = normalizeMime(metadata && metadata.mimeType);
+      const ext = getFileExtension(metadata && metadata.name);
+      const fromExt = ext ? (DROP_EXTENSION_MIME_MAP[ext] || '') : '';
+      const sniffed = sniffMimeTypeFromBytes(sample);
+
+      let mime = '';
+      if (sniffed) {
+        if (sniffed === 'video/webm' && (declared === 'audio/webm' || ext === 'weba')) {
+          mime = 'audio/webm';
+        } else if (sniffed === 'video/mp4' && (declared === 'audio/mp4' || ext === 'm4a')) {
+          mime = 'audio/mp4';
+        } else if (sniffed === 'application/ogg') {
+          if (declared === 'video/ogg' || ext === 'ogv') mime = 'video/ogg';
+          else mime = 'audio/ogg';
+        } else {
+          mime = sniffed;
+        }
+      } else if (declared) {
+        mime = declared;
+      } else if (fromExt) {
+        mime = fromExt;
+      } else {
+        mime = 'application/octet-stream';
+      }
+
+      const kind = classifyPreviewKind(mime);
+      if (kind === 'none') {
+        return { kind: 'none', mimeType: 'application/octet-stream', isSvg: false };
+      }
+      return { kind, mimeType: mime, isSvg: mime === 'image/svg+xml' };
+    }
+
+    function openImageLightbox(src, alt) {
+      if (activeLightboxCleanup) {
+        try { activeLightboxCleanup(); } catch {}
+        activeLightboxCleanup = null;
+      }
+
+      const overlay = document.createElement('div');
+      overlay.className = 'lightbox-overlay';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'lightbox-close';
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', 'Close fullscreen preview');
+      closeBtn.textContent = '\u00d7';
+
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = alt || 'Expanded preview';
+      img.addEventListener('click', (e) => e.stopPropagation());
+
+      const close = () => {
+        document.removeEventListener('keydown', onKeyDown);
+        overlay.remove();
+        if (activeLightboxCleanup === close) {
+          activeLightboxCleanup = null;
+        }
+      };
+
+      const onKeyDown = (e) => {
+        if (e.key === 'Escape') close();
+      };
+
+      overlay.addEventListener('click', close);
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        close();
+      });
+      document.addEventListener('keydown', onKeyDown);
+
+      overlay.appendChild(closeBtn);
+      overlay.appendChild(img);
+      document.body.appendChild(overlay);
+      activeLightboxCleanup = close;
+    }
+
     function renderTextNote(text, metadata, signatureResult) {
+      setWideLayout(false);
       const wrapper = document.createElement('div');
       wrapper.className = 'text-payload-container';
 
@@ -2440,54 +2954,210 @@
 
     function renderFileDownload(buffer, metadata, signatureResult) {
       const safeName = metadata.name || 'download.bin';
-      const wrapper = document.createElement('div');
-      wrapper.className = 'file-details';
+      const preview = resolvePreviewInfo(buffer, metadata);
 
-      wrapper.innerHTML = `
-        <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
-          <polyline points="13 2 13 9 20 9"/>
-        </svg>
-      `;
+      if (preview.kind === 'none') {
+        setWideLayout(false);
+        const wrapper = document.createElement('div');
+        wrapper.className = 'file-details';
+
+        wrapper.innerHTML = `
+          <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
+            <polyline points="13 2 13 9 20 9"/>
+          </svg>
+        `;
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'file-name';
+        nameEl.textContent = safeName;
+
+        const sizeEl = document.createElement('div');
+        sizeEl.className = 'file-size';
+        sizeEl.textContent = formatSize(metadata.size || buffer.byteLength);
+
+        wrapper.appendChild(nameEl);
+        wrapper.appendChild(sizeEl);
+
+        const badge = createSignatureBadge(signatureResult);
+        if (badge) {
+          badge.style.marginTop = '6px';
+          wrapper.appendChild(badge);
+        }
+
+        const downloadBtn = document.createElement('a');
+        downloadBtn.className = 'btn-primary';
+        downloadBtn.style.marginTop = '12px';
+        downloadBtn.textContent = 'Download File';
+        const blob = new Blob([buffer], { type: 'application/octet-stream' });
+        downloadBtn.href = trackObjectUrl(URL.createObjectURL(blob));
+        downloadBtn.download = safeName;
+        wrapper.appendChild(downloadBtn);
+
+        if (signatureResult && signatureResult.status !== 'unsigned') {
+          const sigWrap = document.createElement('div');
+          sigWrap.style.width = '100%';
+          sigWrap.style.marginTop = '12px';
+          sigWrap.appendChild(createSignaturePanel(signatureResult, safeName));
+          wrapper.appendChild(sigWrap);
+        }
+
+        card.appendChild(wrapper);
+        return;
+      }
+
+      // Adaptable wide layout for images, videos, and PDFs (compact for audio)
+      setWideLayout(preview.kind === 'image' || preview.kind === 'video' || preview.kind === 'pdf');
+
+      const previewBlob = new Blob([buffer], { type: preview.mimeType });
+      const previewUrl = trackObjectUrl(URL.createObjectURL(previewBlob));
+      // Download SVGs as octet-stream so saving/handling stays safe
+      const downloadUrl = preview.isSvg
+        ? trackObjectUrl(URL.createObjectURL(new Blob([buffer], { type: 'application/octet-stream' })))
+        : previewUrl;
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'media-preview-wrapper';
+
+      const header = document.createElement('div');
+      header.className = 'media-header';
+
+      const titleGroup = document.createElement('div');
+      titleGroup.className = 'media-title-group';
 
       const nameEl = document.createElement('div');
       nameEl.className = 'file-name';
       nameEl.textContent = safeName;
 
-      const sizeEl = document.createElement('div');
-      sizeEl.className = 'file-size';
-      sizeEl.textContent = formatSize(metadata.size || buffer.byteLength);
+      const metaRow = document.createElement('div');
+      metaRow.className = 'media-meta';
+      const sizeSpan = document.createElement('span');
+      sizeSpan.textContent = formatSize(metadata.size || buffer.byteLength);
+      metaRow.appendChild(sizeSpan);
 
-      wrapper.appendChild(nameEl);
-      wrapper.appendChild(sizeEl);
+      titleGroup.appendChild(nameEl);
+      titleGroup.appendChild(metaRow);
+      header.appendChild(titleGroup);
 
-      const badge = createSignatureBadge(signatureResult);
-      if (badge) {
-        badge.style.marginTop = '6px';
-        wrapper.appendChild(badge);
+      const badges = document.createElement('div');
+      badges.className = 'media-badges';
+
+      const mimeBadge = document.createElement('span');
+      mimeBadge.className = 'mime-badge';
+      mimeBadge.textContent = preview.mimeType;
+      badges.appendChild(mimeBadge);
+
+      const sigBadge = createSignatureBadge(signatureResult);
+      if (sigBadge) {
+        badges.appendChild(sigBadge);
       }
+
+      header.appendChild(badges);
+      wrapper.appendChild(header);
+
+      const stage = document.createElement('div');
+      stage.className = preview.kind === 'audio' ? 'media-stage audio-stage' : 'media-stage';
+
+      const showStageFallback = (message) => {
+        stage.innerHTML = '';
+        const fallback = document.createElement('div');
+        fallback.className = 'media-fallback-note';
+        fallback.textContent = message;
+        stage.appendChild(fallback);
+      };
+
+      if (preview.kind === 'image') {
+        const img = document.createElement('img');
+        img.className = 'preview-image';
+        img.src = previewUrl;
+        img.alt = safeName;
+        img.addEventListener('click', () => openImageLightbox(previewUrl, safeName));
+        img.addEventListener('error', () => {
+          showStageFallback('This image format could not be rendered by your browser. Use Download File to view it locally.');
+        });
+        stage.appendChild(img);
+      } else if (preview.kind === 'video') {
+        const video = document.createElement('video');
+        video.className = 'preview-video';
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.src = previewUrl;
+        video.addEventListener('error', () => {
+          showStageFallback('Your browser could not play this video codec inline. Use Download File to open it in a media player.');
+        });
+        stage.appendChild(video);
+      } else if (preview.kind === 'audio') {
+        const audioIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        audioIcon.setAttribute('viewBox', '0 0 24 24');
+        audioIcon.setAttribute('fill', 'none');
+        audioIcon.setAttribute('stroke', 'currentColor');
+        audioIcon.setAttribute('stroke-width', '1.8');
+        audioIcon.style.width = '40px';
+        audioIcon.style.height = '40px';
+        audioIcon.style.color = 'var(--color-primary)';
+        audioIcon.innerHTML = '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>';
+        stage.appendChild(audioIcon);
+
+        const audio = document.createElement('audio');
+        audio.className = 'preview-audio';
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.src = previewUrl;
+        audio.addEventListener('error', () => {
+          showStageFallback('Your browser could not play this audio format inline. Use Download File to open it locally.');
+        });
+        stage.appendChild(audio);
+      } else if (preview.kind === 'pdf') {
+        const iframe = document.createElement('iframe');
+        iframe.className = 'preview-pdf';
+        iframe.src = previewUrl;
+        iframe.title = safeName;
+        stage.appendChild(iframe);
+      }
+
+      wrapper.appendChild(stage);
+
+      if (preview.kind === 'pdf') {
+        const pdfHint = document.createElement('div');
+        pdfHint.className = 'media-fallback-note';
+        pdfHint.style.padding = '0';
+        pdfHint.textContent = 'If the PDF preview appears blank on your device or mobile browser, use Open in New Tab or Download File below.';
+        wrapper.appendChild(pdfHint);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'media-actions';
 
       const downloadBtn = document.createElement('a');
       downloadBtn.className = 'btn-primary';
-      downloadBtn.style.marginTop = '12px';
       downloadBtn.textContent = 'Download File';
-      const blob = new Blob([buffer], { type: 'application/octet-stream' });
-      downloadBtn.href = URL.createObjectURL(blob);
+      downloadBtn.href = downloadUrl;
       downloadBtn.download = safeName;
-      wrapper.appendChild(downloadBtn);
+      actions.appendChild(downloadBtn);
+
+      // Never allow opening SVGs directly as a top-level document
+      if (!preview.isSvg) {
+        const openBtn = document.createElement('a');
+        openBtn.className = 'btn-secondary';
+        openBtn.textContent = 'Open in New Tab';
+        openBtn.href = previewUrl;
+        openBtn.target = '_blank';
+        openBtn.rel = 'noopener noreferrer';
+        actions.appendChild(openBtn);
+      }
+
+      wrapper.appendChild(actions);
 
       if (signatureResult && signatureResult.status !== 'unsigned') {
-        const sigWrap = document.createElement('div');
-        sigWrap.style.width = '100%';
-        sigWrap.style.marginTop = '12px';
-        sigWrap.appendChild(createSignaturePanel(signatureResult, safeName));
-        wrapper.appendChild(sigWrap);
+        wrapper.appendChild(createSignaturePanel(signatureResult, safeName));
       }
 
       card.appendChild(wrapper);
     }
 
     function renderAgeDownload(buffer, metadata, signatureResult) {
+      setWideLayout(false);
       const baseName = metadata.name || 'payload';
       const safeName = baseName.endsWith('.age') ? baseName : `${baseName}.age`;
       const isPq = metadata.recipientEncryption?.mode === 'age-pq' || Boolean(metadata.recipientEncryption?.isPostQuantum);
@@ -2530,7 +3200,7 @@
       downloadBtn.style.marginTop = '8px';
       downloadBtn.textContent = 'Download Encrypted .AGE';
       const blob = new Blob([buffer], { type: 'application/octet-stream' });
-      downloadBtn.href = URL.createObjectURL(blob);
+      downloadBtn.href = trackObjectUrl(URL.createObjectURL(blob));
       downloadBtn.download = safeName;
 
       wrapper.appendChild(titleEl);
@@ -2558,6 +3228,7 @@
     }
 
     function renderGpgDownload(gpgStr, metadata, signatureResult) {
+      setWideLayout(false);
       const baseName = metadata.name || 'payload';
       const safeName = baseName.endsWith('.gpg') ? baseName : `${baseName}.gpg`;
       const outputName = baseName.endsWith('.gpg') ? baseName.slice(0, -4) : baseName;
@@ -2598,7 +3269,7 @@
       downloadBtn.style.marginTop = '10px';
       downloadBtn.textContent = 'Download Encrypted .GPG';
       const blob = new Blob([gpgStr], { type: 'text/plain' });
-      downloadBtn.href = URL.createObjectURL(blob);
+      downloadBtn.href = trackObjectUrl(URL.createObjectURL(blob));
       downloadBtn.download = safeName;
 
       wrapper.appendChild(titleEl);

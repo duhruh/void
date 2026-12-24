@@ -1,4 +1,5 @@
 import type { VoidDropRecord } from '../../main/config';
+import { detectFileMimeType } from './mimeType';
 import {
   VOID_DROP_ENVELOPE_VERSION,
   type VoidDropEnvelopeV3Header,
@@ -346,6 +347,7 @@ export interface BuildEnvelopeV3HeaderInput {
   totalEncryptedBytes: number;
   sha256: string;
   plaintextSha256?: string;
+  mimeType?: string;
 }
 
 /**
@@ -402,12 +404,18 @@ export function buildEnvelopeV3Header(input: BuildEnvelopeV3HeaderInput): VoidDr
 
   const legacySig = senderSignature.signature || drop.signature || '';
 
+  const resolvedMimeType =
+    drop.isFile && normalizedMode === 'none'
+      ? input.mimeType || drop.mimeType || 'application/octet-stream'
+      : undefined;
+
   return {
     type: 'header',
     envelopeVersion: VOID_DROP_ENVELOPE_VERSION,
     name: drop.name,
     size: drop.size,
     isFile: drop.isFile,
+    ...(resolvedMimeType ? { mimeType: resolvedMimeType } : {}),
     totalEncryptedBytes,
     sha256,
     isAesEncrypted: true,
@@ -496,6 +504,7 @@ export function parseEnvelopeHeader(raw: unknown): ParsedEnvelopeHeader {
       name: obj.name,
       size,
       isFile: obj.isFile,
+      ...(typeof obj.mimeType === 'string' && obj.mimeType ? { mimeType: obj.mimeType } : {}),
       totalEncryptedBytes,
       sha256,
       isAesEncrypted: true,
@@ -571,6 +580,7 @@ export function parseEnvelopeHeader(raw: unknown): ParsedEnvelopeHeader {
       name: obj.name,
       size,
       isFile: obj.isFile,
+      ...(typeof obj.mimeType === 'string' && obj.mimeType ? { mimeType: obj.mimeType } : {}),
       totalEncryptedBytes,
       sha256,
       isAesEncrypted: true,
@@ -623,7 +633,7 @@ export async function buildEncryptedWirePayload(
   drop: VoidDropRecord,
   rawFileBytes?: Uint8Array,
   readFileByToken?: (fileToken: string) => Promise<string>
-): Promise<{ encryptedBytes: Uint8Array; sha256: string; plaintextSha256?: string }> {
+): Promise<{ encryptedBytes: Uint8Array; sha256: string; plaintextSha256?: string; detectedMimeType?: string }> {
   if (!drop.aesKeyHex) {
     throw new Error('Missing AES key for Void Drop.');
   }
@@ -632,6 +642,7 @@ export async function buildEncryptedWirePayload(
   const isRecipientEncrypted = recipientMode !== 'none' || Boolean(drop.gpgEncrypt);
 
   let wireBytes: Uint8Array;
+  let detectedMimeType: string | undefined;
   if (drop.preparedEncryptedPayload) {
     wireBytes = decodePreparedEncryptedPayload(drop.preparedEncryptedPayload);
   } else if (drop.gpgEncrypt || recipientMode === 'openpgp') {
@@ -655,6 +666,11 @@ export async function buildEncryptedWirePayload(
     } else {
       throw new Error('File data is missing for this drop.');
     }
+    detectedMimeType = detectFileMimeType({
+      bytes: wireBytes,
+      filename: drop.name,
+      declaredType: drop.mimeType,
+    });
   } else {
     wireBytes = new TextEncoder().encode(drop.text || '');
   }
@@ -662,5 +678,5 @@ export async function buildEncryptedWirePayload(
   const plaintextSha256 = isRecipientEncrypted ? undefined : await sha256Hex(wireBytes);
   const encryptedBytes = await encryptAesGcm(wireBytes, drop.aesKeyHex);
   const sha256 = await sha256Hex(encryptedBytes);
-  return { encryptedBytes, sha256, plaintextSha256 };
+  return { encryptedBytes, sha256, plaintextSha256, detectedMimeType };
 }

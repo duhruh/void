@@ -124,6 +124,24 @@ describe('GopassBackend', () => {
     backend.purgeVolatileState();
   });
 
+  it('supports move with storePrefix and force option', async () => {
+    const moveSecret = vi.fn().mockResolvedValue(undefined);
+    const backend = new GopassBackend({
+      id: 'work-vault',
+      storePrefix: 'work',
+      deps: { moveSecret },
+    });
+
+    await backend.move('old/item', 'new/folder/item', { userInitiated: true });
+    expect(moveSecret).toHaveBeenCalledWith('work/old/item', 'work/new/folder/item', false);
+
+    await backend.move('old/item', 'new/folder/item', { userInitiated: true }, { force: true });
+    expect(moveSecret).toHaveBeenCalledWith('work/old/item', 'work/new/folder/item', true);
+
+    await expect(backend.move('../escape', 'safe/path', {})).rejects.toThrow(/traversal/i);
+    await expect(backend.move('safe/path', '../escape', {})).rejects.toThrow(/traversal/i);
+  });
+
   it('rejects path traversal entry ids', async () => {
     const backend = new GopassBackend({ deps: { showSecret: vi.fn() } });
     await expect(backend.get('../etc/passwd', {})).rejects.toThrow(/traversal/i);

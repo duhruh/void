@@ -5,6 +5,7 @@ import * as path from 'path';
 import { PassThrough } from 'stream';
 import {
   deleteSecret,
+  moveSecret,
   executeGopassBinary,
   getGopassPath,
   insertSecret,
@@ -57,9 +58,11 @@ export interface GopassBackendDeps {
     secretPath: string,
     password: string,
     metadata?: Record<string, string>,
-    rawBody?: string
+    rawBody?: string,
+    totpUri?: string
   ) => Promise<void>;
   deleteSecret: (secretPath: string) => Promise<void>;
+  moveSecret: (fromPath: string, toPath: string, force?: boolean) => Promise<void>;
   syncSecrets: () => Promise<void>;
   listMounts: () => Promise<MountInfo[]>;
   executeGopassBinary: (args: string[], stdinData?: string | Buffer) => Promise<Buffer>;
@@ -92,6 +95,7 @@ function createDefaultDeps(overrides?: Partial<GopassBackendDeps>): GopassBacken
     showSecret,
     insertSecret,
     deleteSecret,
+    moveSecret,
     syncSecrets,
     listMounts,
     executeGopassBinary,
@@ -327,19 +331,36 @@ export class GopassBackend implements VaultBackend {
       secret: data.password,
       metadata: { ...data.metadata },
       body: data.rawBody,
+      ...(data.totpUri ? { totpUri: data.totpUri } : {}),
     };
   }
 
   async put(entry: VaultEntry, _ctx: AccessContext): Promise<void> {
     const targetId = entry.path || entry.id;
     const fullPath = this.toFullPath(targetId);
-    await this.deps.insertSecret(fullPath, entry.secret, entry.metadata, entry.body);
+    if (entry.totpUri !== undefined) {
+      await this.deps.insertSecret(fullPath, entry.secret, entry.metadata, entry.body, entry.totpUri);
+    } else {
+      await this.deps.insertSecret(fullPath, entry.secret, entry.metadata, entry.body);
+    }
     this.cachedSummaries = null;
   }
 
   async delete(id: string, _ctx: AccessContext): Promise<void> {
     const fullPath = this.toFullPath(id);
     await this.deps.deleteSecret(fullPath);
+    this.cachedSummaries = null;
+  }
+
+  async move(
+    fromId: string,
+    toPath: string,
+    _ctx: AccessContext,
+    options?: { force?: boolean }
+  ): Promise<void> {
+    const fullFrom = this.toFullPath(fromId);
+    const fullTo = this.toFullPath(toPath);
+    await this.deps.moveSecret(fullFrom, fullTo, Boolean(options?.force));
     this.cachedSummaries = null;
   }
 

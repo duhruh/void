@@ -43,12 +43,34 @@ import PeopleIcon from '@mui/icons-material/PeopleOutlineOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
 import HistoryIcon from '@mui/icons-material/HistoryOutlined';
 import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
+import DriveFileMoveIcon from '@mui/icons-material/DriveFileMoveOutlined';
+import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutlineOutlined';
+import CloseIcon from '@mui/icons-material/CloseOutlined';
+import UnfoldLessIcon from '@mui/icons-material/UnfoldLessOutlined';
+import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
+import MoveSecretDialog, { MoveDialogMode, MoveDialogConfirmMeta } from './MoveSecretDialog';
+import {
+  extractAllDirectories,
+  filterVisibleFolders,
+  getAncestorFolders,
+  getParentFolders,
+  normalizeSecretPath,
+  planSecretsMoveToDirectory,
+  resolveFullFolderPath,
+  toRelativeFolderPath,
+  validateSecretPath,
+} from '../utils/secretPaths';
 import type { UpdateStatus } from '../../main/updater';
 import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
+import TotpCard from './TotpCard';
+import TotpMigrationDialog from './TotpMigrationDialog';
+import { recordKnownTotpPath } from '../utils/totpPathCache';
+import QrCodeIcon from '@mui/icons-material/QrCode2Outlined';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
+import { detectFileMimeType } from '../utils/mimeType';
 import { buildVoidDropUrl, resolveActiveSignalingConfig } from '../utils/voidDropSignaling';
 import VoidAnimatedLogo from './VoidAnimatedLogo';
 import SettingsView from './SettingsView';
@@ -57,7 +79,7 @@ import AuditLogView from './AuditLogView';
 import BrokerPolicyEditor from './BrokerPolicyEditor';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
-import type { VaultDescriptor } from '../../main/core/types';
+import type { MoveOperation, VaultDescriptor } from '../../main/core/types';
 import Chip from '@mui/material/Chip';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { SEASONAL_EVENTS_BY_ID, isHolidayId } from '../seasonal/seasonalSchedule';
@@ -104,6 +126,45 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [folderQuery, setFolderQuery] = useState('');
   const [secretQuery, setSecretQuery] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const COLLAPSED_FOLDERS_STORAGE_KEY = 'void-collapsed-folders';
+  const [collapsedByStore, setCollapsedByStore] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem('void-collapsed-folders');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, string[]>;
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return {};
+  });
+  const dragExpandTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragExpandFolderRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_FOLDERS_STORAGE_KEY, JSON.stringify(collapsedByStore));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [collapsedByStore]);
+
+  const clearDragExpandTimer = () => {
+    if (dragExpandTimerRef.current) {
+      clearTimeout(dragExpandTimerRef.current);
+      dragExpandTimerRef.current = null;
+    }
+    dragExpandFolderRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      clearDragExpandTimer();
+    };
+  }, []);
 
   // Mounts/Stores State
   const [mounts, setMounts] = useState<Array<{ alias: string; path: string; isRoot: boolean }>>([]);
@@ -138,6 +199,30 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [newSecretPath, setNewSecretPath] = useState('');
+  const [editedSecretPath, setEditedSecretPath] = useState('');
+  const initialEditSecretRef = React.useRef<SecretData | null>(null);
+
+  // Move / Rename / Multi-select / Drag-and-drop State
+  const [moveDialogMode, setMoveDialogMode] = useState<MoveDialogMode | null>(null);
+  const [isMoving, setIsMoving] = useState(false);
+  const [selectedSecretPaths, setSelectedSecretPaths] = useState<Set<string>>(new Set());
+  const [lastClickedSecret, setLastClickedSecret] = useState<string | null>(null);
+  const [draggedSecrets, setDraggedSecrets] = useState<string[]>([]);
+  const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
+  const [secretContextMenu, setSecretContextMenu] = useState<{
+    mouseX: number;
+    mouseY: number;
+    secretPath: string;
+  } | null>(null);
+  const [folderContextMenu, setFolderContextMenu] = useState<{
+    mouseX: number;
+    mouseY: number;
+    folderKey: string;
+    fullFolderPath: string;
+  } | null>(null);
+
+  const SECRET_DRAG_MIME = 'application/x-void-secret-path';
+  const isReadOnlyVault = Boolean(dataSourceVault?.readOnly);
   const isEditingRef = React.useRef(isEditing);
   const isCreatingNewRef = React.useRef(isCreatingNew);
 
@@ -153,6 +238,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
   const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'audit' | 'settings' | 'developer'>('vault');
+  const [totpMigrationOpen, setTotpMigrationOpen] = useState(false);
   const [voidDropPrefill, setVoidDropPrefill] = useState<VoidDropPrefillRequest | null>(null);
   const [developerCategory, setDeveloperCategory] = useState<DeveloperCategory>('debug');
   const [seasonalIdleOverride, setSeasonalIdleOverride] = useState<number | null>(null);
@@ -456,7 +542,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   // Load secret paths from the active vault backend (strictly keeping dataSourceVault synced with displayed rows)
-  const loadSecretsList = async (storeOverride?: string, vaultListOverride?: VaultDescriptor[]) => {
+  const loadSecretsList = async (storeOverride?: string, vaultListOverride?: VaultDescriptor[]): Promise<string[]> => {
     const targetStore = storeOverride ?? selectedStore;
     const targetVault = resolveVaultForStore(targetStore, vaultListOverride ?? vaultsRef.current);
 
@@ -473,13 +559,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setSecretIdByPath(idMap);
         setDataSourceVault(targetVault);
         setSecrets(paths);
+        return paths;
       } catch (err) {
         console.error('Failed to load entries from vault:', err);
         setSecretIdByPath({});
         setDataSourceVault(targetVault);
         setSecrets([]);
+        return [];
       }
-      return;
     }
 
     if (window.gopass) {
@@ -488,10 +575,12 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setSecretIdByPath({});
         setDataSourceVault(targetVault?.kind === 'gopass' ? targetVault : null);
         setSecrets(paths);
+        return paths;
       } catch (err) {
         console.error('Failed to load secrets:', err);
       }
     }
+    return secrets;
   };
 
   // Load mounts list & registered multi-vault descriptors
@@ -571,7 +660,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setSecretQuery('');
         setFolderQuery('');
         if (!isEditingRef.current && !isCreatingNewRef.current) {
-          setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+          setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
           setSelectedSecretPath(null);
           setNewSecretPath('');
         }
@@ -619,18 +708,25 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     };
   }, []);
 
-  // Local Ctrl+N / Ctrl+Shift+N shortcut to open Quick Create (disabled while on Audit, Settings, or Developer view)
+  // Local Ctrl+N / Ctrl+Shift+N to open Quick Create and F2 to rename/move selected secret
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeTab === 'audit' || activeTab === 'settings' || activeTab === 'developer') return;
+      if (activeTab === 'audit' || activeTab === 'settings' || activeTab === 'developer' || moveDialogMode) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         window.windowControl?.openQuickCreate?.();
+        return;
+      }
+      if (e.key === 'F2' && !isEditing && selectedSecretPath && !isReadOnlyVault) {
+        const tag = (document.activeElement?.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault();
+        setMoveDialogMode({ kind: 'secret', secretPath: selectedSecretPath });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab]);
+  }, [activeTab, moveDialogMode, isEditing, selectedSecretPath, isReadOnlyVault]);
 
   const selectedBrokerHandle = useMemo(() => {
     if (!selectedSecretPath || isCreatingNew) return '';
@@ -662,7 +758,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     // Whitelist of common file extensions to prevent treating domain names (e.g. facebook.com) as files
     const commonFileExtensions = new Set([
       // Images
-      'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'tiff',
+      'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp', 'tiff',
+      // Media
+      'mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'mp3', 'wav', 'ogg', 'm4a', 'flac',
       // Documents
       'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'rtf', 'csv', 'md', 'pages', 'numbers', 'key', 'log', 'sql',
       // Archives
@@ -689,19 +787,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       if (match) filename = match[1];
     }
 
-    let mimeType = 'application/octet-stream';
-    if (activeSecret.metadata['mimeType']) {
-      mimeType = activeSecret.metadata['mimeType'];
-    } else {
-      const ext = filename.split('.').pop()?.toLowerCase();
-      if (ext === 'png') mimeType = 'image/png';
-      else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
-      else if (ext === 'gif') mimeType = 'image/gif';
-      else if (ext === 'pdf') mimeType = 'application/pdf';
-    }
+    const mimeType = detectFileMimeType({
+      base64: binaryBase64,
+      filename,
+      declaredType: activeSecret.metadata['mimeType'],
+    });
 
     return { filename, mimeType };
-  }, [isFileSecret, activeSecret, selectedSecretPath]);
+  }, [isFileSecret, activeSecret, selectedSecretPath, binaryBase64]);
 
   const getByteSize = (b64: string) => {
     let len = b64.length;
@@ -754,6 +847,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     }
   }, [selectedSecretPath, isFileSecret, dataSourceVault?.id, dataSourceVault?.kind]);
 
+  const allDirectories = useMemo(() => extractAllDirectories(secrets), [secrets]);
+  const subMountAliases = useMemo(
+    () => new Set(mounts.filter((m) => !m.isRoot).map((m) => m.alias)),
+    [mounts]
+  );
+
+  useEffect(() => {
+    setSelectedSecretPaths(new Set());
+    setLastClickedSecret(null);
+  }, [selectedStore, dataSourceVault?.id]);
+
   // Filter secrets by active store
   const secretsInStore = useMemo(() => {
     if (dataSourceVault && dataSourceVault.kind !== 'gopass') {
@@ -775,7 +879,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   }, [secrets, selectedStore, mounts, dataSourceVault]);
 
   // Compute folder tree structure
-  const folders = useMemo(() => {
+  const allStoreFolders = useMemo(() => {
     const set = new Set<string>();
     secretsInStore.forEach((pathStr) => {
       let prefix = '';
@@ -797,13 +901,68 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       }
     });
 
-    const list = Array.from(set);
-    if (!folderQuery) return list.sort();
+    return Array.from(set).sort();
+  }, [secretsInStore, selectedStore]);
 
-    return list
-      .filter((f) => f.toLowerCase().includes(folderQuery.toLowerCase()))
-      .sort();
-  }, [secretsInStore, selectedStore, folderQuery]);
+  const collapsedFolders = useMemo(
+    () => new Set(collapsedByStore[selectedStore] || []),
+    [collapsedByStore, selectedStore]
+  );
+
+  const parentFolders = useMemo(
+    () => getParentFolders(allStoreFolders),
+    [allStoreFolders]
+  );
+
+  const folders = useMemo(
+    () => filterVisibleFolders(allStoreFolders, collapsedFolders, folderQuery),
+    [allStoreFolders, collapsedFolders, folderQuery]
+  );
+
+  const allParentsCollapsed = useMemo(
+    () =>
+      parentFolders.size > 0 &&
+      Array.from(parentFolders).every((f) => collapsedFolders.has(f)),
+    [parentFolders, collapsedFolders]
+  );
+
+  const toggleFolderCollapsed = (folderKey: string) => {
+    setCollapsedByStore((prev) => {
+      const current = new Set(prev[selectedStore] || []);
+      if (current.has(folderKey)) {
+        current.delete(folderKey);
+      } else {
+        current.add(folderKey);
+      }
+      return { ...prev, [selectedStore]: Array.from(current) };
+    });
+  };
+
+  const expandFolderKey = (folderKey: string) => {
+    setCollapsedByStore((prev) => {
+      const list = prev[selectedStore] || [];
+      if (!list.includes(folderKey)) return prev;
+      return { ...prev, [selectedStore]: list.filter((f) => f !== folderKey) };
+    });
+  };
+
+  const expandAncestorsOf = (folderKey: string) => {
+    const ancestors = getAncestorFolders(folderKey);
+    if (ancestors.length === 0) return;
+    setCollapsedByStore((prev) => {
+      const list = prev[selectedStore] || [];
+      const next = list.filter((f) => !ancestors.includes(f));
+      if (next.length === list.length) return prev;
+      return { ...prev, [selectedStore]: next };
+    });
+  };
+
+  const handleToggleAllFolders = () => {
+    setCollapsedByStore((prev) => ({
+      ...prev,
+      [selectedStore]: allParentsCollapsed ? [] : Array.from(parentFolders),
+    }));
+  };
 
   // Compute secrets inside chosen folder
   const secretsInFolder = useMemo(() => {
@@ -841,14 +1000,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
         const entryId = secretIdByPath[pathStr] || pathStr;
         const entry = await window.vault.getEntry(dataSourceVault.id, entryId);
+        recordKnownTotpPath(pathStr, Boolean(entry.totpUri));
         setActiveSecret({
           password: entry.secret,
           metadata: entry.metadata || {},
           rawBody: entry.body || '',
+          ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
         });
         setShowPassword(false);
       } else if (window.gopass) {
         const details = await window.gopass.showSecret(pathStr);
+        recordKnownTotpPath(pathStr, Boolean(details.totpUri));
         setActiveSecret(details);
         setShowPassword(false);
       }
@@ -858,18 +1020,24 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   // Setup empty editor for creating new secret
-  const handleAddNewSecret = () => {
+  const handleAddNewSecret = (overrideFullFolder?: string) => {
     setIsCreatingNew(true);
     setIsEditing(true);
     setSelectedSecretPath(null);
     setPendingImportFile(null);
+    setEditedSecretPath('');
+    initialEditSecretRef.current = null;
     
     let defaultPrefix = '';
-    if (selectedStore !== 'all' && selectedStore !== 'root') {
-      defaultPrefix = `${selectedStore}/`;
-    }
-    if (selectedFolder && selectedFolder !== 'root') {
-      defaultPrefix += `${selectedFolder}/`;
+    if (overrideFullFolder !== undefined) {
+      defaultPrefix = overrideFullFolder ? `${overrideFullFolder}/` : '';
+    } else {
+      if (selectedStore !== 'all' && selectedStore !== 'root') {
+        defaultPrefix = `${selectedStore}/`;
+      }
+      if (selectedFolder && selectedFolder !== 'root') {
+        defaultPrefix += `${selectedFolder}/`;
+      }
     }
     setNewSecretPath(defaultPrefix);
     
@@ -877,8 +1045,20 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       password: '',
       metadata: { username: '' },
       rawBody: '',
+      totpUri: undefined,
     });
     setShowPassword(true);
+  };
+
+  const handleStartEdit = () => {
+    if (!selectedSecretPath) return;
+    setEditedSecretPath(selectedSecretPath);
+    initialEditSecretRef.current = {
+      password: activeSecret.password,
+      metadata: { ...activeSecret.metadata },
+      rawBody: activeSecret.rawBody,
+    };
+    setIsEditing(true);
   };
 
   // Add/Remove Metadata fields
@@ -914,10 +1094,304 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     });
   };
 
+  // Execute single or batch move operations across gopass, Age+Git, or Void Native vaults
+  const executeMoves = async (
+    moves: MoveOperation[],
+    force: boolean,
+    options?: MoveDialogConfirmMeta
+  ) => {
+    if (moves.length === 0 || isReadOnlyVault) return;
+    setIsMoving(true);
+    setSyncStatus('syncing');
+    try {
+      let moved: MoveOperation[] = [];
+      let failed: Array<{ from: string; to: string; error: string }> = [];
+
+      const useVaultApi = Boolean(dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault);
+
+      if (useVaultApi && dataSourceVault && window.vault) {
+        const mappedMoves = moves.map((op) => ({
+          from: secretIdByPath[op.from] || op.from,
+          to: op.to,
+          displayFrom: op.from,
+        }));
+        const displayById = new Map<string, string>(
+          mappedMoves.map((m) => [m.from, m.displayFrom])
+        );
+
+        if (mappedMoves.length === 1 && window.vault.moveEntry) {
+          await window.vault.moveEntry(dataSourceVault.id, mappedMoves[0].from, mappedMoves[0].to, force);
+          moved = [moves[0]];
+        } else if (window.vault.moveEntries) {
+          const result = await window.vault.moveEntries(
+            dataSourceVault.id,
+            mappedMoves.map(({ from, to }) => ({ from, to })),
+            force
+          );
+          moved = result.moved.map((m) => ({
+            from: displayById.get(m.from) ?? m.from,
+            to: m.to,
+          }));
+          failed = result.failed.map((f) => ({
+            from: displayById.get(f.from) ?? f.from,
+            to: f.to,
+            error: f.error,
+          }));
+        } else if (window.vault.moveEntry) {
+          for (const op of mappedMoves) {
+            try {
+              await window.vault.moveEntry(dataSourceVault.id, op.from, op.to, force);
+              moved.push({ from: op.displayFrom, to: op.to });
+            } catch (err: any) {
+              failed.push({
+                from: op.displayFrom,
+                to: op.to,
+                error: err?.message || String(err),
+              });
+            }
+          }
+        } else {
+          throw new Error('Move operation is not supported for this vault backend.');
+        }
+      } else if (window.gopass) {
+        if (moves.length === 1 && window.gopass.moveSecret) {
+          await window.gopass.moveSecret(moves[0].from, moves[0].to, force);
+          moved = [moves[0]];
+        } else if (window.gopass.moveSecrets) {
+          const result = await window.gopass.moveSecrets(moves, force);
+          moved = result.moved;
+          failed = result.failed;
+        } else if (window.gopass.moveSecret) {
+          for (const op of moves) {
+            try {
+              await window.gopass.moveSecret(op.from, op.to, force);
+              moved.push(op);
+            } catch (err: any) {
+              failed.push({
+                from: op.from,
+                to: op.to,
+                error: err?.message || String(err),
+              });
+            }
+          }
+        } else {
+          throw new Error('Move operation is not supported in this build.');
+        }
+      } else {
+        throw new Error('No vault backend available.');
+      }
+
+      const updatedSecrets = await loadSecretsList();
+
+      if (selectedSecretPath) {
+        const match = moved.find((m) => m.from === selectedSecretPath);
+        if (match) {
+          setSelectedSecretPath(match.to);
+          setEditedSecretPath(match.to);
+        }
+      }
+
+      if (
+        options?.renamedFolderFrom &&
+        options?.renamedFolderTo !== undefined
+      ) {
+        const oldRel = toRelativeFolderPath(options.renamedFolderFrom, selectedStore);
+        const newRel = toRelativeFolderPath(options.renamedFolderTo, selectedStore);
+        if (oldRel) {
+          setCollapsedByStore((prev) => {
+            const list = prev[selectedStore] || [];
+            const filtered = list.filter(
+              (f) => f !== oldRel && !f.startsWith(`${oldRel}/`)
+            );
+            if (filtered.length === list.length) return prev;
+            return { ...prev, [selectedStore]: filtered };
+          });
+        }
+        if (newRel && newRel !== 'root') {
+          expandAncestorsOf(newRel);
+        }
+        if (selectedFolder) {
+          const currentFull = resolveFullFolderPath(selectedFolder, selectedStore);
+          if (
+            currentFull === options.renamedFolderFrom ||
+            currentFull.startsWith(`${options.renamedFolderFrom}/`)
+          ) {
+            const updatedFull =
+              currentFull === options.renamedFolderFrom
+                ? options.renamedFolderTo
+                : `${options.renamedFolderTo}${currentFull.slice(options.renamedFolderFrom.length)}`;
+            setSelectedFolder(toRelativeFolderPath(updatedFull, selectedStore));
+          }
+        }
+      } else if (selectedFolder && selectedFolder !== 'root' && moved.length > 0) {
+        const currentFull = resolveFullFolderPath(selectedFolder, selectedStore);
+        const stillHasSecrets = updatedSecrets.some((s) => s.startsWith(`${currentFull}/`));
+        if (!stillHasSecrets) {
+          setSelectedFolder(null);
+        }
+      }
+
+      setSelectedSecretPaths(new Set());
+      setLastClickedSecret(null);
+
+      if (failed.length > 0) {
+        setSyncStatus('error');
+        const details = failed.map((f) => `${f.from} → ${f.to}: ${f.error}`).join('\n');
+        setSyncError(details);
+        showAppAlert(
+          'Move Partially Failed',
+          `Moved ${moved.length} secret(s), but ${failed.length} failed:\n\n${details}`,
+          'error'
+        );
+      } else {
+        setMoveDialogMode(null);
+        setSyncStatus('clean');
+        if (moved.length === 1) {
+          showToast(`Moved to "${moved[0].to}"`);
+        } else {
+          showToast(`Moved ${moved.length} secrets to "${options?.targetLabel || 'destination'}"`);
+        }
+      }
+    } catch (err: any) {
+      console.error('Failed to move secret(s):', err);
+      await loadSecretsList();
+      const msg = err?.message || String(err);
+      setSyncStatus('error');
+      setSyncError(msg);
+      showAppAlert('Move Failed', msg, 'error');
+    } finally {
+      setIsMoving(false);
+    }
+  };
+
   // Save Secret
   const handleSaveSecret = async () => {
     const finalPath = isCreatingNew ? newSecretPath : selectedSecretPath;
     if (!finalPath) return;
+
+    if (!isCreatingNew && selectedSecretPath && !isReadOnlyVault) {
+      const normalizedTarget = normalizeSecretPath(editedSecretPath);
+      if (normalizedTarget !== selectedSecretPath) {
+        const validation = validateSecretPath(editedSecretPath, secrets, {
+          sourcePath: selectedSecretPath,
+        });
+        if (!validation.valid) {
+          showAppAlert('Invalid Path', validation.error || 'Invalid secret path.', 'warning');
+          return;
+        }
+
+        const initial = initialEditSecretRef.current;
+        const contentChanged =
+          !initial ||
+          initial.password !== activeSecret.password ||
+          initial.rawBody !== activeSecret.rawBody ||
+          JSON.stringify(initial.metadata) !== JSON.stringify(activeSecret.metadata);
+
+        const performSaveAndMove = async (force: boolean) => {
+          try {
+            setSyncStatus('syncing');
+            const useVaultApi = Boolean(
+              dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault
+            );
+
+            if (useVaultApi && dataSourceVault && window.vault) {
+              const entryId = secretIdByPath[selectedSecretPath] || selectedSecretPath;
+              if (!window.vault.moveEntry) {
+                throw new Error('Move operation is not supported for this vault backend.');
+              }
+              await window.vault.moveEntry(dataSourceVault.id, entryId, normalizedTarget, force);
+              if (pendingImportFile && window.vault.putEntry && window.vault.writeBinary) {
+                if (!pendingImportFile.fileToken) {
+                  throw new Error(
+                    'Attach binary files via the file picker for Void Native / Age Git vaults (direct renderer paths are blocked).'
+                  );
+                }
+                await window.vault.putEntry(dataSourceVault.id, {
+                  id: entryId,
+                  path: normalizedTarget,
+                  type: 'binary',
+                  tags: [],
+                  updatedAt: Date.now(),
+                  brokerable: false,
+                  secret: '',
+                  metadata: {
+                    ...activeSecret.metadata,
+                    filename: pendingImportFile.name,
+                    size: String(pendingImportFile.size),
+                    mimeType: pendingImportFile.type || 'application/octet-stream',
+                  },
+                  body: activeSecret.rawBody,
+                });
+                await window.vault.writeBinary(
+                  dataSourceVault.id,
+                  normalizedTarget,
+                  pendingImportFile.fileToken
+                );
+                setPendingImportFile(null);
+              } else if (!isFileSecret && contentChanged && window.vault.putEntry) {
+                await window.vault.putEntry(dataSourceVault.id, {
+                  id: entryId,
+                  path: normalizedTarget,
+                  type: 'login',
+                  tags: [],
+                  updatedAt: Date.now(),
+                  brokerable: false,
+                  secret: activeSecret.password,
+                  metadata: activeSecret.metadata,
+                  body: activeSecret.rawBody,
+                });
+              }
+            } else if (window.gopass) {
+              if (!window.gopass.moveSecret) {
+                throw new Error('Move operation is not supported in this build.');
+              }
+              await window.gopass.moveSecret(selectedSecretPath, normalizedTarget, force);
+              if (pendingImportFile) {
+                await window.gopass.importBinarySecret(normalizedTarget, pendingImportFile.path);
+                setPendingImportFile(null);
+              } else if (!isFileSecret && contentChanged) {
+                await window.gopass.insertSecret(
+                  normalizedTarget,
+                  activeSecret.password,
+                  activeSecret.metadata,
+                  activeSecret.rawBody
+                );
+              }
+            } else {
+              return;
+            }
+
+            setIsEditing(false);
+            setIsCreatingNew(false);
+            setSelectedSecretPath(normalizedTarget);
+            setEditedSecretPath(normalizedTarget);
+            await loadSecretsList();
+            setSyncStatus('clean');
+            showToast(`Moved to "${normalizedTarget}"`);
+          } catch (err: any) {
+            console.error('Failed to save and move secret:', err);
+            const msg = err?.message || 'Failed to save and move secret';
+            setSyncStatus('error');
+            setSyncError(msg);
+            showAppAlert('Move Failed', msg, 'error');
+          }
+        };
+
+        if (validation.willOverwrite) {
+          showAppConfirm(
+            'Overwrite Secret?',
+            `A secret already exists at "${normalizedTarget}". Do you want to overwrite it?`,
+            () => {
+              performSaveAndMove(true);
+            }
+          );
+          return;
+        }
+
+        await performSaveAndMove(false);
+        return;
+      }
+    }
 
     try {
       setSyncStatus('syncing');
@@ -958,7 +1432,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             secret: activeSecret.password,
             metadata: activeSecret.metadata,
             body: activeSecret.rawBody,
+            ...(activeSecret.totpUri ? { totpUri: activeSecret.totpUri } : {}),
           });
+          recordKnownTotpPath(finalPath, Boolean(activeSecret.totpUri));
         }
       } else if (window.gopass) {
         if (pendingImportFile) {
@@ -969,8 +1445,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             finalPath,
             activeSecret.password,
             activeSecret.metadata,
-            activeSecret.rawBody
+            activeSecret.rawBody,
+            activeSecret.totpUri
           );
+          recordKnownTotpPath(finalPath, Boolean(activeSecret.totpUri));
         }
       } else {
         return;
@@ -1026,11 +1504,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
       const expiresAt = Date.now() + 3600000; // Default: 1 hour for vault file shares
 
+      const mimeType = detectFileMimeType({
+        base64: binaryBase64,
+        filename: dropName,
+        declaredType: activeSecret.metadata['mimeType'] || fileDetails?.mimeType,
+      });
+
       const newDrop = {
         sessionId,
         name: dropName,
         isFile: true,
         size,
+        mimeType,
         created: Date.now(),
         expiresAt,
         url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
@@ -1057,26 +1542,35 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   // Delete Secret
-  const handleDeleteSecret = async () => {
-    if (!selectedSecretPath) return;
+  const handleDeleteSecret = async (targetPath?: string) => {
+    const pathToDelete = targetPath ?? selectedSecretPath;
+    if (!pathToDelete) return;
     showAppConfirm(
       "Delete Secret",
-      `Are you sure you want to delete secret ${selectedSecretPath}?`,
+      `Are you sure you want to delete secret ${pathToDelete}?`,
       async () => {
         try {
           setSyncStatus('syncing');
           if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.deleteEntry) {
             await window.vault.deleteEntry(
               dataSourceVault.id,
-              secretIdByPath[selectedSecretPath] || selectedSecretPath
+              secretIdByPath[pathToDelete] || pathToDelete
             );
           } else if (window.gopass) {
-            await window.gopass.deleteSecret(selectedSecretPath);
+            await window.gopass.deleteSecret(pathToDelete);
           } else {
             return;
           }
-          setSelectedSecretPath(null);
-          setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+          if (selectedSecretPath === pathToDelete) {
+            setSelectedSecretPath(null);
+            setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
+          }
+          setSelectedSecretPaths((prev) => {
+            if (!prev.has(pathToDelete)) return prev;
+            const next = new Set(prev);
+            next.delete(pathToDelete);
+            return next;
+          });
           await loadSecretsList();
           setSyncStatus('clean');
         } catch (err: any) {
@@ -1086,6 +1580,89 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         }
       }
     );
+  };
+
+  // Folder drag-and-drop handlers (moving secrets from Pane 2 to Pane 1)
+  const isSecretDragEvent = (e: React.DragEvent): boolean =>
+    !isReadOnlyVault &&
+    Array.from(e.dataTransfer?.types || []).some((t) => t.toLowerCase() === SECRET_DRAG_MIME);
+
+  const handleFolderDragOver = (e: React.DragEvent, folderKey: string) => {
+    if (!isSecretDragEvent(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dropTargetFolder !== folderKey) {
+      setDropTargetFolder(folderKey);
+    }
+    if (
+      folderKey !== 'root' &&
+      parentFolders.has(folderKey) &&
+      collapsedFolders.has(folderKey) &&
+      dragExpandFolderRef.current !== folderKey
+    ) {
+      clearDragExpandTimer();
+      dragExpandFolderRef.current = folderKey;
+      dragExpandTimerRef.current = setTimeout(() => {
+        expandFolderKey(folderKey);
+        dragExpandTimerRef.current = null;
+        dragExpandFolderRef.current = null;
+      }, 550);
+    }
+  };
+
+  const handleFolderDragLeave = (folderKey: string) => {
+    if (dropTargetFolder === folderKey) {
+      setDropTargetFolder(null);
+    }
+    if (dragExpandFolderRef.current === folderKey) {
+      clearDragExpandTimer();
+    }
+  };
+
+  const handleFolderDrop = async (e: React.DragEvent, folderKey: string) => {
+    e.preventDefault();
+    clearDragExpandTimer();
+    setDropTargetFolder(null);
+    setDraggedSecrets([]);
+    if (isReadOnlyVault) return;
+
+    const raw = e.dataTransfer?.getData(SECRET_DRAG_MIME);
+    if (!raw) return;
+
+    let paths: string[] = [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        paths = parsed.filter((p): p is string => typeof p === 'string');
+      }
+    } catch {
+      return;
+    }
+    if (paths.length === 0) return;
+
+    const targetDir = resolveFullFolderPath(folderKey, selectedStore);
+    const plan = planSecretsMoveToDirectory(paths, targetDir, secrets);
+    if (!plan.valid) {
+      if (plan.error && /already in that directory/i.test(plan.error)) {
+        showToast(plan.error);
+      } else {
+        showAppAlert('Cannot Move', plan.error || 'Invalid move operation.', 'warning');
+      }
+      return;
+    }
+
+    if (plan.conflicts.length > 0) {
+      showAppConfirm(
+        'Overwrite Existing Secret?',
+        `${plan.conflicts.length} existing secret(s) already exist in "${targetDir || 'Root'}":\n\n${plan.conflicts.join('\n')}\n\nDo you want to overwrite them?`,
+        () => {
+          executeMoves(plan.moves, true, { targetLabel: targetDir || 'Root' });
+        }
+      );
+      return;
+    }
+
+    await executeMoves(plan.moves, false, { targetLabel: targetDir || 'Root' });
   };
 
   // Sync Secrets
@@ -1725,6 +2302,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 </option>
               ))}
           </TextField>
+          <Tooltip title="Google Authenticator Sync (Import / Export TOTP)">
+            <IconButton
+              size="small"
+              aria-label="Google Authenticator Sync"
+              onClick={() => setTotpMigrationOpen(true)}
+              sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '8px', p: '6px' }}
+            >
+              <QrCodeIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
           <Tooltip title="Manage Mounts / Stores">
             <IconButton 
               size="small" 
@@ -1762,7 +2349,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Box>
         )}
 
-        <Box sx={{ padding: '0 16px 12px 16px' }}>
+        <Box sx={{ padding: '0 16px 12px 16px', display: 'flex', gap: 0.75, alignItems: 'center' }}>
           <TextField
             size="small"
             fullWidth
@@ -1777,6 +2364,27 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               ),
             }}
           />
+          <Tooltip title={allParentsCollapsed ? 'Expand all folders' : 'Collapse all folders'}>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={allParentsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
+                disabled={parentFolders.size === 0}
+                onClick={handleToggleAllFolders}
+                sx={{
+                  border: '1px solid var(--color-surface-variant)',
+                  borderRadius: '8px',
+                  p: '6px',
+                }}
+              >
+                {allParentsCollapsed ? (
+                  <UnfoldMoreIcon fontSize="small" />
+                ) : (
+                  <UnfoldLessIcon fontSize="small" />
+                )}
+              </IconButton>
+            </span>
+          </Tooltip>
         </Box>
 
         <Divider />
@@ -1810,9 +2418,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           <ListItem
             className={`nav-tree-item ${selectedFolder === 'root' ? 'selected' : ''}`}
             onClick={() => setSelectedFolder('root')}
+            onDragOver={(e) => handleFolderDragOver(e, 'root')}
+            onDragLeave={() => handleFolderDragLeave('root')}
+            onDrop={(e) => handleFolderDrop(e, 'root')}
             sx={{
               pl: '12px',
-              backgroundColor: selectedFolder === 'root' ? 'var(--color-primary-container)' : 'transparent',
+              backgroundColor:
+                dropTargetFolder === 'root'
+                  ? 'var(--color-primary-container)'
+                  : selectedFolder === 'root'
+                    ? 'var(--color-primary-container)'
+                    : 'transparent',
+              outline: dropTargetFolder === 'root' ? '2px dashed var(--color-primary)' : 'none',
               color: selectedFolder === 'root' ? 'var(--color-on-primary-container)' : 'inherit',
               borderRadius: '100px',
               mb: '2px',
@@ -1836,33 +2453,119 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           {/* Computed Folder Tree */}
           {folders.map((folder) => {
             const isSelected = selectedFolder === folder;
+            const isDropTarget = dropTargetFolder === folder;
             const displayName = folder.split('/').pop();
-            const indent = folder.split('/').length * 8;
+            const depth = folder.split('/').length - 1;
+            const hasChildren = parentFolders.has(folder);
+            const isCollapsed = !folderQuery.trim() && collapsedFolders.has(folder);
+            const fullFolderPath = resolveFullFolderPath(folder, selectedStore);
+            const isGopassStore = !dataSourceVault || dataSourceVault.kind === 'gopass';
+            const isMountRoot =
+              isGopassStore && selectedStore === 'all' && subMountAliases.has(fullFolderPath);
 
             return (
               <ListItem
                 key={folder}
                 className={`nav-tree-item ${isSelected ? 'selected' : ''}`}
                 onClick={() => setSelectedFolder(isSelected ? null : folder)}
+                onDoubleClick={() => {
+                  if (hasChildren) {
+                    toggleFolderCollapsed(folder);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setFolderContextMenu({
+                    mouseX: e.clientX + 2,
+                    mouseY: e.clientY - 6,
+                    folderKey: folder,
+                    fullFolderPath,
+                  });
+                }}
+                onDragOver={(e) => handleFolderDragOver(e, folder)}
+                onDragLeave={() => handleFolderDragLeave(folder)}
+                onDrop={(e) => handleFolderDrop(e, folder)}
                 sx={{
-                  pl: `${indent + 12}px`,
-                  backgroundColor: isSelected ? 'var(--color-primary-container)' : 'transparent',
+                  pl: `${depth * 14 + 8}px`,
+                  pr: '6px',
+                  backgroundColor: isDropTarget
+                    ? 'var(--color-primary-container)'
+                    : isSelected
+                      ? 'var(--color-primary-container)'
+                      : 'transparent',
+                  outline: isDropTarget ? '2px dashed var(--color-primary)' : 'none',
                   color: isSelected ? 'var(--color-on-primary-container)' : 'inherit',
                   borderRadius: '100px',
                   mb: '2px',
                   cursor: 'pointer',
+                  '& .move-row-action': {
+                    opacity: 0,
+                    transition: 'opacity 150ms',
+                  },
                   '&:hover': {
                     backgroundColor: isSelected ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
                   },
+                  '&:hover .move-row-action, &:focus-within .move-row-action': {
+                    opacity: 1,
+                  },
                 }}
               >
-                <ListItemIcon sx={{ minWidth: '32px', color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)' }}>
-                  {isSelected ? <OpenFolderIcon fontSize="small" /> : <FolderIcon fontSize="small" />}
+                {hasChildren ? (
+                  <IconButton
+                    size="small"
+                    aria-label={isCollapsed ? `Expand ${displayName}` : `Collapse ${displayName}`}
+                    aria-expanded={!isCollapsed}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFolderCollapsed(folder);
+                    }}
+                    sx={{
+                      p: '2px',
+                      mr: 0.25,
+                      width: 20,
+                      height: 20,
+                      color: 'var(--color-outline)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <ChevronRightIcon
+                      sx={{
+                        fontSize: '16px',
+                        transform: isCollapsed ? 'rotate(0deg)' : 'rotate(90deg)',
+                        transition: 'transform 150ms ease',
+                      }}
+                    />
+                  </IconButton>
+                ) : (
+                  <Box sx={{ width: 20, mr: 0.25, flexShrink: 0 }} />
+                )}
+                <ListItemIcon sx={{ minWidth: '28px', color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)' }}>
+                  {isSelected || (hasChildren && !isCollapsed) ? (
+                    <OpenFolderIcon fontSize="small" />
+                  ) : (
+                    <FolderIcon fontSize="small" />
+                  )}
                 </ListItemIcon>
                 <ListItemText
                   primary={displayName}
                   primaryTypographyProps={{ fontSize: '13px', fontWeight: isSelected ? 500 : 400 }}
                 />
+                {!isMountRoot && !isReadOnlyVault && (
+                  <Tooltip title="Rename or move folder" placement="right">
+                    <IconButton
+                      size="small"
+                      aria-label="Rename or move folder"
+                      className="move-row-action"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMoveDialogMode({ kind: 'folder', folderPath: fullFolderPath });
+                      }}
+                      sx={{ p: '4px' }}
+                    >
+                      <DriveFileRenameOutlineIcon sx={{ fontSize: '15px' }} />
+                    </IconButton>
+                  </Tooltip>
+                )}
               </ListItem>
             );
           })}
@@ -1902,7 +2605,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                   <Typography variant="caption" color="text.secondary" sx={{ fontSize: '10px' }}>/</Typography>
                   <Typography 
                     variant="caption" 
-                    onClick={() => setSelectedFolder(folderPath)}
+                    onClick={() => {
+                      expandAncestorsOf(folderPath);
+                      setSelectedFolder(folderPath);
+                    }}
                     sx={{ 
                       cursor: 'pointer', 
                       color: 'var(--color-primary)',
@@ -1939,13 +2645,65 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 ),
               }}
             />
-            <IconButton color="primary" onClick={handleAddNewSecret}>
+            <IconButton color="primary" onClick={() => handleAddNewSecret()}>
               <AddIcon />
             </IconButton>
           </Box>
         </Box>
 
         <Divider />
+
+        {/* Multi-select bulk action bar */}
+        {!isReadOnlyVault && selectedSecretPaths.size > 1 && (
+          <Box
+            sx={{
+              px: 1.5,
+              py: 1,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1,
+              backgroundColor: 'var(--color-primary-container)',
+              color: 'var(--color-on-primary-container)',
+              borderBottom: '1px solid var(--color-surface-variant)',
+            }}
+          >
+            <Typography variant="caption" sx={{ fontWeight: 600, flex: 1 }}>
+              {selectedSecretPaths.size} selected
+            </Typography>
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={<DriveFileMoveIcon sx={{ fontSize: '15px !important' }} />}
+              onClick={() =>
+                setMoveDialogMode({
+                  kind: 'secrets',
+                  secretPaths: Array.from(selectedSecretPaths),
+                })
+              }
+              sx={{
+                borderRadius: '100px',
+                textTransform: 'none',
+                fontSize: '11px',
+                py: '2px',
+                px: 1.5,
+                minHeight: '24px',
+              }}
+            >
+              Move...
+            </Button>
+            <IconButton
+              size="small"
+              aria-label="Clear selection"
+              onClick={() => {
+                setSelectedSecretPaths(new Set());
+                setLastClickedSecret(null);
+              }}
+              sx={{ p: '2px', color: 'inherit' }}
+            >
+              <CloseIcon sx={{ fontSize: '16px' }} />
+            </IconButton>
+          </Box>
+        )}
 
         <List sx={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
           {secretsInFolder.length === 0 ? (
@@ -1956,16 +2714,70 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             </Box>
           ) : (
             secretsInFolder.map((s) => {
-              const isSelected = selectedSecretPath === s;
+              const isMultiSelected = selectedSecretPaths.has(s);
+              const isSelected = selectedSecretPath === s || isMultiSelected;
+              const isDraggingThis = draggedSecrets.includes(s);
               const displayName = s.split('/').pop() || s;
 
               return (
                 <ListItem
                   key={s}
-                  onClick={() => {
+                  draggable={!isReadOnlyVault}
+                  onDragStart={(e) => {
+                    if (isReadOnlyVault) return;
+                    const payload =
+                      selectedSecretPaths.has(s) && selectedSecretPaths.size > 1
+                        ? Array.from(selectedSecretPaths)
+                        : [s];
+                    setDraggedSecrets(payload);
+                    e.dataTransfer.setData(SECRET_DRAG_MIME, JSON.stringify(payload));
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={() => {
+                    clearDragExpandTimer();
+                    setDraggedSecrets([]);
+                    setDropTargetFolder(null);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSecretContextMenu({
+                      mouseX: e.clientX + 2,
+                      mouseY: e.clientY - 6,
+                      secretPath: s,
+                    });
+                  }}
+                  onClick={(e) => {
+                    if (e.ctrlKey || e.metaKey) {
+                      setSelectedSecretPaths((prev) => {
+                        const next = new Set(prev);
+                        if (next.size === 0 && selectedSecretPath && selectedSecretPath !== s) {
+                          next.add(selectedSecretPath);
+                        }
+                        if (next.has(s)) {
+                          next.delete(s);
+                        } else {
+                          next.add(s);
+                        }
+                        return next;
+                      });
+                      setLastClickedSecret(s);
+                      return;
+                    }
+                    if (e.shiftKey && lastClickedSecret) {
+                      const anchorIdx = secretsInFolder.indexOf(lastClickedSecret);
+                      const targetIdx = secretsInFolder.indexOf(s);
+                      if (anchorIdx !== -1 && targetIdx !== -1) {
+                        const [start, end] =
+                          anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+                        setSelectedSecretPaths(new Set(secretsInFolder.slice(start, end + 1)));
+                        return;
+                      }
+                    }
+                    setSelectedSecretPaths(new Set());
+                    setLastClickedSecret(s);
                     if (selectedSecretPath === s) {
                       setSelectedSecretPath(null);
-                      setActiveSecret({ password: '', metadata: {}, rawBody: '' });
+                      setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
                     } else {
                       selectSecret(s);
                     }
@@ -1973,11 +2785,20 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                   sx={{
                     borderRadius: '12px',
                     mb: '4px',
+                    pr: '6px',
                     cursor: 'pointer',
+                    opacity: isDraggingThis ? 0.5 : 1,
                     backgroundColor: isSelected ? 'var(--color-primary-container)' : 'transparent',
                     color: isSelected ? 'var(--color-on-primary-container)' : 'inherit',
+                    '& .move-row-action': {
+                      opacity: 0,
+                      transition: 'opacity 150ms',
+                    },
                     '&:hover': {
                       backgroundColor: isSelected ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                    },
+                    '&:hover .move-row-action, &:focus-within .move-row-action': {
+                      opacity: 1,
                     },
                   }}
                 >
@@ -1988,6 +2809,22 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     primary={displayName}
                     primaryTypographyProps={{ fontSize: '13px', fontWeight: isSelected ? 500 : 400 }}
                   />
+                  {!isReadOnlyVault && (
+                    <Tooltip title="Rename or move secret" placement="top">
+                      <IconButton
+                        size="small"
+                        aria-label="Rename or move secret"
+                        className="move-row-action"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMoveDialogMode({ kind: 'secret', secretPath: s });
+                        }}
+                        sx={{ p: '4px' }}
+                      >
+                        <DriveFileMoveIcon sx={{ fontSize: '16px' }} />
+                      </IconButton>
+                    </Tooltip>
+                  )}
                 </ListItem>
               );
             })
@@ -2018,10 +2855,23 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     Void Drop
                   </Button>
                 </Tooltip>
-                <Button variant="outlined" size="small" onClick={() => setIsEditing(true)}>
+                {!isReadOnlyVault && (
+                  <Tooltip title="Rename or move secret (F2)">
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      startIcon={<DriveFileMoveIcon />}
+                      onClick={() => setMoveDialogMode({ kind: 'secret', secretPath: selectedSecretPath })}
+                      sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                    >
+                      Move
+                    </Button>
+                  </Tooltip>
+                )}
+                <Button variant="outlined" size="small" onClick={handleStartEdit}>
                   Edit
                 </Button>
-                <IconButton color="error" size="small" onClick={handleDeleteSecret}>
+                <IconButton color="error" size="small" onClick={() => handleDeleteSecret()}>
                   <DeleteIcon />
                 </IconButton>
               </>
@@ -2057,13 +2907,22 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             }}
           >
             
-            {/* Secret Path input (Only when creating new) */}
-            {isCreatingNew && (
+            {/* Secret Path input (when creating new or editing existing) */}
+            {isEditing && (isCreatingNew || !isReadOnlyVault) && (
               <TextField
                 fullWidth
-                label="Secret Path (e.g. personal/social/twitter)"
-                value={newSecretPath}
-                onChange={(e) => setNewSecretPath(e.target.value)}
+                label={isCreatingNew ? 'Secret Path (e.g. personal/social/twitter)' : 'Secret Path'}
+                helperText={
+                  !isCreatingNew
+                    ? 'Edit path or folder prefix to rename or move this secret on Save'
+                    : undefined
+                }
+                value={isCreatingNew ? newSecretPath : editedSecretPath}
+                onChange={(e) =>
+                  isCreatingNew
+                    ? setNewSecretPath(e.target.value)
+                    : setEditedSecretPath(e.target.value)
+                }
                 disabled={!isEditing}
               />
             )}
@@ -2237,6 +3096,23 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                   )}
                 </Box>
 
+                {/* TOTP Block */}
+                <TotpCard
+                  totpUri={activeSecret.totpUri}
+                  isEditing={isEditing}
+                  defaultIssuer={
+                    (isCreatingNew ? newSecretPath : selectedSecretPath || '').split('/').pop() || undefined
+                  }
+                  defaultAccount={
+                    activeSecret.metadata['username'] ||
+                    activeSecret.metadata['login'] ||
+                    activeSecret.metadata['user'] ||
+                    undefined
+                  }
+                  onChange={(newUri) => setActiveSecret((prev) => ({ ...prev, totpUri: newUri }))}
+                  onCopyFeedback={(msg) => showToast(msg)}
+                />
+
                 {/* Metadata Fields */}
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2383,7 +3259,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             <Typography variant="body1" sx={{ color: 'var(--color-outline)', mb: 2 }}>
               Choose a secret from the list to display details or create a new one.
             </Typography>
-            <Button variant="contained" color="primary" startIcon={<AddIcon />} onClick={handleAddNewSecret}>
+            <Button variant="contained" color="primary" startIcon={<AddIcon />} onClick={() => handleAddNewSecret()}>
               Create New Secret
             </Button>
           </Box>
@@ -2552,6 +3428,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           Copy Password
         </MenuItem>
         <MenuItem
+          disabled={!selectedSecretPath || isReadOnlyVault}
+          onClick={() => {
+            setEditMenuAnchor(null);
+            if (selectedSecretPath) {
+              setMoveDialogMode({ kind: 'secret', secretPath: selectedSecretPath });
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          Rename / Move Secret...
+        </MenuItem>
+        <MenuItem
           disabled={!selectedSecretPath}
           onClick={() => { setEditMenuAnchor(null); handleDeleteSecret(); }}
           sx={{ fontSize: '13px', py: 1, px: 2 }}
@@ -2601,6 +3489,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           About
         </MenuItem>
       </Menu>
+
+      {/* GOOGLE AUTHENTICATOR TOTP TRANSFER DIALOG */}
+      <TotpMigrationDialog
+        open={totpMigrationOpen}
+        onClose={() => setTotpMigrationOpen(false)}
+        secrets={secrets}
+        selectedSecretPath={selectedSecretPath}
+        activeVault={dataSourceVault}
+        secretIdByPath={secretIdByPath}
+        onImported={() => loadSecretsList()}
+      />
 
       {/* MULTI-VAULT MANAGER DIALOG */}
       <VaultManagerDialog
@@ -2972,6 +3871,167 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           )}
         </DialogActions>
       </Dialog>
+
+      {/* Move / Rename Secret or Directory Dialog */}
+      <MoveSecretDialog
+        open={Boolean(moveDialogMode)}
+        mode={moveDialogMode}
+        allSecrets={secrets}
+        existingDirectories={allDirectories}
+        busy={isMoving}
+        onClose={() => setMoveDialogMode(null)}
+        onConfirm={(moves, force, meta) => {
+          executeMoves(moves, force, meta);
+        }}
+      />
+
+      {/* Secret Context Menu */}
+      <Menu
+        open={secretContextMenu !== null}
+        onClose={() => setSecretContextMenu(null)}
+        anchorReference="anchorPosition"
+        anchorPosition={
+          secretContextMenu !== null
+            ? { top: secretContextMenu.mouseY, left: secretContextMenu.mouseX }
+            : undefined
+        }
+        sx={{
+          '& .MuiPaper-root': {
+            backgroundColor: 'var(--color-surface)',
+            border: '1px solid var(--glass-border)',
+            boxShadow: 'var(--elevation-2)',
+            borderRadius: '8px',
+          },
+        }}
+      >
+        <MenuItem
+          disabled={isReadOnlyVault}
+          onClick={() => {
+            const target = secretContextMenu?.secretPath;
+            setSecretContextMenu(null);
+            if (target) {
+              setMoveDialogMode({ kind: 'secret', secretPath: target });
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          Rename / Move...
+        </MenuItem>
+        <MenuItem
+          onClick={async () => {
+            const target = secretContextMenu?.secretPath;
+            setSecretContextMenu(null);
+            if (!target) return;
+            try {
+              let pwd = target === selectedSecretPath ? activeSecret.password : '';
+              if (!pwd) {
+                if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
+                  const entry = await window.vault.getEntry(
+                    dataSourceVault.id,
+                    secretIdByPath[target] || target
+                  );
+                  pwd = entry.secret;
+                } else if (window.gopass) {
+                  const details = await window.gopass.showSecret(target);
+                  pwd = details.password;
+                }
+              }
+              if (pwd) {
+                if (window.clipboard) {
+                  await window.clipboard.writeText(pwd, true);
+                } else {
+                  await navigator.clipboard.writeText(pwd);
+                }
+                showToast(`Copied password for ${target}`);
+              }
+            } catch (err: any) {
+              showAppAlert('Copy Failed', err?.message || String(err), 'error');
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          Copy Password
+        </MenuItem>
+        <Divider sx={{ my: 0.5 }} />
+        <MenuItem
+          disabled={isReadOnlyVault}
+          onClick={() => {
+            const target = secretContextMenu?.secretPath;
+            setSecretContextMenu(null);
+            if (target) {
+              handleDeleteSecret(target);
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2, color: '#ba1a1a' }}
+        >
+          Delete Secret
+        </MenuItem>
+      </Menu>
+
+      {/* Folder Context Menu */}
+      <Menu
+        open={folderContextMenu !== null}
+        onClose={() => setFolderContextMenu(null)}
+        anchorReference="anchorPosition"
+        anchorPosition={
+          folderContextMenu !== null
+            ? { top: folderContextMenu.mouseY, left: folderContextMenu.mouseX }
+            : undefined
+        }
+        sx={{
+          '& .MuiPaper-root': {
+            backgroundColor: 'var(--color-surface)',
+            border: '1px solid var(--glass-border)',
+            boxShadow: 'var(--elevation-2)',
+            borderRadius: '8px',
+          },
+        }}
+      >
+        {folderContextMenu && parentFolders.has(folderContextMenu.folderKey) && (
+          <MenuItem
+            onClick={() => {
+              const key = folderContextMenu.folderKey;
+              setFolderContextMenu(null);
+              toggleFolderCollapsed(key);
+            }}
+            sx={{ fontSize: '13px', py: 1, px: 2 }}
+          >
+            {collapsedFolders.has(folderContextMenu.folderKey) ? 'Expand Folder' : 'Collapse Folder'}
+          </MenuItem>
+        )}
+        <MenuItem
+          disabled={Boolean(
+            isReadOnlyVault ||
+              (folderContextMenu &&
+                (!dataSourceVault || dataSourceVault.kind === 'gopass') &&
+                selectedStore === 'all' &&
+                subMountAliases.has(folderContextMenu.fullFolderPath))
+          )}
+          onClick={() => {
+            const target = folderContextMenu?.fullFolderPath;
+            setFolderContextMenu(null);
+            if (target) {
+              setMoveDialogMode({ kind: 'folder', folderPath: target });
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          Rename / Move Folder...
+        </MenuItem>
+        <MenuItem
+          disabled={isReadOnlyVault}
+          onClick={() => {
+            const target = folderContextMenu?.fullFolderPath;
+            setFolderContextMenu(null);
+            if (target !== undefined) {
+              handleAddNewSecret(target);
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          New Secret in Folder
+        </MenuItem>
+      </Menu>
 
       {/* Custom Sleek Toast Notification */}
       {toast?.open && (

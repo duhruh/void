@@ -1,11 +1,15 @@
 import { spawn } from 'child_process';
-import * as fs from 'fs';
 import * as path from 'path';
+import type { MoveOperation, MoveBatchResult } from './core/types';
+import { buildTotpUri, parseTotpInput } from './totp';
+
+export type { MoveOperation, MoveBatchResult };
 
 export interface SecretData {
   password: string;
   metadata: Record<string, string>;
   rawBody: string;
+  totpUri?: string;
 }
 
 let configuredGopassPath = 'gopass';
@@ -82,10 +86,34 @@ export function parseSecret(rawOutput: string): SecretData {
   const password = lines[0] || '';
   const metadata: Record<string, string> = {};
   const remainingLines: string[] = [];
+  let totpUri: string | undefined;
 
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i];
     if (!line) continue;
+
+    const trimmed = line.trim();
+    const lower = trimmed.toLowerCase();
+
+    // Capture canonical bare otpauth://totp/... or steam://... lines without mangling them as metadata
+    if (lower.startsWith('otpauth://totp/') || lower.startsWith('steam://')) {
+      if (!totpUri) {
+        try {
+          totpUri = buildTotpUri(parseTotpInput(trimmed));
+          continue;
+        } catch {
+          // Leave unparseable lines in rawBody so user data is never lost
+        }
+      }
+      remainingLines.push(line);
+      continue;
+    }
+
+    // Do NOT split URI scheme lines (e.g. https://..., otpauth://hotp/...) on ":" as metadata
+    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(trimmed)) {
+      remainingLines.push(line);
+      continue;
+    }
 
     // Check if line matches "key: value" pattern
     const colonIndex = line.indexOf(':');
@@ -101,11 +129,45 @@ export function parseSecret(rawOutput: string): SecretData {
     remainingLines.push(line);
   }
 
-  return {
+  // Recover legacy mangled "otpauth: //totp/..." or "totp:" / "otp:" metadata entries
+  if (!totpUri) {
+    for (const key of Object.keys(metadata)) {
+      const keyLower = key.toLowerCase();
+      const val = (metadata[key] || '').trim();
+      if (!val) continue;
+
+      if (keyLower === 'otpauth' && val.toLowerCase().startsWith('//totp/')) {
+        try {
+          totpUri = buildTotpUri(parseTotpInput(`otpauth:${val}`));
+          delete metadata[key];
+          break;
+        } catch {
+          continue;
+        }
+      }
+
+      if (keyLower === 'totp' || keyLower === 'otp') {
+        if (val.toLowerCase().startsWith('otpauth://hotp/')) continue;
+        try {
+          totpUri = buildTotpUri(parseTotpInput(val));
+          delete metadata[key];
+          break;
+        } catch {
+          continue;
+        }
+      }
+    }
+  }
+
+  const result: SecretData = {
     password,
     metadata,
     rawBody: remainingLines.join('\n')
   };
+  if (totpUri) {
+    result.totpUri = totpUri;
+  }
+  return result;
 }
 
 /**
@@ -155,7 +217,8 @@ export async function insertSecret(
   secretPath: string,
   password: string,
   metadata: Record<string, string> = {},
-  rawBody = ''
+  rawBody = '',
+  totpUri?: string
 ): Promise<void> {
   let stdinData = password;
 
@@ -164,6 +227,10 @@ export async function insertSecret(
     if (key.trim()) {
       stdinData += `\n${key.trim()}: ${value}`;
     }
+  }
+
+  if (totpUri && totpUri.trim()) {
+    stdinData += `\n${totpUri.trim()}`;
   }
 
   if (rawBody.trim()) {
@@ -179,6 +246,37 @@ export async function insertSecret(
  */
 export async function deleteSecret(secretPath: string): Promise<void> {
   await executeGopass(['rm', '--force', secretPath]);
+}
+
+/**
+ * Moves or renames a secret (or directory) using gopass mv
+ */
+export async function moveSecret(fromPath: string, toPath: string, force = false): Promise<void> {
+  const args = force ? ['mv', '--force', fromPath, toPath] : ['mv', fromPath, toPath];
+  await executeGopass(args);
+}
+
+/**
+ * Sequentially moves multiple secrets, capturing per-item failures
+ */
+export async function moveSecrets(moves: MoveOperation[], force = false): Promise<MoveBatchResult> {
+  const moved: MoveOperation[] = [];
+  const failed: Array<{ from: string; to: string; error: string }> = [];
+
+  for (const op of moves) {
+    try {
+      await moveSecret(op.from, op.to, force);
+      moved.push(op);
+    } catch (err: any) {
+      failed.push({
+        from: op.from,
+        to: op.to,
+        error: err?.message || String(err),
+      });
+    }
+  }
+
+  return { moved, failed };
 }
 
 /**

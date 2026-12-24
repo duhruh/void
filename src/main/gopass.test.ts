@@ -9,6 +9,8 @@ import {
   showSecret,
   insertSecret,
   deleteSecret,
+  moveSecret,
+  moveSecrets,
   syncSecrets,
   generatePassword
 } from './gopass';
@@ -66,6 +68,34 @@ describe('gopass CLI wrapper', () => {
         port: '5432'
       });
       expect(parsed.rawBody).toBe('some other custom comments\nline 2 of comments');
+    });
+
+    it('should capture bare otpauth://totp/ URIs into totpUri without mangling metadata', () => {
+      const output =
+        'secretpass\nusername: alice\notpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub\nhttps://github.com\nnotes line';
+      const parsed = parseSecret(output);
+      expect(parsed.metadata).toEqual({ username: 'alice' });
+      expect(parsed.totpUri).toContain('otpauth://totp/');
+      expect(parsed.totpUri).toContain('secret=JBSWY3DPEHPK3PXP');
+      expect(parsed.rawBody).toBe('https://github.com\nnotes line');
+    });
+
+    it('should recover legacy mangled otpauth metadata and totp metadata', () => {
+      const mangled = parseSecret('pwd\notpauth: //totp/Acme:a?secret=JBSWY3DPEHPK3PXP');
+      expect(mangled.totpUri).toContain('secret=JBSWY3DPEHPK3PXP');
+      expect(mangled.metadata).toEqual({});
+
+      const legacyMeta = parseSecret('pwd\ntotp: JBSW Y3DP EHPK 3PXP');
+      expect(legacyMeta.totpUri).toContain('secret=JBSWY3DPEHPK3PXP');
+      expect(legacyMeta.metadata).toEqual({});
+    });
+
+    it('should leave otpauth://hotp/ untouched in rawBody', () => {
+      const output = 'pwd\notpauth://hotp/Legacy:a?secret=JBSWY3DPEHPK3PXP&counter=1';
+      const parsed = parseSecret(output);
+      expect(parsed.totpUri).toBeUndefined();
+      expect(parsed.metadata).toEqual({});
+      expect(parsed.rawBody).toBe('otpauth://hotp/Legacy:a?secret=JBSWY3DPEHPK3PXP&counter=1');
     });
   });
 
@@ -147,10 +177,71 @@ describe('gopass CLI wrapper', () => {
       expect(spawn).toHaveBeenCalledWith('gopass', ['insert', '--force', 'my/path'], expect.any(Object));
     });
 
+    it('insertSecret should serialize totpUri as a bare otpauth:// line', async () => {
+      const mockStdinWrite = vi.fn();
+      const mockStdinEnd = vi.fn();
+      const mockChild = {
+        stdout: { on: vi.fn() },
+        stderr: { on: vi.fn() },
+        on: vi.fn((event, cb) => {
+          if (event === 'close') cb(0);
+        }),
+        stdin: { write: mockStdinWrite, end: mockStdinEnd }
+      };
+      vi.mocked(spawn).mockReturnValue(mockChild as any);
+
+      const totpUri = 'otpauth://totp/GitHub:bob?secret=JBSWY3DPEHPK3PXP&issuer=GitHub';
+      await insertSecret('my/path', 'newpwd', { user: 'bob' }, 'some notes', totpUri);
+      expect(mockStdinWrite).toHaveBeenCalledWith(`newpwd\nuser: bob\n${totpUri}\nsome notes`);
+    });
+
     it('deleteSecret should run rm command', async () => {
       mockSpawnSuccess('');
       await deleteSecret('my/path');
       expect(spawn).toHaveBeenCalledWith('gopass', ['rm', '--force', 'my/path'], expect.any(Object));
+    });
+
+    it('moveSecret should run mv command with optional --force', async () => {
+      mockSpawnSuccess('');
+      await moveSecret('old/path', 'new/path');
+      expect(spawn).toHaveBeenCalledWith('gopass', ['mv', 'old/path', 'new/path'], expect.any(Object));
+
+      await moveSecret('old/path', 'new/path', true);
+      expect(spawn).toHaveBeenCalledWith('gopass', ['mv', '--force', 'old/path', 'new/path'], expect.any(Object));
+    });
+
+    it('moveSecrets should move sequentially and collect partial failures', async () => {
+      let callCount = 0;
+      vi.mocked(spawn).mockImplementation((() => {
+        callCount += 1;
+        const shouldFail = callCount === 2;
+        return {
+          stdout: { on: vi.fn() },
+          stderr: {
+            on: vi.fn((event: string, cb: (buf: Buffer) => void) => {
+              if (shouldFail && event === 'data') cb(Buffer.from('permission denied'));
+            }),
+          },
+          on: vi.fn((event: string, cb: (code: number) => void) => {
+            if (event === 'close') cb(shouldFail ? 1 : 0);
+          }),
+          stdin: { write: vi.fn(), end: vi.fn() },
+        };
+      }) as any);
+
+      const result = await moveSecrets([
+        { from: 'a/one', to: 'b/one' },
+        { from: 'a/two', to: 'b/two' },
+        { from: 'a/three', to: 'b/three' },
+      ]);
+
+      expect(result.moved).toEqual([
+        { from: 'a/one', to: 'b/one' },
+        { from: 'a/three', to: 'b/three' },
+      ]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0].from).toBe('a/two');
+      expect(result.failed[0].error).toContain('permission denied');
     });
 
     it('syncSecrets should run sync command', async () => {

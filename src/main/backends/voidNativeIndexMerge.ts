@@ -177,6 +177,7 @@ export function computeEntryPayloadHash(payload: {
   secret: string;
   metadata: Record<string, string>;
   body: string;
+  totpUri?: string;
   attachmentRef?: string;
   blobUuid?: string;
 }): string {
@@ -184,13 +185,16 @@ export function computeEntryPayloadHash(payload: {
   for (const key of Object.keys(payload.metadata ?? {}).sort()) {
     sortedMetadata[key] = payload.metadata[key];
   }
-  const canonical = {
+  const canonical: Record<string, unknown> = {
     attachmentRef: payload.attachmentRef ?? null,
     blobUuid: payload.blobUuid ?? null,
     body: payload.body,
     metadata: sortedMetadata,
     secret: payload.secret,
   };
+  if (payload.totpUri !== undefined && payload.totpUri !== '') {
+    canonical.totpUri = payload.totpUri;
+  }
   return createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
 

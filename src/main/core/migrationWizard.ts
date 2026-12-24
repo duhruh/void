@@ -170,6 +170,7 @@ export function computeEntryParityHash(entry: VaultEntry): string {
     attachmentRef: entry.attachmentRef ?? null,
     brokerable: Boolean(entry.brokerable),
     policy: canonicalizePolicy(entry.policy),
+    ...(entry.totpUri !== undefined && entry.totpUri !== '' ? { totpUri: entry.totpUri } : {}),
   });
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }

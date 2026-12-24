@@ -40,6 +40,49 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('vault', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('audit', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('broker', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('totp', expect.any(Object));
+  });
+
+  it('should route window.totp methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const totpExposed = mockCalls.find(call => call[0] === 'totp')?.[1] as any;
+    expect(totpExposed).toBeDefined();
+
+    await totpExposed.parse('JBSWY3DPEHPK3PXP');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:parse', 'JBSWY3DPEHPK3PXP', undefined);
+
+    await totpExposed.generate('otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:generate', 'otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+
+    await totpExposed.generateQr('otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:generate-qr', 'otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP');
+
+    await totpExposed.decodeMigration('otpauth-migration://offline?data=abc');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-migration', 'otpauth-migration://offline?data=abc');
+
+    await totpExposed.encodeMigration(['otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP']);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:encode-migration', ['otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP']);
+
+    await totpExposed.copyCodeForSecret('work/github');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:copy-for-secret', 'work/github');
+
+    await totpExposed.copyCodeForSecret('work/github', 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:copy-for-secret', 'work/github', 'vault-1');
+
+    await totpExposed.previewCodeForSecret('work/github');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:preview-for-secret', 'work/github');
+
+    await totpExposed.previewCodeForSecret('work/github', 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:preview-for-secret', 'work/github', 'vault-1');
+
+    await totpExposed.decodeQrImage('ZmFrZQ==');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-qr-image', 'ZmFrZQ==');
+
+    const rgba = new Uint8Array([255, 255, 255, 255]);
+    await totpExposed.decodeQrRgba(rgba, 1, 1);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('totp:decode-qr-rgba', { data: rgba, width: 1, height: 1 });
   });
 
   it('should route expanded window.vault methods (including copyField) to ipcRenderer.invoke', async () => {
@@ -70,6 +113,13 @@ describe('Preload Bridge', () => {
 
     await vaultExposed.deleteEntry('work', 'e1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:delete', 'work', 'e1');
+
+    await vaultExposed.moveEntry('work', 'e1', 'folder/e1', true);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:move', 'work', 'e1', 'folder/e1', true);
+
+    const vaultMoves = [{ from: 'e1', to: 'folder/e1' }];
+    await vaultExposed.moveEntries('work', vaultMoves, false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:move-batch', 'work', vaultMoves, false);
 
     await vaultExposed.sync();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:sync');
@@ -178,6 +228,15 @@ describe('Preload Bridge', () => {
     // Test deleteSecret
     await gopassExposed.deleteSecret('my/path');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:delete', 'my/path');
+
+    // Test moveSecret
+    await gopassExposed.moveSecret('old/path', 'new/path', true);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:move', 'old/path', 'new/path', true);
+
+    // Test moveSecrets
+    const gopassMoves = [{ from: 'a/1', to: 'b/1' }];
+    await gopassExposed.moveSecrets(gopassMoves, false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:move-batch', gopassMoves, false);
 
     // Test syncSecrets
     await gopassExposed.syncSecrets();

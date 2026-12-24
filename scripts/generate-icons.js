@@ -10,6 +10,25 @@ function extractSvgInner(svgContent) {
   return match[1].trim();
 }
 
+function namespaceSvgIds(svgFragment, prefix) {
+  const ids = new Set();
+  const idRegex = /\bid="([^"]+)"/g;
+  let match;
+  while ((match = idRegex.exec(svgFragment)) !== null) {
+    ids.add(match[1]);
+  }
+  let result = svgFragment;
+  for (const id of ids) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const namespaced = `${prefix}${id}`;
+    result = result
+      .replace(new RegExp(`\\bid="${escaped}"`, 'g'), `id="${namespaced}"`)
+      .replace(new RegExp(`url\\(#${escaped}\\)`, 'g'), `url(#${namespaced})`)
+      .replace(new RegExp(`\\b(xlink:)?href="#${escaped}"`, 'g'), `$1href="#${namespaced}"`);
+  }
+  return result;
+}
+
 function createIco(entries) {
   const headerSize = 6;
   const dirEntrySize = 16;
@@ -91,6 +110,16 @@ async function convert() {
     });
     console.log(`Generated ${png16Path}`);
 
+    // Generate 32x32 PNG for HiDPI System Tray / Favicon
+    await page.setViewportSize({ width: 32, height: 32 });
+    const png32Path = path.join(assetsDir, `${name}_32.png`);
+    await page.screenshot({
+      path: png32Path,
+      omitBackground: true,
+      type: 'png'
+    });
+    console.log(`Generated ${png32Path}`);
+
     // Generate 256x256 PNG for BrowserWindow Taskbar/Window Icon
     await page.setViewportSize({ width: 256, height: 256 });
     const png256Path = path.join(assetsDir, `${name}_256.png`);
@@ -114,18 +143,18 @@ async function convert() {
 
   // Generate marketing site favicons (docs/)
   if (svgs.light && svgs.dark) {
-    const lightInner = extractSvgInner(svgs.light)
+    const lightInner = namespaceSvgIds(extractSvgInner(svgs.light), 'fav-light-')
       .split(/\r?\n/)
       .map((line) => (line.trim() ? `    ${line.trim()}` : ''))
       .filter(Boolean)
       .join('\n');
-    const darkInner = extractSvgInner(svgs.dark)
+    const darkInner = namespaceSvgIds(extractSvgInner(svgs.dark), 'fav-dark-')
       .split(/\r?\n/)
       .map((line) => (line.trim() ? `    ${line.trim()}` : ''))
       .filter(Boolean)
       .join('\n');
 
-    const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+    const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <style>
     .theme-dark { display: none; }
     @media (prefers-color-scheme: dark) {
@@ -183,8 +212,8 @@ ${darkInner}
       <html>
       <head>
         <style>
-          html, body { margin: 0; padding: 0; overflow: hidden; background: #121016; }
-          .wrap { box-sizing: border-box; width: 180px; height: 180px; padding: 24px; background: #121016; }
+          html, body { margin: 0; padding: 0; overflow: hidden; background: #0B0A10; }
+          .wrap { box-sizing: border-box; width: 180px; height: 180px; padding: 24px; background: #0B0A10; }
           svg { width: 100%; height: 100%; display: block; }
         </style>
       </head>

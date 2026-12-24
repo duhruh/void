@@ -434,4 +434,40 @@ describe('VaultRegistry', () => {
     expect(consoleErrorSpy).toHaveBeenCalled();
     consoleErrorSpy.mockRestore();
   });
+
+  it('supports moveEntry and moveEntries with readOnly enforcement and audit events', async () => {
+    const events: any[] = [];
+    const registry = new VaultRegistry({ onAuditEvent: (e) => events.push(e) });
+    const rwMove = vi.fn(async () => undefined);
+    const rw = makeMockBackend('work', { move: rwMove });
+    const ro = makeMockBackend('archive', { move: vi.fn(async () => undefined) });
+    registry.register(rw);
+    registry.register(ro, { readOnly: true });
+
+    const ctx: AccessContext = { caller: 'dashboard', callerPid: 42, userInitiated: true };
+    await registry.moveEntry('work', 'old/a', 'new/a', ctx, { force: true });
+    expect(rwMove).toHaveBeenCalledWith('old/a', 'new/a', ctx, { force: true });
+
+    await expect(registry.moveEntry('archive', 'old/a', 'new/a', ctx)).rejects.toThrow(
+      PolicyViolationError
+    );
+    await expect(
+      registry.moveEntries('archive', [{ from: 'old/a', to: 'new/a' }], ctx)
+    ).rejects.toThrow(PolicyViolationError);
+
+    rwMove.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('boom'));
+    const batch = await registry.moveEntries(
+      'work',
+      [
+        { from: 'x/1', to: 'y/1' },
+        { from: 'x/2', to: 'y/2' },
+      ],
+      ctx
+    );
+    expect(batch.moved).toEqual([{ from: 'x/1', to: 'y/1' }]);
+    expect(batch.failed).toHaveLength(1);
+    expect(batch.failed[0].error).toContain('boom');
+    expect(events.some((e) => e.operation === 'move' && e.decision === 'approved')).toBe(true);
+    expect(events.some((e) => e.operation === 'move' && e.eventType === 'policy_deny')).toBe(true);
+  });
 });

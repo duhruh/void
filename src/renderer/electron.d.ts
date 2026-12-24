@@ -10,6 +10,8 @@ import type { VoidDropSenderSignatureLayer } from '../main/voidDropEnvelope';
 import type { SigningAlgorithmStatus } from '../main/crypto/signingProvider';
 import type { PinentryRequest, PinentryResponse } from '../main/pinentryServer';
 import type { PinentryStatus } from '../main/pinentryInstaller';
+import type { TotpCodeResult, TotpConfig, TotpEncoder } from '../main/totp';
+import type { DecodedMigrationBatch, EncodedMigrationResult } from '../main/googleAuthMigration';
 import type {
   AgentConsentPromptPayload,
   BiometricPromptPayload,
@@ -60,6 +62,8 @@ import type {
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
   MountVaultOptions,
+  MoveBatchResult,
+  MoveOperation,
   PolicyEscalationSummary,
   RecipientInfo,
   RotateRecipientsResult,
@@ -84,7 +88,8 @@ declare global {
         path: string,
         password: string,
         metadata: Record<string, string>,
-        rawBody: string
+        rawBody: string,
+        totpUri?: string
       ): Promise<void>;
       quickCreateSecret(
         path: string,
@@ -93,6 +98,8 @@ declare global {
         rawBody: string
       ): Promise<void>;
       deleteSecret(path: string): Promise<void>;
+      moveSecret?(fromPath: string, toPath: string, force?: boolean): Promise<void>;
+      moveSecrets?(moves: MoveOperation[], force?: boolean): Promise<MoveBatchResult>;
       syncSecrets(): Promise<void>;
       pwgen(argsStr: string): Promise<string>;
       listMounts(): Promise<Array<{ alias: string; path: string; isRoot: boolean }>>;
@@ -145,6 +152,12 @@ declare global {
       getEntry?(vaultId: string, id: string): Promise<VaultEntry>;
       putEntry?(vaultId: string, entry: VaultEntry): Promise<void>;
       deleteEntry?(vaultId: string, id: string): Promise<void>;
+      moveEntry?(vaultId: string, fromId: string, toPath: string, force?: boolean): Promise<void>;
+      moveEntries?(
+        vaultId: string,
+        moves: MoveOperation[],
+        force?: boolean
+      ): Promise<MoveBatchResult>;
       sync?(vaultId?: string): Promise<void>;
       getRecipients?(vaultId: string): Promise<RecipientInfo[]>;
       readBinary?(vaultId: string, id: string): Promise<string>;
@@ -201,6 +214,36 @@ declare global {
       respond(response: PinentryResponse): Promise<void>;
       getStatus(): Promise<PinentryStatus>;
       testPrompt(): Promise<{ ok: boolean; error?: string }>;
+    };
+    totp: {
+      parse(input: string, defaults?: { issuer?: string; account?: string }): Promise<TotpConfig>;
+      buildUri(config: TotpConfig): Promise<string>;
+      generate(uriOrConfig: TotpConfig | string): Promise<TotpCodeResult>;
+      generateQr(text: string): Promise<string>;
+      decodeMigration(uri: string): Promise<DecodedMigrationBatch>;
+      encodeMigration(uris: string[]): Promise<EncodedMigrationResult>;
+      decodeQrImage?(imageBase64: string): Promise<string | null>;
+      decodeQrRgba?(data: Uint8Array, width: number, height: number): Promise<string | null>;
+      copyCodeForSecret(
+        secretPath: string,
+        vaultId?: string
+      ): Promise<{ copied: boolean; code?: string; remainingSeconds?: number; period?: number; reason?: string }>;
+      previewCodeForSecret?(
+        secretPath: string,
+        vaultId?: string
+      ): Promise<{
+        hasTotp: boolean;
+        code?: string;
+        formattedCode?: string;
+        nextCode?: string;
+        nextFormattedCode?: string;
+        remainingSeconds?: number;
+        period?: number;
+        encoder?: TotpEncoder;
+        issuer?: string;
+        account?: string;
+        reason?: string;
+      }>;
     };
     gatekeeper?: {
       onPrompt(callback: (req: GatekeeperPromptRequest) => void): () => void;

@@ -79,6 +79,9 @@ import {
   showSecret,
   insertSecret,
   deleteSecret,
+  moveSecret,
+  moveSecrets,
+  type MoveOperation,
   syncSecrets,
   setGopassPath,
   executeGopassBinary,
@@ -87,6 +90,23 @@ import {
   removeMount
 } from './gopass';
 import { ClipboardSecurityManager, extractSecretField, SecretField } from './clipboardSecurity';
+import QRCode from 'qrcode';
+import {
+  TotpConfig,
+  buildTotpUri,
+  extractTotpFromSecret,
+  formatTotpCode,
+  generateTotpCode,
+  parseTotpInput,
+} from './totp';
+import {
+  decodeGoogleAuthMigrationUri,
+  encodeGoogleAuthMigrationUris,
+} from './googleAuthMigration';
+import {
+  decodeQrFromImageBuffer,
+  decodeQrFromRgba,
+} from './qrDecoder';
 import { VaultRegistry } from './core/vaultRegistry';
 import {
   AuditLog,
@@ -1940,11 +1960,11 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('gopass:insert', async (event, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string) => {
+  ipcMain.handle('gopass:insert', async (event, secretPath: string, password: string, metadata: Record<string, string>, rawBody: string, totpUri?: string) => {
     const ctx = buildRendererAccessContext(event);
     try {
       assertGopassStoreWritable(secretPath);
-      await insertSecret(secretPath, password, metadata, rawBody);
+      await insertSecret(secretPath, password, metadata, rawBody, totpUri);
       recordAuditEvent({
         eventType: 'vault_write',
         caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
@@ -1989,6 +2009,49 @@ function setupIpcHandlers() {
     if (currentConfig.gopass_core.auto_sync_on_write) {
       syncSecrets().catch(err => console.error('Sync failed:', err));
     }
+  });
+
+  ipcMain.handle('gopass:move', async (_, fromPath: string, toPath: string, force = false) => {
+    assertNonEmptyString(fromPath, 'fromPath');
+    assertNonEmptyString(toPath, 'toPath');
+    assertGopassStoreWritable(fromPath);
+    assertGopassStoreWritable(toPath);
+    await moveSecret(fromPath, toPath, Boolean(force));
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+      dashboardWindow.webContents.send('gopass:secrets-changed', toPath);
+    }
+    if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+      quickAccessWindow.webContents.send('gopass:secrets-changed', toPath);
+    }
+    if (currentConfig.gopass_core.auto_sync_on_write) {
+      syncSecrets().catch(err => console.error('Sync failed:', err));
+    }
+  });
+
+  ipcMain.handle('gopass:move-batch', async (_, moves: MoveOperation[], force = false) => {
+    if (!Array.isArray(moves)) {
+      throw new Error('moves must be an array.');
+    }
+    for (const op of moves) {
+      assertNonEmptyString(op?.from, 'move source');
+      assertNonEmptyString(op?.to, 'move destination');
+      assertGopassStoreWritable(op.from);
+      assertGopassStoreWritable(op.to);
+    }
+    const result = await moveSecrets(moves, Boolean(force));
+    if (result.moved.length > 0) {
+      const lastTarget = result.moved[result.moved.length - 1].to;
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('gopass:secrets-changed', lastTarget);
+      }
+      if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+        quickAccessWindow.webContents.send('gopass:secrets-changed', lastTarget);
+      }
+      if (currentConfig.gopass_core.auto_sync_on_write) {
+        syncSecrets().catch(err => console.error('Sync failed:', err));
+      }
+    }
+    return result;
   });
 
   ipcMain.handle('gopass:sync', async () => {
@@ -2685,6 +2748,174 @@ function setupIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle('totp:parse', async (_, input: string, defaults?: { issuer?: string; account?: string }) => {
+    return parseTotpInput(input, defaults);
+  });
+
+  ipcMain.handle('totp:build-uri', async (_, config: TotpConfig) => {
+    return buildTotpUri(config);
+  });
+
+  ipcMain.handle('totp:generate', async (_, uriOrConfig: TotpConfig | string) => {
+    return generateTotpCode(uriOrConfig);
+  });
+
+  ipcMain.handle('totp:generate-qr', async (_, text: string) => {
+    return QRCode.toDataURL(text, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 260,
+    });
+  });
+
+  ipcMain.handle('totp:decode-migration', async (_, uri: string) => {
+    return decodeGoogleAuthMigrationUri(uri);
+  });
+
+  ipcMain.handle('totp:encode-migration', async (_, uris: string[]) => {
+    return encodeGoogleAuthMigrationUris(uris);
+  });
+
+  ipcMain.handle('totp:decode-qr-image', async (_, imageBase64: string) => {
+    if (typeof imageBase64 !== 'string' || !imageBase64.trim()) {
+      return null;
+    }
+    const buf = Buffer.from(imageBase64, 'base64');
+    return decodeQrFromImageBuffer(buf);
+  });
+
+  ipcMain.handle(
+    'totp:decode-qr-rgba',
+    async (_, payload: { data: Uint8Array; width: number; height: number }) => {
+      if (!payload || !payload.data) {
+        return null;
+      }
+      const bytes =
+        payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data);
+      return decodeQrFromRgba(bytes, payload.width, payload.height);
+    }
+  );
+
+  ipcMain.handle('totp:copy-for-secret', async (event, secretPath: string, vaultId?: string) => {
+    assertNonEmptyString(secretPath, 'secretPath');
+    assertOptionalString(vaultId, 'vaultId');
+
+    const ctx = buildRendererAccessContext(event);
+    let auditVaultId = vaultId || 'gopass';
+    let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
+    const registeredVaults = vaultRegistry.listVaults();
+    if (registeredVaults.length > 0) {
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No default vault is registered.');
+      }
+      auditVaultId = targetVaultId;
+      const entry = await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
+      data = {
+        password: entry.secret,
+        metadata: entry.metadata,
+        rawBody: entry.body,
+        ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
+      };
+    } else {
+      data = await showSecret(secretPath);
+    }
+
+    const uri = extractTotpFromSecret(data);
+    if (!uri) {
+      recordAuditEvent({
+        eventType: 'clipboard_copy',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://${auditVaultId}/${secretPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { field: 'totp', copied: false },
+      });
+      return { copied: false, reason: 'No TOTP configured for this secret' };
+    }
+
+    const res = generateTotpCode(uri);
+    await clipboardSecurity.write(res.code, {
+      isSecret: true,
+      purgeDelaySeconds: getClipboardPurgeDelaySeconds(),
+    });
+    recordAuditEvent({
+      eventType: 'clipboard_copy',
+      caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+      targetHandle: `void://${auditVaultId}/${secretPath}`,
+      decision: 'approved',
+      touchVerified: false,
+      metadata: { field: 'totp', copied: true },
+    });
+    return {
+      copied: true,
+      code: res.code,
+      remainingSeconds: res.remainingSeconds,
+      period: res.period,
+    };
+  });
+
+  ipcMain.handle('totp:preview-for-secret', async (event, secretPath: string, vaultId?: string) => {
+    assertNonEmptyString(secretPath, 'secretPath');
+    assertOptionalString(vaultId, 'vaultId');
+
+    const ctx = buildRendererAccessContext(event);
+    let auditVaultId = vaultId || 'gopass';
+    let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
+    const registeredVaults = vaultRegistry.listVaults();
+    if (registeredVaults.length > 0) {
+      const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
+      if (!targetVaultId) {
+        throw new Error('No default vault is registered.');
+      }
+      auditVaultId = targetVaultId;
+      const entry = await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
+      data = {
+        password: entry.secret,
+        metadata: entry.metadata,
+        rawBody: entry.body,
+        ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
+      };
+    } else {
+      data = await showSecret(secretPath);
+    }
+
+    const uri = extractTotpFromSecret(data);
+    if (!uri) {
+      recordAuditEvent({
+        eventType: 'vault_read',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://${auditVaultId}/${secretPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { field: 'totp_preview', hasTotp: false },
+      });
+      return { hasTotp: false, reason: 'No TOTP configured for this secret' };
+    }
+
+    const res = generateTotpCode(uri);
+    recordAuditEvent({
+      eventType: 'vault_read',
+      caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+      targetHandle: `void://${auditVaultId}/${secretPath}`,
+      decision: 'approved',
+      touchVerified: false,
+      metadata: { field: 'totp_preview', hasTotp: true },
+    });
+    return {
+      hasTotp: true,
+      code: res.code,
+      formattedCode: res.formattedCode,
+      nextCode: res.nextCode,
+      nextFormattedCode: formatTotpCode(res.nextCode, res.config.encoder),
+      remainingSeconds: res.remainingSeconds,
+      period: res.period,
+      encoder: res.config.encoder,
+      issuer: res.config.issuer,
+      account: res.config.account,
+    };
+  });
+
   ipcMain.handle('clipboard:write', async (event, text: string, isPassword?: boolean) => {
     const ctx = buildRendererAccessContext(event);
     await clipboardSecurity.write(text, {
@@ -2713,7 +2944,7 @@ function setupIpcHandlers() {
     const ctx = buildRendererAccessContext(event);
     let auditVaultId = vaultId || 'gopass';
     try {
-      let data: { password: string; metadata: Record<string, string>; rawBody: string };
+      let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
       const registeredVaults = vaultRegistry.listVaults();
       if (registeredVaults.length > 0) {
         const targetVaultId = vaultId ?? vaultRegistry.getDefault()?.id;
@@ -2730,12 +2961,21 @@ function setupIpcHandlers() {
           password: entry.secret,
           metadata: entry.metadata,
           rawBody: entry.body,
+          ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
         };
       } else {
         data = await showSecret(secretPath);
       }
 
-      const value = extractSecretField(data, field);
+      let value: string | undefined;
+      if (field === 'totp') {
+        const totpUri = extractTotpFromSecret(data);
+        if (totpUri) {
+          value = generateTotpCode(totpUri).code;
+        }
+      } else {
+        value = extractSecretField(data, field);
+      }
       if (!value) {
         recordAuditEvent({
           eventType: 'clipboard_copy',
@@ -2895,6 +3135,55 @@ function setupIpcHandlers() {
     const ctx = buildRendererAccessContext(event);
     await vaultRegistry.deleteEntry(vaultId, id, ctx);
   });
+
+  ipcMain.handle(
+    'vault:move',
+    async (event, vaultId: string, fromId: string, toPath: string, force = false) => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      assertNonEmptyString(fromId, 'entry id');
+      assertNonEmptyString(toPath, 'destination path');
+      const ctx = buildRendererAccessContext(event);
+      await vaultRegistry.moveEntry(vaultId, fromId, toPath, ctx, { force: Boolean(force) });
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('gopass:secrets-changed', toPath);
+      }
+      if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+        quickAccessWindow.webContents.send('gopass:secrets-changed', toPath);
+      }
+      if (currentConfig.gopass_core.auto_sync_on_write) {
+        vaultRegistry.sync(vaultId).catch(err => console.error('Vault sync failed:', err));
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'vault:move-batch',
+    async (event, vaultId: string, moves: MoveOperation[], force = false) => {
+      assertNonEmptyString(vaultId, 'vaultId');
+      if (!Array.isArray(moves)) {
+        throw new Error('moves must be an array.');
+      }
+      for (const op of moves) {
+        assertNonEmptyString(op?.from, 'move source');
+        assertNonEmptyString(op?.to, 'move destination');
+      }
+      const ctx = buildRendererAccessContext(event);
+      const result = await vaultRegistry.moveEntries(vaultId, moves, ctx, { force: Boolean(force) });
+      if (result.moved.length > 0) {
+        const lastTarget = result.moved[result.moved.length - 1].to;
+        if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+          dashboardWindow.webContents.send('gopass:secrets-changed', lastTarget);
+        }
+        if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+          quickAccessWindow.webContents.send('gopass:secrets-changed', lastTarget);
+        }
+        if (currentConfig.gopass_core.auto_sync_on_write) {
+          vaultRegistry.sync(vaultId).catch(err => console.error('Vault sync failed:', err));
+        }
+      }
+      return result;
+    }
+  );
 
   ipcMain.handle('vault:sync', async (_, vaultId?: string) => {
     assertOptionalString(vaultId, 'vaultId');
