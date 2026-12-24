@@ -236,7 +236,7 @@ describe('Dashboard Component', () => {
       },
       rawBody: '',
     });
-    window.gopass.readBinarySecret = vi.fn().mockResolvedValue('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+    window.gopass.readBinarySecret = vi.fn().mockResolvedValue(btoa('%PDF-1.4\n'));
 
     await act(async () => {
       render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);

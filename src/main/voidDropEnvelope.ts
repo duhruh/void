@@ -37,6 +37,7 @@ export interface VoidDropEnvelopeV3Header {
   name: string;
   size: number;
   isFile: boolean;
+  mimeType?: string;
   totalEncryptedBytes: number;
   sha256: string;
   isAesEncrypted: true;

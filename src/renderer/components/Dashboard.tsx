@@ -49,6 +49,7 @@ import { SecretData } from '../../main/gopass';
 import type { UpdateStatus } from '../../main/updater';
 import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
+import { detectFileMimeType } from '../utils/mimeType';
 import { buildVoidDropUrl, resolveActiveSignalingConfig } from '../utils/voidDropSignaling';
 import VoidAnimatedLogo from './VoidAnimatedLogo';
 import SettingsView from './SettingsView';
@@ -661,7 +662,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     // Whitelist of common file extensions to prevent treating domain names (e.g. facebook.com) as files
     const commonFileExtensions = new Set([
       // Images
-      'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'tiff',
+      'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp', 'tiff',
+      // Media
+      'mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'mp3', 'wav', 'ogg', 'm4a', 'flac',
       // Documents
       'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'rtf', 'csv', 'md', 'pages', 'numbers', 'key', 'log', 'sql',
       // Archives
@@ -688,19 +691,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       if (match) filename = match[1];
     }
 
-    let mimeType = 'application/octet-stream';
-    if (activeSecret.metadata['mimeType']) {
-      mimeType = activeSecret.metadata['mimeType'];
-    } else {
-      const ext = filename.split('.').pop()?.toLowerCase();
-      if (ext === 'png') mimeType = 'image/png';
-      else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
-      else if (ext === 'gif') mimeType = 'image/gif';
-      else if (ext === 'pdf') mimeType = 'application/pdf';
-    }
+    const mimeType = detectFileMimeType({
+      base64: binaryBase64,
+      filename,
+      declaredType: activeSecret.metadata['mimeType'],
+    });
 
     return { filename, mimeType };
-  }, [isFileSecret, activeSecret, selectedSecretPath]);
+  }, [isFileSecret, activeSecret, selectedSecretPath, binaryBase64]);
 
   const getByteSize = (b64: string) => {
     let len = b64.length;
@@ -1025,11 +1023,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
       const expiresAt = Date.now() + 3600000; // Default: 1 hour for vault file shares
 
+      const mimeType = detectFileMimeType({
+        base64: binaryBase64,
+        filename: dropName,
+        declaredType: activeSecret.metadata['mimeType'] || fileDetails?.mimeType,
+      });
+
       const newDrop = {
         sessionId,
         name: dropName,
         isFile: true,
         size,
+        mimeType,
         created: Date.now(),
         expiresAt,
         url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
