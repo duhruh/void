@@ -147,12 +147,14 @@ import {
   getDefaultMicroModel,
   getDefaultModelsDir,
   getMicroModelById,
+  parseIntentCommand,
   type AiCapability,
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
   type MicroModelProgressEvent,
   type NonSecretIndexEntry,
+  type ParsedIntentCommand,
   type SemanticIndexProgressEvent,
   type SemanticIndexSearchResult,
   type SemanticIndexStatus,
@@ -5069,6 +5071,16 @@ function setupIpcHandlers() {
         return [];
       }
       return semanticIndexManager.search(queryVector, topK);
+    }
+  );
+
+  ipcMain.handle(
+    'ai:parse-intent-command',
+    async (_, query: string): Promise<ParsedIntentCommand | null> => {
+      if (typeof query !== 'string') {
+        return null;
+      }
+      return parseIntentCommand(query);
     }
   );
 

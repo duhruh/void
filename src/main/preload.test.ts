@@ -692,6 +692,21 @@ describe('Preload Bridge', () => {
     expect(ipcRenderer.on).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
     unsub();
     expect(ipcRenderer.removeListener).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
+
+    await aiExposed.semanticSearch('austin staging postgres');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:index-search', 'austin staging postgres');
+
+    await aiExposed.semanticSearch('home router wifi', 5, 'vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:index-search', 'home router wifi', {
+      topK: 5,
+      vaultId: 'vault-1',
+    });
+
+    await aiExposed.parseIntentCommand('/share work/aws for 1h signed');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(
+      'ai:parse-intent-command',
+      '/share work/aws for 1h signed'
+    );
   });
 
   it('should route window.firewall methods to ipcRenderer.invoke', async () => {
