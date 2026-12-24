@@ -237,3 +237,23 @@ export function parseQuickAccessCommand(query: string): QuickAccessCommand | nul
     description: `Creates ${path} (24 chars, no symbols) • Copies & syncs`,
   };
 }
+
+export interface TotpModeQuery {
+  active: boolean;
+  searchTerm: string;
+}
+
+/**
+ * Parse `/totp [query]` or `/otp [query]` slash mode inside Quick Access.
+ */
+export function parseTotpModeQuery(query: string): TotpModeQuery {
+  const trimmed = query.trim();
+  const match = /^\/(?:totp|otp)(?:\s+(.*))?$/i.exec(trimmed);
+  if (!match) {
+    return { active: false, searchTerm: '' };
+  }
+  return {
+    active: true,
+    searchTerm: (match[1] || '').trim(),
+  };
+}

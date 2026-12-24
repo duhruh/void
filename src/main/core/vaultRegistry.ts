@@ -1,6 +1,13 @@
-import { PolicyViolationError, VaultError, VaultNotFoundError } from './errors';
+import {
+  PolicyViolationError,
+  UnsupportedOperationError,
+  VaultError,
+  VaultNotFoundError,
+} from './errors';
 import type {
   AccessContext,
+  MoveBatchResult,
+  MoveOperation,
   ParsedVaultHandle,
   RecipientInfo,
   VaultBackend,
@@ -19,7 +26,7 @@ export interface VaultAuditEvent {
   targetHandle: string;
   caller?: string;
   callerPid?: number;
-  operation: 'get' | 'put' | 'delete' | 'read_binary' | 'write_binary';
+  operation: 'get' | 'put' | 'delete' | 'move' | 'read_binary' | 'write_binary';
   errorCode?: string;
 }
 
@@ -354,6 +361,60 @@ export class VaultRegistry {
       this.emitAuditError('vault_write', vaultId, id, ctx, 'delete', err);
       throw err;
     }
+  }
+
+  async moveEntry(
+    vaultId: string,
+    fromId: string,
+    toPath: string,
+    ctx: AccessContext = {},
+    options?: { force?: boolean }
+  ): Promise<void> {
+    try {
+      const record = this.getWritableRecord(vaultId);
+      if (typeof record.backend.move !== 'function') {
+        throw new UnsupportedOperationError(`move (vault '${vaultId}')`);
+      }
+      await record.backend.move(fromId, toPath, ctx, options);
+      this.emitAudit({
+        eventType: 'vault_write',
+        decision: 'approved',
+        vaultId,
+        targetHandle: this.tryFormatHandle(vaultId, toPath) ?? this.buildFallbackHandle(vaultId, toPath),
+        caller: ctx.caller,
+        callerPid: ctx.callerPid,
+        operation: 'move',
+      });
+    } catch (err) {
+      this.emitAuditError('vault_write', vaultId, toPath || fromId, ctx, 'move', err);
+      throw err;
+    }
+  }
+
+  async moveEntries(
+    vaultId: string,
+    moves: MoveOperation[],
+    ctx: AccessContext = {},
+    options?: { force?: boolean }
+  ): Promise<MoveBatchResult> {
+    this.getWritableRecord(vaultId);
+    const moved: MoveOperation[] = [];
+    const failed: Array<{ from: string; to: string; error: string }> = [];
+
+    for (const op of moves) {
+      try {
+        await this.moveEntry(vaultId, op.from, op.to, ctx, options);
+        moved.push(op);
+      } catch (err: any) {
+        failed.push({
+          from: op.from,
+          to: op.to,
+          error: err?.message || String(err),
+        });
+      }
+    }
+
+    return { moved, failed };
   }
 
   async readBinaryStream(

@@ -521,6 +521,7 @@ export default function SettingsView({
         shortcut_copy_password: 'Control+C',
         shortcut_copy_username: 'Alt+U',
         shortcut_copy_totp: 'Alt+O',
+        shortcut_preview_totp: 'Alt+T',
         shortcut_edit_secret: 'Alt+E',
         global_pwgen_hotkey: 'CommandOrControl+Shift+G',
         pwgen_arguments: '20',
@@ -860,6 +861,7 @@ export default function SettingsView({
               {renderShortcutField('Copy Password (Inside Quick Access)', 'shortcut_copy_password')}
               {renderShortcutField('Copy Username (Inside Quick Access)', 'shortcut_copy_username')}
               {renderShortcutField('Copy TOTP (Inside Quick Access)', 'shortcut_copy_totp')}
+              {renderShortcutField('Preview TOTP (Inside Quick Access)', 'shortcut_preview_totp')}
               {renderShortcutField('Edit Secret (Inside Quick Access)', 'shortcut_edit_secret')}
             </Box>
           )}

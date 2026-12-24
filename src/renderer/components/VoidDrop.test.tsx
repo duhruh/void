@@ -940,4 +940,50 @@ describe('VoidDrop Component', () => {
     expect(screen.queryByTestId('handoff-qr-svg')).not.toBeInTheDocument();
     expect(screen.getByLabelText(/One-Time Drop URL/i)).toHaveValue(oversizedUrl);
   });
+
+  it('infers mimeType from decrypted file bytes when creating a file drop with empty file.type', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { container } = render(<VoidDrop config={baseConfig} />);
+    await screen.findByText(/Signaling Connected/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /File Stream/i }));
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const file = new File([pngBytes], 'extensionless-image', { type: '' });
+    if (typeof file.arrayBuffer !== 'function') {
+      Object.defineProperty(file, 'arrayBuffer', {
+        value: vi.fn().mockResolvedValue(pngBytes.buffer),
+      });
+    }
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    fireEvent.change(input, { target: { files: [file] } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Copy Link/i }));
+
+    await waitFor(() => {
+      expect(window.voidDrop?.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'extensionless-image',
+          isFile: true,
+          mimeType: 'image/png',
+        }),
+        expect.any(String)
+      );
+      expect(window.config.saveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          void_drops: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'extensionless-image',
+              isFile: true,
+              mimeType: 'image/png',
+            }),
+          ]),
+        })
+      );
+    });
+  });
 });

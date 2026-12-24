@@ -88,6 +88,7 @@ interface SerializedAgeEntry {
   body: string;
   tags: string[];
   updatedAt: number;
+  totpUri?: string;
   attachmentRef?: string;
   policy?: BrokerPolicy;
 }
@@ -130,6 +131,9 @@ function isSerializedAgeEntry(value: unknown): value is SerializedAgeEntry {
     return false;
   }
   if (!Object.values(obj.metadata as Record<string, unknown>).every((v) => typeof v === 'string')) {
+    return false;
+  }
+  if (obj.totpUri !== undefined && typeof obj.totpUri !== 'string') {
     return false;
   }
   if (obj.attachmentRef !== undefined && typeof obj.attachmentRef !== 'string') {
@@ -329,6 +333,7 @@ export class AgeGitBackend implements VaultBackend {
           secret: parsed.secret,
           metadata: { ...parsed.metadata },
           body: parsed.body,
+          ...(parsed.totpUri !== undefined ? { totpUri: parsed.totpUri } : {}),
           ...(parsed.attachmentRef !== undefined ? { attachmentRef: parsed.attachmentRef } : {}),
           ...(parsed.policy !== undefined ? { policy: { ...parsed.policy } } : {}),
         };
@@ -378,6 +383,7 @@ export class AgeGitBackend implements VaultBackend {
       body: entry.body,
       tags: [...entry.tags],
       updatedAt: entry.updatedAt || Date.now(),
+      ...(entry.totpUri !== undefined && entry.totpUri.trim() ? { totpUri: entry.totpUri.trim() } : {}),
       ...(entry.attachmentRef !== undefined ? { attachmentRef: entry.attachmentRef } : {}),
       ...(entry.policy !== undefined ? { policy: { ...entry.policy } } : {}),
     };
@@ -427,6 +433,70 @@ export class AgeGitBackend implements VaultBackend {
       const message = this.includePathsInCommitMessage
         ? `Delete ${logicalId}`
         : 'void: remove entry';
+      await this.activeVcsAdapter.commit(this.repoPath, message);
+    }
+  }
+
+  async move(
+    fromId: string,
+    toPath: string,
+    _ctx: AccessContext = {},
+    options?: { force?: boolean }
+  ): Promise<void> {
+    const fromNorm = this.sanitizeLogicalId(fromId);
+    const toNorm = this.sanitizeLogicalId(toPath);
+
+    const fromEntryPath = await this.resolveSafePath(`${fromNorm}.age`);
+    const fromBinaryPath = await this.resolveSafePath(`${fromNorm}.bin.age`);
+    const toEntryPath = await this.resolveSafePath(`${toNorm}.age`);
+    const toBinaryPath = await this.resolveSafePath(`${toNorm}.bin.age`);
+
+    const exists = async (filePath: string): Promise<boolean> => {
+      try {
+        await this.fsDeps.stat(filePath);
+        return true;
+      } catch (err) {
+        if (isErrnoCode(err, 'ENOENT')) {
+          return false;
+        }
+        throw err;
+      }
+    };
+
+    const fromEntryExists = await exists(fromEntryPath);
+    const fromBinaryExists = await exists(fromBinaryPath);
+    if (!fromEntryExists && !fromBinaryExists) {
+      throw new EntryNotFoundError(fromNorm, this.id);
+    }
+
+    if (fromNorm === toNorm) {
+      return;
+    }
+
+    const toEntryExists = await exists(toEntryPath);
+    const toBinaryExists = await exists(toBinaryPath);
+    if ((toEntryExists || toBinaryExists) && !options?.force) {
+      throw new VaultError(`Entry already exists at destination: ${toNorm}`, 'ENTRY_EXISTS');
+    }
+
+    await this.fsDeps.mkdir(path.dirname(toEntryPath), { recursive: true });
+
+    if (fromEntryExists) {
+      await this.fsDeps.rename(fromEntryPath, toEntryPath);
+    } else if (options?.force && toEntryExists) {
+      await this.fsDeps.unlink(toEntryPath);
+    }
+
+    if (fromBinaryExists) {
+      await this.fsDeps.rename(fromBinaryPath, toBinaryPath);
+    } else if (options?.force && toBinaryExists) {
+      await this.fsDeps.unlink(toBinaryPath);
+    }
+
+    if (this.autoCommit) {
+      const message = this.includePathsInCommitMessage
+        ? `Move ${fromNorm} to ${toNorm}`
+        : 'void: move entry';
       await this.activeVcsAdapter.commit(this.repoPath, message);
     }
   }

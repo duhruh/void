@@ -1,5 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, InputBase, List, ListItem, ListItemIcon, ListItemText, Typography, Paper } from '@mui/material';
+import {
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  IconButton,
+  InputBase,
+  List,
+  ListItem,
+  ListItemIcon,
+  ListItemText,
+  Paper,
+  Typography,
+} from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import FolderIcon from '@mui/icons-material/FolderOpenOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
@@ -7,8 +20,13 @@ import SearchIcon from '@mui/icons-material/SearchOutlined';
 import AddCircleIcon from '@mui/icons-material/AddCircleOutlineOutlined';
 import FlashOnIcon from '@mui/icons-material/FlashOnOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmberOutlined';
+import VisibilityIcon from '@mui/icons-material/VisibilityOutlined';
+import CopyIcon from '@mui/icons-material/ContentCopyOutlined';
+import CloseIcon from '@mui/icons-material/CloseOutlined';
+import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import Fuse from 'fuse.js';
 import { AppConfig } from '../../main/config';
+import type { TotpEncoder } from '../../main/totp';
 import {
   DEFAULT_PASSWORD_LENGTH,
   QuickAccessCommand,
@@ -16,33 +34,69 @@ import {
   buildPwgenArgs,
   extractGeneratedPassword,
   parseQuickAccessCommand,
+  parseTotpModeQuery,
 } from '../utils/quickCreate';
+import {
+  KNOWN_TOTP_PATHS_STORAGE_KEY,
+  TotpPathCacheSnapshot,
+  TotpPathStatus,
+  getTotpPathStatus,
+  loadTotpPathCache,
+  recordKnownTotpPath,
+} from '../utils/totpPathCache';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
+
+interface TotpPreviewState {
+  path: string;
+  code: string;
+  formattedCode: string;
+  nextCode?: string;
+  nextFormattedCode?: string;
+  remainingSeconds: number;
+  period: number;
+  usedNextCode: boolean;
+  expired: boolean;
+  encoder?: TotpEncoder;
+}
+
+const TOTP_PRIORITY: Record<TotpPathStatus, number> = {
+  known: 0,
+  unknown: 1,
+  absent: 2,
+};
 
 const matchesShortcut = (e: React.KeyboardEvent, shortcutStr: string): boolean => {
   if (!shortcutStr) return false;
-  
+
   const parts = shortcutStr.split('+');
   const targetKey = parts[parts.length - 1].toLowerCase();
-  
-  const hasCtrl = parts.some(p => p.toLowerCase() === 'control' || p.toLowerCase() === 'ctrl' || p.toLowerCase() === 'commandorcontrol' || p.toLowerCase() === 'cmdorctrl');
-  const hasAlt = parts.some(p => p.toLowerCase() === 'alt');
-  const hasShift = parts.some(p => p.toLowerCase() === 'shift');
-  const hasMeta = parts.some(p => p.toLowerCase() === 'command' || p.toLowerCase() === 'cmd' || p.toLowerCase() === 'meta');
-  
+
+  const hasCtrl = parts.some(
+    (p) =>
+      p.toLowerCase() === 'control' ||
+      p.toLowerCase() === 'ctrl' ||
+      p.toLowerCase() === 'commandorcontrol' ||
+      p.toLowerCase() === 'cmdorctrl'
+  );
+  const hasAlt = parts.some((p) => p.toLowerCase() === 'alt');
+  const hasShift = parts.some((p) => p.toLowerCase() === 'shift');
+  const hasMeta = parts.some(
+    (p) => p.toLowerCase() === 'command' || p.toLowerCase() === 'cmd' || p.toLowerCase() === 'meta'
+  );
+
   const ctrlOk = hasCtrl === e.ctrlKey;
   const altOk = hasAlt === e.altKey;
   const shiftOk = hasShift === e.shiftKey;
   const metaOk = hasMeta === e.metaKey;
-  
+
   let eventKey = e.key.toLowerCase();
   if (e.key === ' ') {
     eventKey = 'space';
   }
-  
+
   const codeKey = e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.code.toLowerCase();
   const keyMatches = eventKey === targetKey || codeKey === targetKey;
-  
+
   return ctrlOk && altOk && shiftOk && metaOk && keyMatches;
 };
 
@@ -68,17 +122,29 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const [secrets, setSecrets] = useState<string[]>([]);
   const [filtered, setFiltered] = useState<string[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [isCreatingInstant, setIsCreatingInstant] = useState(false);
   const [commandError, setCommandError] = useState('');
+  const [totpCache, setTotpCache] = useState<TotpPathCacheSnapshot>(() => loadTotpPathCache());
+  const [totpPreview, setTotpPreview] = useState<TotpPreviewState | null>(null);
+  const [previewLoadingPath, setPreviewLoadingPath] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const previewRequestIdRef = useRef(0);
 
   const activeCommand = useMemo(() => parseQuickAccessCommand(query), [query]);
+  const totpMode = useMemo(() => parseTotpModeQuery(query), [query]);
   const instantDuplicate =
     activeCommand?.kind === 'instant-create' && secrets.includes(activeCommand.path);
 
   const defaultVaultIdRef = useRef<string | null>(null);
   const defaultVaultKindRef = useRef<'gopass' | 'age-git' | 'void-native' | null>(null);
+
+  const clearPreviewState = () => {
+    previewRequestIdRef.current += 1;
+    setTotpPreview(null);
+    setPreviewLoadingPath(null);
+  };
 
   const resolveDefaultVault = async () => {
     if (!window.vault?.listVaults) {
@@ -130,6 +196,14 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
     const cleanups: Array<() => void> = [];
 
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === KNOWN_TOTP_PATHS_STORAGE_KEY || e.key === null) {
+        setTotpCache(loadTotpPathCache());
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    cleanups.push(() => window.removeEventListener('storage', handleStorage));
+
     // Listen to focus / show events from main process
     if (window.windowControl) {
       const unsub = window.windowControl.onShowQuickAccess(() => {
@@ -137,6 +211,9 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         setCommandError('');
         setIsCreatingInstant(false);
         setSelectedIndex(0);
+        setHoveredIndex(null);
+        clearPreviewState();
+        setTotpCache(loadTotpPathCache());
         fetchSecrets();
         setTimeout(() => {
           inputRef.current?.focus();
@@ -153,6 +230,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         setCommandError('');
         setIsCreatingInstant(false);
         setSelectedIndex(0);
+        setHoveredIndex(null);
+        clearPreviewState();
       });
       if (unsubPurge) cleanups.push(unsubPurge);
     }
@@ -165,21 +244,45 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     }
 
     return () => {
-      cleanups.forEach(fn => fn());
+      cleanups.forEach((fn) => fn());
     };
   }, []);
 
-  // Update fuzzy filtering on query change
+  // Clear transient error message when the user changes the search query
   useEffect(() => {
     setCommandError('');
-    if (!query) {
-      setFiltered(secrets.slice(0, 50));
+  }, [query]);
+
+  // Update fuzzy filtering on query change
+  useEffect(() => {
+    if (activeCommand) {
+      setFiltered([]);
       setSelectedIndex(0);
       return;
     }
 
-    if (activeCommand) {
-      setFiltered([]);
+    if (totpMode.active) {
+      if (!totpMode.searchTerm) {
+        const known = secrets.filter((s) => getTotpPathStatus(s, totpCache) === 'known');
+        setFiltered((known.length > 0 ? known : secrets).slice(0, 50));
+      } else {
+        const fuse = new Fuse(secrets, {
+          threshold: 0.4,
+          distance: 100,
+        });
+        const results = fuse.search(totpMode.searchTerm).map((r) => r.item);
+        const sorted = results
+          .map((item, idx) => ({ item, idx, rank: TOTP_PRIORITY[getTotpPathStatus(item, totpCache)] }))
+          .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+          .map((entry) => entry.item);
+        setFiltered(sorted);
+      }
+      setSelectedIndex(0);
+      return;
+    }
+
+    if (!query) {
+      setFiltered(secrets.slice(0, 50));
       setSelectedIndex(0);
       return;
     }
@@ -190,9 +293,9 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       threshold: 0.4,
       distance: 100,
     });
-    const results = fuse.search(query).map(r => r.item);
+    const results = fuse.search(query).map((r) => r.item);
     const end = performance.now();
-    
+
     // Ensure we meet the <30ms requirement
     const latency = end - start;
     if (latency > 30) {
@@ -201,10 +304,48 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
     setFiltered(results);
     setSelectedIndex(0);
-  }, [query, secrets, activeCommand]);
+  }, [query, secrets, activeCommand, totpMode, totpCache]);
+
+  // Countdown tick for inline live TOTP preview
+  useEffect(() => {
+    if (!totpPreview || totpPreview.expired) return;
+
+    const timer = window.setInterval(() => {
+      setTotpPreview((prev) => {
+        if (!prev || prev.expired) return prev;
+        if (prev.remainingSeconds <= 1) {
+          if (!prev.usedNextCode && prev.nextCode) {
+            return {
+              ...prev,
+              code: prev.nextCode,
+              formattedCode: prev.nextFormattedCode || prev.nextCode,
+              nextCode: undefined,
+              nextFormattedCode: undefined,
+              remainingSeconds: prev.period,
+              usedNextCode: true,
+            };
+          }
+          return {
+            ...prev,
+            remainingSeconds: 0,
+            expired: true,
+          };
+        }
+        return {
+          ...prev,
+          remainingSeconds: prev.remainingSeconds - 1,
+        };
+      });
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [totpPreview?.path, totpPreview?.expired]);
 
   const openQuickCreateWithDraft = async (draft?: QuickCreateDraft) => {
     if (!window.windowControl) return;
+    clearPreviewState();
     if (window.windowControl.openQuickCreate) {
       await window.windowControl.openQuickCreate(draft);
     }
@@ -280,6 +421,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(generatedPwd);
       }
+      clearPreviewState();
       await window.windowControl.hideQuickAccess();
     } catch (err: any) {
       console.error('Instant create failed:', err);
@@ -289,39 +431,176 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     }
   };
 
-  const copyToClipboardAndClose = async (path: string, type: 'password' | 'username' | 'totp' = 'password') => {
-    if (!window.windowControl) return;
-    if (!window.vault?.copyField && !window.gopass) return;
+  const togglePreviewTotp = async (path: string, forceRefresh = false) => {
+    if (!forceRefresh && totpPreview?.path === path && !totpPreview.expired) {
+      clearPreviewState();
+      return;
+    }
+
+    const requestId = previewRequestIdRef.current + 1;
+    previewRequestIdRef.current = requestId;
+    setCommandError('');
+    setPreviewLoadingPath(path);
+
     try {
+      const activeVaultId = defaultVaultIdRef.current;
+      const activeVaultKind = defaultVaultKindRef.current;
+      const targetVaultId =
+        activeVaultId && activeVaultKind && activeVaultKind !== 'gopass' ? activeVaultId : undefined;
+
+      if (window.totp?.previewCodeForSecret) {
+        const res =
+          targetVaultId !== undefined
+            ? await window.totp.previewCodeForSecret(path, targetVaultId)
+            : await window.totp.previewCodeForSecret(path);
+        if (previewRequestIdRef.current !== requestId) return;
+
+        if (!res.hasTotp || !res.code) {
+          setTotpCache(recordKnownTotpPath(path, false));
+          setTotpPreview(null);
+          setCommandError(res.reason || 'No TOTP configured for this secret');
+          return;
+        }
+
+        setTotpCache(recordKnownTotpPath(path, true));
+        setTotpPreview({
+          path,
+          code: res.code,
+          formattedCode: res.formattedCode || res.code,
+          nextCode: res.nextCode,
+          nextFormattedCode: res.nextFormattedCode,
+          remainingSeconds: res.remainingSeconds ?? 30,
+          period: res.period ?? 30,
+          usedNextCode: false,
+          expired: false,
+          encoder: res.encoder,
+        });
+      } else if (window.gopass && window.totp?.generate) {
+        const data = await window.gopass.showSecret(path);
+        if (previewRequestIdRef.current !== requestId) return;
+
+        const uri = data.totpUri;
+        if (!uri) {
+          setTotpCache(recordKnownTotpPath(path, false));
+          setTotpPreview(null);
+          setCommandError('No TOTP configured for this secret');
+          return;
+        }
+
+        const generated = await window.totp.generate(uri);
+        if (previewRequestIdRef.current !== requestId) return;
+
+        setTotpCache(recordKnownTotpPath(path, true));
+        setTotpPreview({
+          path,
+          code: generated.code,
+          formattedCode: generated.formattedCode,
+          nextCode: generated.nextCode,
+          nextFormattedCode: generated.nextCode,
+          remainingSeconds: generated.remainingSeconds,
+          period: generated.period,
+          usedNextCode: false,
+          expired: false,
+          encoder: generated.config?.encoder,
+        });
+      } else {
+        setCommandError('TOTP preview is not available in this environment');
+      }
+    } catch (err: any) {
+      if (previewRequestIdRef.current !== requestId) return;
+      console.error('Failed to preview TOTP code:', err);
+      setTotpPreview(null);
+      setCommandError(err?.message || 'Failed to generate TOTP code');
+    } finally {
+      if (previewRequestIdRef.current === requestId) {
+        setPreviewLoadingPath(null);
+      }
+    }
+  };
+
+  const copyPreviewCodeAndClose = async () => {
+    if (!totpPreview || totpPreview.expired) return;
+    const code = totpPreview.code;
+    try {
+      if (window.clipboard) {
+        await window.clipboard.writeText(code, true);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+      }
+      clearPreviewState();
+      await window.windowControl?.hideQuickAccess();
+    } catch (err: any) {
+      console.error('Failed to copy preview TOTP code:', err);
+      setCommandError(err?.message || 'Failed to copy TOTP code');
+    }
+  };
+
+  const copyToClipboardAndClose = async (
+    path: string,
+    type: 'password' | 'username' | 'totp' = 'password'
+  ) => {
+    if (!window.windowControl) return;
+    if (!window.vault?.copyField && !window.totp?.copyCodeForSecret && !window.gopass) return;
+    try {
+      setCommandError('');
       if (window.vault?.copyField) {
         const activeVaultId = defaultVaultIdRef.current;
         const activeVaultKind = defaultVaultKindRef.current;
-        if (activeVaultId && activeVaultKind && activeVaultKind !== 'gopass') {
-          await window.vault.copyField(path, type, activeVaultId);
-        } else {
-          await window.vault.copyField(path, type);
+        const result =
+          activeVaultId && activeVaultKind && activeVaultKind !== 'gopass'
+            ? await window.vault.copyField(path, type, activeVaultId)
+            : await window.vault.copyField(path, type);
+        if (type === 'totp') {
+          if (result && !result.copied) {
+            setTotpCache(recordKnownTotpPath(path, false));
+            setCommandError('No TOTP configured for this secret');
+            return;
+          }
+          setTotpCache(recordKnownTotpPath(path, true));
         }
+      } else if (type === 'totp' && window.totp?.copyCodeForSecret) {
+        const activeVaultId = defaultVaultIdRef.current;
+        const activeVaultKind = defaultVaultKindRef.current;
+        const result =
+          activeVaultId && activeVaultKind && activeVaultKind !== 'gopass'
+            ? await window.totp.copyCodeForSecret(path, activeVaultId)
+            : await window.totp.copyCodeForSecret(path);
+        if (!result.copied) {
+          setTotpCache(recordKnownTotpPath(path, false));
+          setCommandError(result.reason || 'No TOTP configured for this secret');
+          return;
+        }
+        setTotpCache(recordKnownTotpPath(path, true));
       } else if (window.gopass) {
         const data = await window.gopass.showSecret(path);
         let textToCopy = '';
 
         const getMetaCaseInsensitive = (obj: Record<string, string> | undefined, targetKey: string) => {
           if (!obj) return '';
-          const foundKey = Object.keys(obj).find(k => k.toLowerCase() === targetKey.toLowerCase());
+          const foundKey = Object.keys(obj).find((k) => k.toLowerCase() === targetKey.toLowerCase());
           return foundKey ? obj[foundKey] : '';
         };
 
         if (type === 'password') {
           textToCopy = data.password;
         } else if (type === 'username') {
-          textToCopy = getMetaCaseInsensitive(data.metadata, 'username') ||
-                       getMetaCaseInsensitive(data.metadata, 'login') ||
-                       getMetaCaseInsensitive(data.metadata, 'user') ||
-                       '';
+          textToCopy =
+            getMetaCaseInsensitive(data.metadata, 'username') ||
+            getMetaCaseInsensitive(data.metadata, 'login') ||
+            getMetaCaseInsensitive(data.metadata, 'user') ||
+            '';
         } else if (type === 'totp') {
-          textToCopy = getMetaCaseInsensitive(data.metadata, 'totp') ||
-                       getMetaCaseInsensitive(data.metadata, 'otp') ||
-                       '';
+          textToCopy =
+            data.totpUri ||
+            getMetaCaseInsensitive(data.metadata, 'totp') ||
+            getMetaCaseInsensitive(data.metadata, 'otp') ||
+            '';
+          if (!textToCopy) {
+            setTotpCache(recordKnownTotpPath(path, false));
+            setCommandError('No TOTP configured for this secret');
+            return;
+          }
+          setTotpCache(recordKnownTotpPath(path, true));
         }
 
         if (textToCopy) {
@@ -334,11 +613,21 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       }
 
       // Auto-close
+      clearPreviewState();
       await window.windowControl.hideQuickAccess();
-    } catch (err) {
+    } catch (err: any) {
       console.error(`Failed to retrieve secret to copy ${type}:`, err);
+      if (type === 'totp') {
+        setCommandError(err?.message || 'Failed to generate TOTP code');
+      }
     }
   };
+
+  const scPassword = config.application.shortcut_copy_password || 'Control+C';
+  const scUsername = config.application.shortcut_copy_username || 'Alt+U';
+  const scTotp = config.application.shortcut_copy_totp || 'Alt+O';
+  const scPreviewTotp = config.application.shortcut_preview_totp || 'Alt+T';
+  const scEdit = config.application.shortcut_edit_secret || 'Alt+E';
 
   // Keyboard Navigation
   const handleKeyDown = async (e: React.KeyboardEvent) => {
@@ -362,12 +651,13 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex(prev => (prev < filtered.length - 1 ? prev + 1 : prev));
+      setSelectedIndex((prev) => (prev < filtered.length - 1 ? prev + 1 : prev));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setSelectedIndex(prev => (prev > 0 ? prev - 1 : prev));
+      setSelectedIndex((prev) => (prev > 0 ? prev - 1 : prev));
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      clearPreviewState();
       if (window.windowControl) {
         await window.windowControl.hideQuickAccess();
       }
@@ -380,16 +670,14 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       }
 
       if (filtered[selectedIndex]) {
-        await copyToClipboardAndClose(filtered[selectedIndex], 'password');
+        await copyToClipboardAndClose(
+          filtered[selectedIndex],
+          totpMode.active ? 'totp' : 'password'
+        );
       }
     } else {
       const activePath = filtered[selectedIndex];
       if (!activePath) return;
-
-      const scPassword = config.application.shortcut_copy_password || 'Control+C';
-      const scUsername = config.application.shortcut_copy_username || 'Alt+U';
-      const scTotp = config.application.shortcut_copy_totp || 'Alt+O';
-      const scEdit = config.application.shortcut_edit_secret || 'Alt+E';
 
       if (matchesShortcut(e, scPassword)) {
         e.preventDefault();
@@ -400,8 +688,12 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       } else if (matchesShortcut(e, scTotp)) {
         e.preventDefault();
         await copyToClipboardAndClose(activePath, 'totp');
+      } else if (matchesShortcut(e, scPreviewTotp)) {
+        e.preventDefault();
+        await togglePreviewTotp(activePath);
       } else if (matchesShortcut(e, scEdit)) {
         e.preventDefault();
+        clearPreviewState();
         if (window.windowControl) {
           if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
             localStorage.setItem('focused-secret-path', activePath);
@@ -422,6 +714,12 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       }
     }
   }, [selectedIndex]);
+
+  const previewRemaining = totpPreview?.remainingSeconds ?? 0;
+  const previewPeriod = totpPreview?.period ?? 30;
+  const previewProgress = previewPeriod > 0 ? (previewRemaining / previewPeriod) * 100 : 0;
+  const previewExpiring = previewRemaining > 0 && previewRemaining <= 5;
+  const previewName = totpPreview ? totpPreview.path.split('/').pop() || totpPreview.path : '';
 
   return (
     <Box
@@ -476,6 +774,15 @@ export default function QuickAccess({ config }: QuickAccessProps) {
               color: 'var(--color-on-surface)',
             }}
           />
+          {totpMode.active && (
+            <Chip
+              size="small"
+              label="2FA Mode"
+              color="primary"
+              variant="outlined"
+              sx={{ height: 22, fontSize: '11px', fontWeight: 600, flexShrink: 0 }}
+            />
+          )}
         </Box>
 
         {/* Results list */}
@@ -560,46 +867,275 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                 const name = parts[parts.length - 1];
                 const folder = parts.slice(0, -1).join(' / ');
                 const isSelected = index === selectedIndex;
+                const showRowActions = isSelected || hoveredIndex === index;
+                const totpStatus = getTotpPathStatus(item, totpCache);
+                const isPreviewActive = totpPreview?.path === item && !totpPreview.expired;
 
                 return (
                   <ListItem
                     key={item}
                     disablePadding
-                    onClick={() => copyToClipboardAndClose(item, 'password')}
+                    onClick={() => copyToClipboardAndClose(item, totpMode.active ? 'totp' : 'password')}
+                    onMouseEnter={() => setHoveredIndex(index)}
+                    onMouseLeave={() => setHoveredIndex((c) => (c === index ? null : c))}
                     sx={{
                       padding: '8px 16px',
                       borderRadius: '12px',
                       cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1,
                       backgroundColor: isSelected ? 'var(--color-primary-container)' : 'transparent',
                       color: isSelected ? 'var(--color-on-primary-container)' : 'var(--color-on-surface)',
                       transition: 'background-color 100ms var(--easing-standard)',
                       '&:hover': {
-                        backgroundColor: isSelected ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                        backgroundColor: isSelected
+                          ? 'var(--color-primary-container)'
+                          : 'rgba(103, 80, 164, 0.08)',
                       },
                       marginBottom: '4px',
                     }}
                   >
-                    <ListItemIcon sx={{ minWidth: 40, color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)' }}>
-                      {parts.length > 1 ? <FolderIcon size={20} /> : <KeyIcon size={20} />}
-                    </ListItemIcon>
-                    <ListItemText
-                      primary={name}
-                      secondary={folder || 'root'}
-                      primaryTypographyProps={{
-                        fontWeight: isSelected ? 500 : 400,
-                        fontSize: '14px',
-                      }}
-                      secondaryTypographyProps={{
-                        fontSize: '11px',
-                        color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)',
-                      }}
-                    />
+                    <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                      <ListItemIcon
+                        sx={{
+                          minWidth: 40,
+                          color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)',
+                        }}
+                      >
+                        {parts.length > 1 ? <FolderIcon fontSize="small" /> : <KeyIcon fontSize="small" />}
+                      </ListItemIcon>
+                      <ListItemText
+                        primary={name}
+                        secondary={folder || 'root'}
+                        sx={{ minWidth: 0 }}
+                        primaryTypographyProps={{
+                          fontWeight: isSelected ? 500 : 400,
+                          fontSize: '14px',
+                          noWrap: true,
+                        }}
+                        secondaryTypographyProps={{
+                          fontSize: '11px',
+                          noWrap: true,
+                          color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)',
+                        }}
+                      />
+                    </Box>
+
+                    {!showRowActions && totpStatus === 'known' && (
+                      <Chip
+                        size="small"
+                        label="2FA"
+                        variant="outlined"
+                        sx={{
+                          height: 20,
+                          fontSize: '10.5px',
+                          fontWeight: 600,
+                          flexShrink: 0,
+                          color: 'var(--color-outline)',
+                          borderColor: 'var(--color-outline)',
+                        }}
+                      />
+                    )}
+
+                    {showRowActions && (totpStatus !== 'absent' || totpMode.active) && (
+                      <Box
+                        onClick={(e) => e.stopPropagation()}
+                        sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}
+                      >
+                        <IconButton
+                          size="small"
+                          aria-label={`Preview TOTP for ${name}`}
+                          title={`Preview live TOTP (${formatShortcutForDisplay(scPreviewTotp)})`}
+                          onClick={() => void togglePreviewTotp(item)}
+                          sx={{
+                            padding: '4px',
+                            border: '1px solid',
+                            borderColor: isPreviewActive
+                              ? 'var(--color-primary)'
+                              : 'rgba(103, 80, 164, 0.3)',
+                            backgroundColor: isPreviewActive
+                              ? 'rgba(103, 80, 164, 0.16)'
+                              : 'transparent',
+                            color: isPreviewActive
+                              ? 'var(--color-primary)'
+                              : isSelected
+                                ? 'var(--color-on-primary-container)'
+                                : 'var(--color-on-surface)',
+                          }}
+                        >
+                          <VisibilityIcon sx={{ fontSize: 16 }} />
+                        </IconButton>
+
+                        <Button
+                          size="small"
+                          variant={totpStatus === 'known' || totpMode.active ? 'contained' : 'outlined'}
+                          aria-label={`Copy TOTP for ${name}`}
+                          title={`Copy TOTP code (${formatShortcutForDisplay(scTotp)})`}
+                          onClick={() => void copyToClipboardAndClose(item, 'totp')}
+                          startIcon={<CopyIcon sx={{ fontSize: 13 }} />}
+                          sx={{
+                            minWidth: 0,
+                            px: 1,
+                            py: 0.25,
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            lineHeight: 1.4,
+                            textTransform: 'none',
+                            borderRadius: '8px',
+                            boxShadow: 'none',
+                          }}
+                        >
+                          {totpMode.active && isSelected ? 'Enter ↵ 2FA' : '2FA'}
+                        </Button>
+                      </Box>
+                    )}
                   </ListItem>
                 );
               })}
             </List>
           )}
         </Box>
+
+        {/* Inline Live TOTP Preview Banner */}
+        {(previewLoadingPath && !totpPreview) && (
+          <Box
+            sx={{
+              mx: 2,
+              mb: 1,
+              px: 2,
+              py: 1,
+              borderRadius: '12px',
+              border: '1px solid rgba(103, 80, 164, 0.35)',
+              backgroundColor: 'rgba(103, 80, 164, 0.08)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+          >
+            <CircularProgress size={18} />
+            <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+              Loading TOTP...
+            </Typography>
+          </Box>
+        )}
+
+        {totpPreview && (
+          <Box
+            role="status"
+            aria-label="Live TOTP preview"
+            sx={{
+              mx: 2,
+              mb: 1,
+              px: 2,
+              py: 1,
+              borderRadius: '12px',
+              border: '1px solid',
+              borderColor: totpPreview.expired
+                ? 'rgba(245, 158, 11, 0.45)'
+                : 'rgba(103, 80, 164, 0.4)',
+              backgroundColor: totpPreview.expired
+                ? 'rgba(245, 158, 11, 0.1)'
+                : 'rgba(103, 80, 164, 0.1)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1.5,
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+              <Box sx={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+                <CircularProgress
+                  variant="determinate"
+                  value={previewProgress}
+                  size={34}
+                  thickness={4}
+                  color={totpPreview.expired ? 'warning' : previewExpiring ? 'error' : 'primary'}
+                />
+                <Box
+                  sx={{
+                    top: 0,
+                    left: 0,
+                    bottom: 0,
+                    right: 0,
+                    position: 'absolute',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Typography variant="caption" sx={{ fontSize: '10.5px', fontWeight: 600 }}>
+                    {totpPreview.expired ? '0' : previewRemaining}
+                  </Typography>
+                </Box>
+              </Box>
+
+              <Box sx={{ minWidth: 0 }}>
+                <Typography
+                  variant="caption"
+                  noWrap
+                  sx={{ color: 'var(--color-outline)', display: 'block', lineHeight: 1.2 }}
+                >
+                  {previewName} · Live TOTP
+                </Typography>
+                <Typography
+                  variant="subtitle1"
+                  sx={{
+                    fontFamily: 'var(--font-mono, monospace)',
+                    fontWeight: 700,
+                    letterSpacing: '0.08em',
+                    lineHeight: 1.25,
+                    color: totpPreview.expired ? '#f59e0b' : 'var(--color-on-surface)',
+                  }}
+                >
+                  {totpPreview.expired ? 'Code expired' : totpPreview.formattedCode}
+                </Typography>
+              </Box>
+            </Box>
+
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
+              {totpPreview.expired ? (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<RefreshIcon fontSize="small" />}
+                  onClick={() => void togglePreviewTotp(totpPreview.path, true)}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
+                >
+                  Refresh
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={<CopyIcon fontSize="small" />}
+                  onClick={() => void copyPreviewCodeAndClose()}
+                  sx={{ textTransform: 'none', borderRadius: '8px', boxShadow: 'none' }}
+                >
+                  Copy
+                </Button>
+              )}
+              <IconButton
+                size="small"
+                aria-label="Close TOTP preview"
+                onClick={clearPreviewState}
+              >
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </Box>
+          </Box>
+        )}
+
+        {!activeCommand && commandError && (
+          <Typography
+            variant="caption"
+            role="alert"
+            sx={{ px: 2.5, pb: 1, color: '#ff6b6b', fontWeight: 500 }}
+          >
+            {commandError}
+          </Typography>
+        )}
 
         {/* Footer shortcuts */}
         <Box
@@ -612,18 +1148,37 @@ export default function QuickAccess({ config }: QuickAccessProps) {
             borderTop: '1px solid var(--color-surface-variant)',
           }}
         >
-          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-            <span><strong>Ctrl+N</strong> Quick Create</span>
-            <span>•</span>
-            <span><strong>/new</strong> domain user</span>
-            <span>•</span>
-            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_password || 'Control+C')}</strong> Pass</span>
-            <span>•</span>
-            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_username || 'Alt+U')}</strong> User</span>
-            <span>•</span>
-            <span><strong>{formatShortcutForDisplay(config.application.shortcut_copy_totp || 'Alt+O')}</strong> TOTP</span>
-            <span>•</span>
-            <span><strong>{formatShortcutForDisplay(config.application.shortcut_edit_secret || 'Alt+E')}</strong> Edit</span>
+          <Typography
+            variant="caption"
+            sx={{ color: 'var(--color-on-surface-variant)', display: 'flex', gap: 1.5, flexWrap: 'wrap' }}
+          >
+            {totpMode.active ? (
+              <>
+                <span><strong>Enter</strong> Copy TOTP</span>
+                <span>•</span>
+                <span><strong>{formatShortcutForDisplay(scPreviewTotp)}</strong> Preview</span>
+                <span>•</span>
+                <span><strong>Esc</strong> Close</span>
+              </>
+            ) : (
+              <>
+                <span><strong>Ctrl+N</strong> Quick Create</span>
+                <span>•</span>
+                <span><strong>/new</strong> domain user</span>
+                <span>•</span>
+                <span><strong>/totp</strong> 2FA</span>
+                <span>•</span>
+                <span><strong>{formatShortcutForDisplay(scPassword)}</strong> Pass</span>
+                <span>•</span>
+                <span><strong>{formatShortcutForDisplay(scUsername)}</strong> User</span>
+                <span>•</span>
+                <span><strong>{formatShortcutForDisplay(scTotp)}</strong> TOTP</span>
+                <span>•</span>
+                <span><strong>{formatShortcutForDisplay(scPreviewTotp)}</strong> Preview</span>
+                <span>•</span>
+                <span><strong>{formatShortcutForDisplay(scEdit)}</strong> Edit</span>
+              </>
+            )}
           </Typography>
           <Typography variant="caption" sx={{ color: 'var(--color-outline)', fontWeight: 500 }}>
             Void (Q)

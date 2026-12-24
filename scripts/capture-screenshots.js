@@ -1,9 +1,132 @@
 const { chromium } = require('@playwright/test');
 const path = require('path');
 const fs = require('fs');
+const QRCode = require('qrcode');
+const {
+  base32Decode,
+  buildTotpUri,
+  generateTotpCode,
+  parseTotpInput,
+} = require(path.resolve(__dirname, '../dist-electron/main/totp'));
+const {
+  decodeGoogleAuthMigrationUri,
+  encodeGoogleAuthMigrationUris,
+} = require(path.resolve(__dirname, '../dist-electron/main/googleAuthMigration'));
 
 const pkg = require(path.resolve(__dirname, '../package.json'));
 const pkgVersion = pkg.version || '1.2.0';
+
+function encodeVarint(n) {
+  const bytes = [];
+  let v = n >>> 0;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v > 0) b |= 0x80;
+    bytes.push(b);
+  } while (v > 0);
+  return Buffer.from(bytes);
+}
+
+function encodeBytesField(field, data) {
+  return Buffer.concat([encodeVarint((field << 3) | 2), encodeVarint(data.length), data]);
+}
+
+function encodeVarintField(field, val) {
+  return Buffer.concat([encodeVarint((field << 3) | 0), encodeVarint(val)]);
+}
+
+async function buildTotpFixtures() {
+  const githubUri = 'otpauth://totp/GitHub:void_user?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA1&digits=6&period=30';
+  const awsUri = 'otpauth://totp/AWS:prod-admin?secret=KRUGS4ZANFZSAYJA&issuer=AWS&algorithm=SHA256&digits=8&period=30';
+  const protonUri = 'otpauth://totp/Proton:alex%40proton.me?secret=MFRGGZDFMZTWQ2LK&issuer=Proton&algorithm=SHA512&digits=6&period=30';
+  const steamUri = 'otpauth://totp/Steam:void_gamer?secret=GEZDGNBVGY3TQOJQ&issuer=Steam&algorithm=SHA1&digits=5&period=30&encoder=steam';
+
+  const secretsMap = {
+    'work/infra/github-deploy-key': githubUri,
+    'work/infra/aws-prod': awsUri,
+    'personal/email/protonmail': protonUri,
+    'personal/gaming/steam': steamUri,
+  };
+
+  // Fixed showcase timestamp where remainingSeconds === 22 (period 30s) for crisp balanced ring
+  const fixedNowMs = 1735000028000 - ((1735000028 % 30) - 8) * 1000;
+
+  const configsByUri = {};
+  const codesByUri = {};
+  const qrByText = {};
+
+  for (const uri of Object.values(secretsMap)) {
+    const cfg = parseTotpInput(uri);
+    const canonical = buildTotpUri(cfg);
+    configsByUri[uri] = cfg;
+    configsByUri[canonical] = cfg;
+    codesByUri[uri] = generateTotpCode(cfg, fixedNowMs);
+    codesByUri[canonical] = codesByUri[uri];
+    qrByText[uri] = await QRCode.toDataURL(uri, { errorCorrectionLevel: 'M', margin: 2, width: 260 });
+    qrByText[canonical] = qrByText[uri];
+  }
+
+  const exportEncoded = encodeGoogleAuthMigrationUris([githubUri, awsUri], 10);
+  const exportMigrationUri = exportEncoded.migrationUris[0];
+  qrByText[exportMigrationUri] = await QRCode.toDataURL(exportMigrationUri, {
+    errorCorrectionLevel: 'M',
+    margin: 2,
+    width: 260,
+  });
+
+  const totpParams = [githubUri, awsUri, protonUri].map((uri) => {
+    const cfg = parseTotpInput(uri);
+    const algoMap = { SHA1: 1, SHA256: 2, SHA512: 3, MD5: 4 };
+    const parts = [
+      encodeBytesField(1, base32Decode(cfg.secret)),
+      encodeBytesField(2, Buffer.from(cfg.account || 'user', 'utf8')),
+      encodeBytesField(3, Buffer.from(cfg.issuer || '', 'utf8')),
+      encodeVarintField(4, algoMap[cfg.algorithm] || 1),
+      encodeVarintField(5, cfg.digits === 8 ? 2 : 1),
+      encodeVarintField(6, 2),
+    ];
+    return encodeBytesField(1, Buffer.concat(parts));
+  });
+  const hotpParam = encodeBytesField(
+    1,
+    Buffer.concat([
+      encodeBytesField(1, base32Decode('NB2W45DFOIZA')),
+      encodeBytesField(2, Buffer.from('legacy-token', 'utf8')),
+      encodeBytesField(3, Buffer.from('OldBank', 'utf8')),
+      encodeVarintField(4, 1),
+      encodeVarintField(5, 1),
+      encodeVarintField(6, 1),
+      encodeVarintField(7, 17),
+    ])
+  );
+  const importPayload = Buffer.concat([
+    ...totpParams,
+    hotpParam,
+    encodeVarintField(2, 1),
+    encodeVarintField(3, 1),
+    encodeVarintField(4, 0),
+    encodeVarintField(5, 42107),
+  ]);
+  const importMigrationUri = `otpauth-migration://offline?data=${encodeURIComponent(importPayload.toString('base64'))}`;
+  const importDecoded = decodeGoogleAuthMigrationUri(importMigrationUri);
+  for (const entry of importDecoded.entries) {
+    configsByUri[entry.uri] = entry.config;
+    codesByUri[entry.uri] = generateTotpCode(entry.config, fixedNowMs);
+  }
+
+  return {
+    secretsMap,
+    configsByUri,
+    codesByUri,
+    qrByText,
+    exportEncoded,
+    exportMigrationUri,
+    importMigrationUri,
+    importDecoded,
+    fixedNowMs,
+  };
+}
 
 async function capture() {
   const onlyArg = process.argv.find((arg) => arg.startsWith('--only='));
@@ -65,7 +188,7 @@ async function capture() {
       }
     });
 
-    await page.addInitScript(({ version, pinentryPrompt, gatekeeperPrompt, updateStatus }) => {
+    await page.addInitScript(({ version, pinentryPrompt, gatekeeperPrompt, updateStatus, includeTotp, totpFixtures }) => {
       try {
         Object.defineProperty(document.fonts, 'status', {
           get: () => 'loaded',
@@ -87,25 +210,61 @@ async function capture() {
       };
 
       window.gopass = {
-        listSecrets: () => Promise.resolve([
-          'personal/banking/chase',
-          'personal/entertainment/netflix',
-          'personal/email/protonmail',
-          'work/infra/aws-prod',
-          'work/infra/github-deploy-key',
-        ]),
-        showSecret: (secretPath) => Promise.resolve({
-          password: 'sUp3r-S3cr3t-P@ssw0rd-2026!',
-          metadata: {
-            username: 'void_user',
-            url: 'https://github.com/duhruh/void',
-            created: '2026-12-21',
-          },
-          rawBody: `## Secure Notes\nThis is a secure note for **${secretPath}**.\n- Markdown notes render right inside the inspector.\n- Custom dynamic theme accents apply automatically.`,
-        }),
+        listSecrets: () => Promise.resolve(
+          includeTotp
+            ? [
+                'personal/banking/chase',
+                'personal/entertainment/netflix',
+                'personal/email/protonmail',
+                'personal/gaming/steam',
+                'work/infra/aws-prod',
+                'work/infra/github-deploy-key',
+              ]
+            : [
+                'personal/banking/chase',
+                'personal/entertainment/netflix',
+                'personal/email/protonmail',
+                'work/infra/aws-prod',
+                'work/infra/github-deploy-key',
+              ]
+        ),
+        showSecret: (secretPath) => {
+          const isGithub = secretPath === 'work/infra/github-deploy-key';
+          const isAws = secretPath === 'work/infra/aws-prod';
+          const isSteam = secretPath === 'personal/gaming/steam';
+          const totpUri = includeTotp && totpFixtures?.secretsMap?.[secretPath]
+            ? totpFixtures.secretsMap[secretPath]
+            : undefined;
+          const username = isGithub
+            ? 'void_user'
+            : isAws
+              ? 'prod-admin'
+              : isSteam
+                ? 'void_gamer'
+                : 'void_user';
+          const url = isGithub
+            ? 'https://github.com/duhruh/void'
+            : isAws
+              ? 'https://console.aws.amazon.com'
+              : isSteam
+                ? 'https://store.steampowered.com'
+                : 'https://github.com/duhruh/void';
+          return Promise.resolve({
+            password: 'sUp3r-S3cr3t-P@ssw0rd-2026!',
+            metadata: {
+              username,
+              url,
+              created: '2026-12-21',
+            },
+            rawBody: `## Secure Notes\nThis is a secure note for **${secretPath}**.\n- Markdown notes render right inside the inspector.\n- TOTP secrets stay synced offline with Google Authenticator.`,
+            ...(totpUri ? { totpUri } : {}),
+          });
+        },
         insertSecret: () => Promise.resolve(),
         quickCreateSecret: () => Promise.resolve(),
         deleteSecret: () => Promise.resolve(),
+        moveSecret: () => Promise.resolve(),
+        moveSecrets: () => Promise.resolve({ succeeded: [], failed: [] }),
         syncSecrets: () => Promise.resolve(),
         pwgen: (argsStr) => {
           if (argsStr && argsStr.includes('--symbols')) {
@@ -547,11 +706,96 @@ async function capture() {
       window.clipboard = {
         writeText: () => Promise.resolve(),
       };
+
+      if (totpFixtures) {
+        const buildUriInPage = (cfg) => {
+          const isSteam = cfg.encoder === 'steam';
+          const issuer = cfg.issuer || (isSteam ? 'Steam' : '');
+          const account = cfg.account || 'Account';
+          const label = issuer ? `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}` : encodeURIComponent(account);
+          const params = new URLSearchParams();
+          params.set('secret', cfg.secret);
+          if (issuer) params.set('issuer', issuer);
+          params.set('algorithm', isSteam ? 'SHA1' : (cfg.algorithm || 'SHA1'));
+          params.set('digits', String(isSteam ? 5 : (cfg.digits || 6)));
+          params.set('period', String(isSteam ? 30 : (cfg.period || 30)));
+          if (isSteam) params.set('encoder', 'steam');
+          return `otpauth://totp/${label}?${params.toString()}`;
+        };
+
+        const parseInPage = (input) => {
+          if (totpFixtures.configsByUri[input]) return { ...totpFixtures.configsByUri[input] };
+          const url = new URL(input);
+          const rawLabel = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+          const [labelIssuer, labelAccount] = rawLabel.includes(':') ? rawLabel.split(':') : ['', rawLabel];
+          const isSteam = url.searchParams.get('encoder') === 'steam';
+          return {
+            secret: (url.searchParams.get('secret') || '').toUpperCase(),
+            issuer: url.searchParams.get('issuer') || labelIssuer || undefined,
+            account: labelAccount || undefined,
+            algorithm: isSteam ? 'SHA1' : (url.searchParams.get('algorithm') || 'SHA1'),
+            digits: isSteam ? 5 : Number(url.searchParams.get('digits') || 6),
+            period: isSteam ? 30 : Number(url.searchParams.get('period') || 30),
+            encoder: isSteam ? 'steam' : 'default',
+          };
+        };
+
+        window.totp = {
+          parse: (input) => {
+            try {
+              return Promise.resolve(parseInPage(input));
+            } catch (e) {
+              return Promise.reject(new Error('Invalid TOTP URI'));
+            }
+          },
+          buildUri: (cfg) => Promise.resolve(buildUriInPage(cfg)),
+          generate: (uriOrCfg) => {
+            const key = typeof uriOrCfg === 'string' ? uriOrCfg : buildUriInPage(uriOrCfg);
+            if (totpFixtures.codesByUri[key]) return Promise.resolve(totpFixtures.codesByUri[key]);
+            return Promise.resolve(Object.values(totpFixtures.codesByUri)[0]);
+          },
+          generateQr: (text) => {
+            if (totpFixtures.qrByText[text]) return Promise.resolve(totpFixtures.qrByText[text]);
+            return Promise.resolve(Object.values(totpFixtures.qrByText)[0]);
+          },
+          decodeMigration: (uri) => {
+            if (uri.trim() === totpFixtures.importMigrationUri) {
+              return Promise.resolve(totpFixtures.importDecoded);
+            }
+            return Promise.reject(new Error('Unknown migration URI in mock'));
+          },
+          encodeMigration: (uris) => {
+            const skippedIncompatible = [];
+            for (const u of uris) {
+              if (u.includes('encoder=steam')) {
+                skippedIncompatible.push({
+                  uri: u,
+                  reason: 'Steam Guard uses a custom 5-character alphabet not supported by Google Authenticator.',
+                });
+              }
+            }
+            return Promise.resolve({
+              migrationUris: [totpFixtures.exportMigrationUri],
+              skippedIncompatible,
+            });
+          },
+          copyCodeForSecret: () => Promise.resolve({
+            copied: true,
+            code: '483388',
+            remainingSeconds: 22,
+            period: 30,
+          }),
+          decodeQrImage: () => Promise.resolve(null),
+          decodeQrRgba: () => Promise.resolve(null),
+        };
+      }
     }, {
       version: pkgVersion,
       pinentryPrompt: overrides.pinentryPrompt || null,
       gatekeeperPrompt: overrides.gatekeeperPrompt || null,
       updateStatus: overrides.updateStatus || null,
+      includeTotp: Boolean(overrides.includeTotp),
+      totpFixtures: overrides.totpFixtures || null,
     });
   };
 
@@ -904,7 +1148,7 @@ async function capture() {
     await mockApis(pageSplash, {
       updateStatus: {
         phase: 'downloading',
-        currentVersion: '1.8.0',
+        currentVersion: '1.10.0',
         targetVersion: pkgVersion,
         progress: 68,
         message: `Downloading Void v${pkgVersion}...`,
@@ -917,6 +1161,111 @@ async function capture() {
     await pageSplash.screenshot({ path: path.join(docsAssetsDir, 'update-splash.png'), omitBackground: true });
     console.log('Captured update-splash.png');
     await splashCtx.close();
+  }
+
+  // 10. TOTP & Google Authenticator Transfer Marketing Screenshots
+  if (
+    shouldCapture('totp-dashboard') ||
+    shouldCapture('totp-edit') ||
+    shouldCapture('totp-qr-sync') ||
+    shouldCapture('totp-import') ||
+    shouldCapture('totp-export')
+  ) {
+    const totpFixtures = await buildTotpFixtures();
+
+    const selectGithubSecret = async (page) => {
+      const workFolder = page.locator('.nav-tree-item >> text="work"');
+      await workFolder.click();
+      await page.waitForTimeout(250);
+      const infraFolder = page.locator('.nav-tree-item >> text="infra"');
+      await infraFolder.click();
+      await page.waitForTimeout(250);
+      const secretItem = page.locator('text="github-deploy-key"');
+      await secretItem.click();
+      await page.waitForTimeout(500);
+    };
+
+    if (shouldCapture('totp-dashboard') || shouldCapture('totp-edit') || shouldCapture('totp-qr-sync')) {
+      const totpCtx = await createContext({ width: 1180, height: 740 });
+      const page = await totpCtx.newPage();
+      page.on('pageerror', err => console.log('TOTP PAGE ERROR:', err.message));
+
+      await mockApis(page, { includeTotp: true, totpFixtures });
+      await page.goto(`${fileUrl}#/dashboard`);
+      await page.waitForTimeout(1000);
+      await selectGithubSecret(page);
+      await assertNoSeasonalEffects(page, 'totp-dashboard.png');
+
+      if (shouldCapture('totp-dashboard')) {
+        await page.screenshot({ path: path.join(docsAssetsDir, 'totp-dashboard.png') });
+        console.log('Captured totp-dashboard.png');
+      }
+
+      if (shouldCapture('totp-qr-sync')) {
+        await page.click('button[aria-label="Show TOTP QR code"]');
+        await page.waitForTimeout(500);
+        const dialogPaper = page.locator('.MuiDialog-paper');
+        await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'totp-qr-sync.png') });
+        console.log('Captured totp-qr-sync.png');
+        await page.click('.MuiDialogActions-root button:has-text("Close")');
+        await page.waitForTimeout(250);
+      }
+
+      if (shouldCapture('totp-edit')) {
+        await page.click('button.MuiButton-outlined:has-text("Edit")');
+        await page.waitForTimeout(350);
+        await page.click('button:has-text("Advanced")');
+        await page.waitForTimeout(450);
+        await page.locator('label:has-text("Period (sec)")').scrollIntoViewIfNeeded();
+        await page.waitForTimeout(250);
+        await assertNoSeasonalEffects(page, 'totp-edit.png');
+        await page.screenshot({ path: path.join(docsAssetsDir, 'totp-edit.png') });
+        console.log('Captured totp-edit.png');
+      }
+
+      await totpCtx.close();
+    }
+
+    if (shouldCapture('totp-import') || shouldCapture('totp-export')) {
+      const migCtx = await createContext({ width: 1180, height: 1120 });
+      const page = await migCtx.newPage();
+      page.on('pageerror', err => console.log('TOTP MIGRATION PAGE ERROR:', err.message));
+
+      await mockApis(page, { includeTotp: true, totpFixtures });
+      await page.goto(`${fileUrl}#/dashboard`);
+      await page.waitForTimeout(1000);
+      await assertNoSeasonalEffects(page, 'totp-migration');
+
+      await page.click('button[aria-label="Google Authenticator Sync"]');
+      await page.waitForTimeout(400);
+
+      if (shouldCapture('totp-import')) {
+        await page.fill('.MuiDialog-paper input[type="text"]', totpFixtures.importMigrationUri);
+        await page.click('.MuiDialog-paper button:has-text("Decode")');
+        await page.waitForTimeout(600);
+        const dialogPaper = page.locator('.MuiDialog-paper');
+        await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'totp-import.png') });
+        console.log('Captured totp-import.png');
+      }
+
+      if (shouldCapture('totp-export')) {
+        await page.click('[role="tab"]:has-text("Export to Google Authenticator")');
+        await page.waitForTimeout(350);
+        await page.locator('.MuiDialog-paper >> text="work/infra/github-deploy-key"').click();
+        await page.locator('.MuiDialog-paper >> text="work/infra/aws-prod"').click();
+        await page.locator('.MuiDialog-paper >> text="personal/gaming/steam"').click();
+        await page.waitForTimeout(250);
+        await page.click('.MuiDialog-paper button:has-text("Generate Transfer QR")');
+        await page.waitForTimeout(600);
+        await page.locator('.MuiDialog-paper .MuiAlert-root').scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        const dialogPaper = page.locator('.MuiDialog-paper');
+        await dialogPaper.screenshot({ path: path.join(docsAssetsDir, 'totp-export.png') });
+        console.log('Captured totp-export.png');
+      }
+
+      await migCtx.close();
+    }
   }
 
   await browser.close();

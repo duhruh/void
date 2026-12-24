@@ -68,6 +68,7 @@ import {
   VoidDropManager,
 } from '../utils/voidDropManager';
 import { encodeQrMatrix, getQrSvgPathData } from '../utils/qrCode';
+import { detectFileMimeType } from '../utils/mimeType';
 
 export const QUICK_DROP_TTL_MS = 300_000; // 5 minutes
 
@@ -121,6 +122,7 @@ function stripDropSecretsForConfig(d: VoidDropRecord): VoidDropRecord {
     expiresAt: d.expiresAt,
     status: d.status,
   };
+  if (d.mimeType !== undefined) meta.mimeType = d.mimeType;
   if (d.gpgSign !== undefined) meta.gpgSign = d.gpgSign;
   if (d.gpgEncrypt !== undefined) meta.gpgEncrypt = d.gpgEncrypt;
   if (d.recipientKeyId !== undefined) meta.recipientKeyId = d.recipientKeyId;
@@ -1014,6 +1016,13 @@ export default function VoidDrop({
           fileBytes = new Uint8Array(await file.arrayBuffer());
         }
       }
+      const mimeType = isFile
+        ? detectFileMimeType({
+            bytes: fileBytes,
+            filename: payloadName,
+            declaredType: file?.type,
+          })
+        : undefined;
 
       // Pre-compute recipient encryption via main-process IPC (zero direct window.gpg calls)
       const recipientResult = await prepareRecipientEncryption({
@@ -1068,6 +1077,7 @@ export default function VoidDrop({
         name: payloadName,
         isFile,
         size: payloadSize,
+        mimeType,
         created,
         expiresAt,
         url: buildVoidDropUrl(dbUrl, sessionId, aesKeyHex, apiKey),
