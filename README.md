@@ -38,7 +38,8 @@ Void prioritizes security—enforcing screen-capture and recording protection ou
   - **Pane 1**: Live folder/directory tree structure with multi-store mount switching.
   - **Pane 2**: Searchable list of secrets in the active folder.
   - **Pane 3**: Rich inspector and editor supporting dynamic key-value metadata fields, Markdown-rendered secure notes, password strength visualization, and binary/PDF attachments.
-- **🌌 Void Drop (P2P Ephemeral Sharing)**: Stream text notes or binary files directly from volatile RAM to a recipient's browser over end-to-end encrypted WebRTC channels (zero server persistence). Includes hardened WebRTC v2 signaling, Firebase auth support, GPG signing/encryption, configurable lifetimes (max 24h), download access limits, and built-in connectivity diagnostics.
+- **🌌 Void Drop v2 (Crypto-Agnostic P2P Ephemeral Sharing)**: Stream text notes or binary files directly from volatile RAM to a recipient's browser over end-to-end encrypted WebRTC channels (zero server persistence). Built on **Envelope v3** decoupling `AES-256-GCM` + `SHA-256` integrity, optional `age` / `age1pq1...` post-quantum recipient encryption, and browser-verifiable **Ed25519 / SSH-Sig** sender signatures (zero OpenPGP.js bundle in `docs/drop.html`). Includes a zero-dependency **self-hostable signaling relay** (`contrib/signaling/`), offline **SVG QR code** & Quick 5-Min Preset, custom STUN/TURN settings, and secret-free lifecycle audit logging.
+- **🛡️ Guided YubiKey + Post-Quantum Vault Migration**: Seamlessly migrate classical OpenPGP stores to native `age` / hybrid post-quantum `age1tagpq1...` vaults with invisible in-app YubiKey provisioning, native C2SP `identity-v1` plugin decryption via Void Gatekeeper, and pure-TypeScript RFC 8439 ChaCha20-Poly1305 support.
 - **🔄 Atomic Delta Updates & Animated Splash**: Powered by **Velopack** for atomic in-place updates and binary delta patches directly from GitHub Releases (no duplicate installs), paired with an animated startup splash screen showing live download progress.
 - **⚡ Fully Custom Shortcuts**: Record key combinations directly under **File > Settings** to customize all global and inside-Quick-Access hotkeys.
 - **🔁 Auto Git Sync**: Triggers automated Git push/pull syncs with remote repositories on write operations.
@@ -226,6 +227,7 @@ node scripts/capture-screenshots.js
 ## 📚 Documentation
 
 - **[Agent Credential Broker (`void-run` & `void-mcp`)](docs/agent-broker.md)** — Setup and security guide for opaque `void://` handles, scoped HTTP proxy, subprocess runner, and MCP integration.
+- **[Self-Hostable Void Drop Signaling Relay](contrib/signaling/README.md)** — Zero-dependency Node/Docker signaling relay, TLS reverse proxy examples, and STUN/TURN setup for Void Drop v2.
 - **[Void Pinentry (`pinentry-void`)](pinentry/README.md)** — Architecture, Assuan protocol coverage, fallback chains, paths, and CLI reference.
 - **[Release Process](RELEASE.md)** — Step-by-step release runbook (Velopack packaging, rulesets, tagging, and curated notes).
 - **[Pull Request Process](PULL_REQUESTS.md)** — Two-stage PR workflow and templates for both `git` and `jj`.
