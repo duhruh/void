@@ -47,7 +47,6 @@ import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
 import type { UpdateStatus } from '../../main/updater';
-import RocketLaunchIcon from '@mui/icons-material/RocketLaunchOutlined';
 import VoidDrop, { type VoidDropPrefillRequest } from './VoidDrop';
 import { generateAesKeyHex, generateSecureId } from '../utils/voidDropCrypto';
 import { buildVoidDropUrl, resolveActiveSignalingConfig } from '../utils/voidDropSignaling';
@@ -988,8 +987,23 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   // Share via Void Drop from Vault
-  const handleShareFromVault = async () => {
+  const handleVoidDropSecret = async () => {
     if (!activeSecret || !selectedSecretPath) return;
+
+    const payloadName = selectedSecretPath.split('/').pop() || 'Secret';
+    if (!isFileSecret) {
+      const textPayload = activeSecret.rawBody
+        ? `${activeSecret.password}\n${activeSecret.rawBody}`
+        : activeSecret.password;
+      setVoidDropPrefill({
+        id: Date.now(),
+        text: textPayload,
+        name: payloadName,
+        quickPreset: true,
+      });
+      setActiveTab('drop');
+      return;
+    }
 
     try {
       const resolvedSignaling = resolveActiveSignalingConfig(config);
@@ -998,34 +1012,23 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       const sessionId = generateSecureId(16);
       const aesKeyHex = generateAesKeyHex();
 
-      let payloadName = selectedSecretPath.split('/').pop() || 'Secret';
-      const isFile = isFileSecret;
-      let textPayload = '';
-      let size = 0;
-
-      if (isFile) {
-        if (!binaryBase64) {
-          showToast('File content is still loading. Please try again in a moment.');
-          return;
-        }
-        textPayload = binaryBase64;
-        size = getByteSize(binaryBase64);
-        if (fileDetails && fileDetails.filename) {
-          payloadName = fileDetails.filename;
-        }
-      } else {
-        textPayload = activeSecret.rawBody
-          ? `${activeSecret.password}\n${activeSecret.rawBody}`
-          : activeSecret.password;
-        size = new TextEncoder().encode(textPayload).byteLength;
+      let dropName = payloadName;
+      if (!binaryBase64) {
+        showToast('File content is still loading. Please try again in a moment.');
+        return;
+      }
+      const textPayload = binaryBase64;
+      const size = getByteSize(binaryBase64);
+      if (fileDetails && fileDetails.filename) {
+        dropName = fileDetails.filename;
       }
 
-      const expiresAt = Date.now() + 3600000; // Default: 1 hour for vault shares
+      const expiresAt = Date.now() + 3600000; // Default: 1 hour for vault file shares
 
       const newDrop = {
         sessionId,
-        name: payloadName,
-        isFile,
+        name: dropName,
+        isFile: true,
         size,
         created: Date.now(),
         expiresAt,
@@ -1038,38 +1041,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       };
 
       if (window.voidDrop?.upsert) {
-        await window.voidDrop.upsert(newDrop, isFile ? binaryBase64 : undefined);
+        await window.voidDrop.upsert(newDrop, binaryBase64);
       } else {
         throw new Error('Volatile RAM Void Drop store is unavailable.');
       }
 
       await window.clipboard.writeText(newDrop.url);
       showToast('Void Drop 1-time link copied to clipboard! (Expires in 1 hour)');
-
+      setActiveTab('drop');
     } catch (err: any) {
       console.error('Failed to generate vault share link:', err);
       showToast('Failed to generate Void Drop link: ' + (err.message || String(err)));
     }
-  };
-
-  // Beam secret to Void Drop in Drop-to-Sandbox preset mode
-  const handleBeamToSandbox = () => {
-    if (!activeSecret || !selectedSecretPath) return;
-    if (isFileSecret) {
-      showToast('Drop to Sandbox currently supports text secrets only. Use Void Drop for files.');
-      return;
-    }
-    const payloadName = selectedSecretPath.split('/').pop() || 'Secret';
-    const textPayload = activeSecret.rawBody
-      ? `${activeSecret.password}\n${activeSecret.rawBody}`
-      : activeSecret.password;
-    setVoidDropPrefill({
-      id: Date.now(),
-      text: textPayload,
-      name: payloadName,
-      sandboxPreset: true,
-    });
-    setActiveTab('drop');
   };
 
   // Delete Secret
@@ -2011,25 +1994,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           <Box sx={{ display: 'flex', gap: 1 }}>
             {!isEditing && selectedSecretPath && (
               <>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  color="secondary"
-                  startIcon={<RocketLaunchIcon />}
-                  onClick={handleBeamToSandbox}
-                  sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
-                >
-                  Beam to Sandbox
-                </Button>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<AttachFileIcon />}
-                  onClick={handleShareFromVault}
-                  sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
-                >
-                  Void Drop
-                </Button>
+                <Tooltip title="Share via Void Drop (one-time encrypted link & QR)">
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={<AttachFileIcon />}
+                    onClick={handleVoidDropSecret}
+                    sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                  >
+                    Void Drop
+                  </Button>
+                </Tooltip>
                 <Button variant="outlined" size="small" onClick={() => setIsEditing(true)}>
                   Edit
                 </Button>

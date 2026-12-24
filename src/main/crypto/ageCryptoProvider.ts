@@ -14,6 +14,11 @@ import type {
   RecipientInfo,
 } from '../core/types';
 import {
+  decryptWithAgePluginC2sp,
+  isPluginOnlyIdentityContent,
+  type DecryptWithAgePluginOptions,
+} from './ageC2spDecryptor';
+import {
   YUBIKEY_PQ_CAVEAT,
   detectAgePlugins,
   identifyIdentityPlugin,
@@ -93,6 +98,8 @@ export interface AgeCryptoProviderConfig {
   maxStderrBytes?: number;
   runner?: AgeCommandRunner;
   pluginDetector?: (deps?: DetectAgePluginsDeps) => Promise<AgePluginInfo[]>;
+  c2spDecryptor?: (options: DecryptWithAgePluginOptions) => Promise<Uint8Array>;
+  useC2spForPlugins?: boolean;
   fsDeps?: Partial<AgeFsDeps>;
   platform?: NodeJS.Platform;
 }
@@ -700,6 +707,8 @@ export class AgeCryptoProvider implements CryptoProvider {
   private readonly maxStdoutBytes: number;
   private readonly maxStderrBytes: number;
   private readonly platform: NodeJS.Platform;
+  private readonly c2spDecryptor: (options: DecryptWithAgePluginOptions) => Promise<Uint8Array>;
+  private readonly useC2spForPlugins: boolean;
   private promptHandler?: AgePromptHandler;
   private cachedBinaryInfo: AgeBinaryInfo | null = null;
 
@@ -716,6 +725,8 @@ export class AgeCryptoProvider implements CryptoProvider {
     this.maxStderrBytes = config.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
     this.runner = config.runner ?? defaultCommandRunner;
     this.pluginDetector = config.pluginDetector ?? detectAgePlugins;
+    this.c2spDecryptor = config.c2spDecryptor ?? decryptWithAgePluginC2sp;
+    this.useC2spForPlugins = config.useC2spForPlugins ?? true;
     this.fsDeps = mergeFsDeps(config.fsDeps);
     this.platform = config.platform ?? process.platform;
   }
@@ -997,6 +1008,32 @@ export class AgeCryptoProvider implements CryptoProvider {
 
     if (ctx.signal?.aborted) {
       throw new CryptoProviderError('age decryption was aborted before starting.');
+    }
+
+    // If the identity file contains only AGE-PLUGIN-* hardware stubs, decrypt natively
+    // via our C2SP `identity-v1` host so interactive PIN/Touch/Confirm prompts flow
+    // through Void Gatekeeper instead of failing on headless stderr.
+    let useC2spPluginHost = false;
+    if (this.useC2spForPlugins) {
+      try {
+        const st = await this.fsDeps.stat(identityArg);
+        if (st.isFile()) {
+          const content = await this.fsDeps.readFile(identityArg, 'utf8');
+          useC2spPluginHost = isPluginOnlyIdentityContent(content);
+        }
+      } catch {
+        // Fall through to standard age CLI error reporting if unreadable.
+      }
+    }
+
+    if (useC2spPluginHost) {
+      return this.c2spDecryptor({
+        ciphertext,
+        identityFilePath: identityArg,
+        promptHandler: this.promptHandler,
+        signal: ctx.signal,
+        timeoutMs: this.decryptTimeoutMs,
+      });
     }
 
     const binaryInfo = await this.detectBinary();

@@ -494,6 +494,33 @@ describe('Preload Bridge', () => {
 
     await vaultExposed.inspectIdentityToken('tok-abc');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:inspect-identity-token', 'tok-abc');
+
+    await vaultExposed.listYubiKeySlots();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:yubikey-list');
+
+    await vaultExposed.useExistingYubiKeySlot({ serial: '1234', slot: '2', recipient: 'age1tagpq1abc' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:yubikey-use-existing', {
+      serial: '1234',
+      slot: '2',
+      recipient: 'age1tagpq1abc',
+    });
+
+    await vaultExposed.startYubiKeyProvision({ name: 'Void PQ' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:yubikey-provision-start', { name: 'Void PQ' });
+
+    await vaultExposed.respondYubiKeyProvision('123456');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:yubikey-provision-respond', '123456');
+
+    await vaultExposed.cancelYubiKeyProvision();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:yubikey-provision-cancel');
+
+    await vaultExposed.launchYubiKeyTerminalFallback({ name: 'Void PQ' });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:yubikey-provision-terminal-fallback', {
+      name: 'Void PQ',
+    });
+
+    await vaultExposed.testUnlock('vault-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:test-unlock', 'vault-1');
   });
 
   it('should route window.audit methods to ipcRenderer.invoke', async () => {

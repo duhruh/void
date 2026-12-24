@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AppConfig } from './config';
+import type { RecipientInfo, YubiKeyAgeSlotInfo } from './core/types';
 import { listMounts as defaultListMounts, type MountInfo } from './gopass';
 import { getPinentryStatus as defaultGetPinentryStatus, type PinentryStatus } from './pinentryInstaller';
 import { getToolDownloadUrl, refreshProcessPath, type InstallableToolId } from './toolInstaller';
@@ -41,7 +42,16 @@ export interface YubiKeyTouchPolicies {
   aut: YubiKeyTouchPolicy;
   detected: boolean;
   ykmanAvailable: boolean;
+  decSlotEmpty?: boolean;
   detail?: string;
+}
+
+export interface AgeVaultPostureSummary {
+  id: string;
+  alias: string;
+  kind: 'void-native' | 'age-git';
+  recipients: RecipientInfo[];
+  isDefault?: boolean;
 }
 
 export interface GpgAgentConfigInfo {
@@ -88,6 +98,8 @@ export interface EvaluatePostureInputs {
   recipientCount: number | null;
   algorithms: GpgAlgorithmInfo;
   pinentryStatus: PinentryStatus | null;
+  ageVaults?: AgeVaultPostureSummary[];
+  yubikeyAgeSlots?: YubiKeyAgeSlotInfo[];
   checkedAt?: string;
 }
 
@@ -101,6 +113,8 @@ export interface SecurityPostureDeps {
   existsSync?: (filePath: string) => boolean;
   listMounts?: () => Promise<MountInfo[]>;
   getPinentryStatus?: (config: AppConfig) => Promise<PinentryStatus>;
+  getAgeVaults?: () => Promise<AgeVaultPostureSummary[]>;
+  getYubiKeyAgeSlots?: () => Promise<YubiKeyAgeSlotInfo[]>;
   refreshPath?: () => Promise<void>;
   now?: () => string;
 }
@@ -145,17 +159,20 @@ function normalizeTouchPolicy(raw: string): YubiKeyTouchPolicy {
 }
 
 /**
- * Parses `ykman openpgp info` stdout to extract Decrypt, Sign, and Authenticate touch policies.
+ * Parses `ykman openpgp info` stdout (supporting both ykman v5 `Touch policies:` blocks
+ * and ykman v6 per-slot sections with `Touch policy:` / `No key stored in slot`).
  */
 export function parseYkmanOpenPgpInfo(stdout: string): {
   dec: YubiKeyTouchPolicy;
   sig: YubiKeyTouchPolicy;
   aut: YubiKeyTouchPolicy;
+  decSlotEmpty?: boolean;
 } {
   const result: {
     dec: YubiKeyTouchPolicy;
     sig: YubiKeyTouchPolicy;
     aut: YubiKeyTouchPolicy;
+    decSlotEmpty?: boolean;
   } = {
     dec: 'unknown',
     sig: 'unknown',
@@ -169,6 +186,7 @@ export function parseYkmanOpenPgpInfo(stdout: string): {
   const lines = stdout.split(/\r?\n/);
   let inTouchSection = false;
   let seenPolicyLine = false;
+  let activeV6Slot: 'sig' | 'dec' | 'aut' | null = null;
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
@@ -179,10 +197,44 @@ export function parseYkmanOpenPgpInfo(stdout: string): {
       continue;
     }
 
-    if (/^touch\s+polic(?:y|ies)\s*:/i.test(trimmed)) {
+    // ykman v5 header (only matches a standalone header line with no inline policy value)
+    if (/^touch\s+polic(?:y|ies)\s*:\s*$/i.test(trimmed)) {
       inTouchSection = true;
       seenPolicyLine = false;
+      activeV6Slot = null;
       continue;
+    }
+
+    // ykman v6 per-slot section headers (e.g. "Signature key", "Decryption key", "Authentication key")
+    const v6HeaderMatch = trimmed.match(/^(signature|decryption|encryption|authentication|attestation)\s+key\s*:?$/i);
+    if (v6HeaderMatch && !inTouchSection) {
+      const slotName = v6HeaderMatch[1].toLowerCase();
+      if (slotName.startsWith('sig')) activeV6Slot = 'sig';
+      else if (slotName.startsWith('dec') || slotName.startsWith('enc')) activeV6Slot = 'dec';
+      else if (slotName.startsWith('aut')) activeV6Slot = 'aut';
+      else activeV6Slot = null;
+      continue;
+    }
+
+    if (activeV6Slot) {
+      if (/^no key stored in slot/i.test(trimmed)) {
+        if (activeV6Slot === 'dec') {
+          result.decSlotEmpty = true;
+        }
+        continue;
+      }
+      const v6TouchMatch = trimmed.match(/^touch\s+policy\s*[:=]\s*([a-z\s-]+)$/i);
+      if (v6TouchMatch) {
+        result[activeV6Slot] = normalizeTouchPolicy(v6TouchMatch[1]);
+        if (activeV6Slot === 'dec') {
+          result.decSlotEmpty = false;
+        }
+        continue;
+      }
+      // Unindented non-matching header resets v6 slot context
+      if (!/^\s+/.test(rawLine) && !/^(key slot|fingerprint|algorithm|origin|created)\b/i.test(trimmed)) {
+        activeV6Slot = null;
+      }
     }
 
     const isIndented = /^\s+/.test(rawLine);
@@ -216,6 +268,7 @@ export function parseYkmanOpenPgpInfo(stdout: string): {
       result.sig = policy;
     } else if (label.startsWith('dec') || label.startsWith('enc')) {
       result.dec = policy;
+      result.decSlotEmpty = false;
     } else if (label.startsWith('aut')) {
       result.aut = policy;
     }
@@ -416,11 +469,58 @@ export function parseGpgAlgorithms(colonOutput: string): GpgAlgorithmInfo {
  * and pinentry probes into an actionable SecurityPostureReport.
  */
 export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): SecurityPostureReport {
-  const { yubikey, gpgAgent, recipientCount, algorithms, pinentryStatus } = inputs;
+  const { yubikey, gpgAgent, recipientCount, algorithms, pinentryStatus, ageVaults = [], yubikeyAgeSlots = [] } = inputs;
+  const activeAgeVault = ageVaults.find((v) => v.isDefault) ?? ageVaults[0];
+  const activeAgeRecipients = activeAgeVault?.recipients ?? [];
+  const activeAgeHasPq = activeAgeRecipients.some(
+    (r) => r.isPostQuantum || r.kind === 'age-pq' || r.id.toLowerCase().startsWith('age1pq1') || r.id.toLowerCase().startsWith('age1tagpq1')
+  );
+  const activeAgeHasClassical = activeAgeRecipients.some(
+    (r) => !(r.isPostQuantum || r.kind === 'age-pq' || r.id.toLowerCase().startsWith('age1pq1') || r.id.toLowerCase().startsWith('age1tagpq1'))
+  );
+  const activeAgeUsesYubiKey = activeAgeRecipients.some((r) => {
+    const lower = r.id.toLowerCase();
+    return lower.startsWith('age1tagpq1') || lower.startsWith('age1tag1') || lower.startsWith('age1yubikey1');
+  });
+  const matchingAgeYkSlot = activeAgeUsesYubiKey
+    ? yubikeyAgeSlots.find((s) => activeAgeRecipients.some((r) => r.id.toLowerCase() === s.recipient.toLowerCase()))
+    : undefined;
   const checks: PostureCheckItem[] = [];
 
-  // 1. YubiKey OpenPGP Touch Policy
-  if (!yubikey.ykmanAvailable) {
+  // 1. YubiKey Touch Policy (Age/PIV-aware when active vault uses YubiKey, plus OpenPGP)
+  if (matchingAgeYkSlot) {
+    const touch = (matchingAgeYkSlot.touchPolicy || '').toLowerCase();
+    const pin = (matchingAgeYkSlot.pinPolicy || '').toLowerCase();
+    const detail = `Age PIV Slot ${matchingAgeYkSlot.slot || '?'} · Touch: ${touch || 'unknown'} · PIN: ${pin || 'unknown'}`;
+    if (touch === 'always' && (pin === 'once' || pin === 'always')) {
+      checks.push({
+        id: 'yubikey-touch',
+        title: 'YubiKey Touch Policy (UIF)',
+        severity: 'pass',
+        statusLabel: 'Pass',
+        summary: `YubiKey Age/PIV slot requires physical touch (${touch}) and PIN (${pin}) to unlock your vault.`,
+        detail,
+      });
+    } else if (touch === 'never') {
+      checks.push({
+        id: 'yubikey-touch',
+        title: 'YubiKey Touch Policy (UIF)',
+        severity: 'risk',
+        statusLabel: 'Risk',
+        summary: 'Your YubiKey Age/PIV slot does not require physical touch. Local processes could unlock silently while the PIN is cached.',
+        detail,
+      });
+    } else {
+      checks.push({
+        id: 'yubikey-touch',
+        title: 'YubiKey Touch Policy (UIF)',
+        severity: 'warn',
+        statusLabel: 'Warning',
+        summary: `YubiKey Age/PIV slot touch policy is "${touch || 'unknown'}" (recommended: "always") and PIN policy is "${pin || 'unknown'}" (recommended: "once").`,
+        detail,
+      });
+    }
+  } else if (!yubikey.ykmanAvailable) {
     checks.push({
       id: 'yubikey-touch',
       title: 'YubiKey Touch Policy (UIF)',
@@ -508,14 +608,36 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
         summary: `Decrypt touch policy is enforced (${yubikey.dec}). Physical presence is required for each decryption.`,
         detail,
       });
+    } else if (yubikey.decSlotEmpty) {
+      checks.push({
+        id: 'yubikey-touch',
+        title: 'YubiKey Touch Policy (UIF)',
+        severity: 'info',
+        statusLabel: 'No OpenPGP Key',
+        summary: 'No OpenPGP decryption key is stored on this YubiKey. That is completely fine if you use Age PQ on PIV instead of GPG.',
+        detail,
+      });
     } else {
       checks.push({
         id: 'yubikey-touch',
         title: 'YubiKey Touch Policy (UIF)',
         severity: 'info',
         statusLabel: 'Unknown',
-        summary: 'Could not determine OpenPGP decryption touch policy from ykman output.',
+        summary:
+          'Void could not parse the OpenPGP decryption touch policy from your version of ykman. Requiring touch ensures malware or AI agents cannot silently decrypt while your YubiKey is plugged in.',
         detail,
+        remediationCommand: 'ykman openpgp keys set-touch dec on',
+        remediationHint:
+          'Run the command above (or click Require Touch on Decrypt below) with your OpenPGP Admin PIN to enforce physical touch.',
+        actions: [
+          {
+            id: 'set-yubikey-touch',
+            label: 'Require Touch on Decrypt',
+            kind: 'set-yubikey-touch',
+            variant: 'outlined',
+            requiresAdminPin: true,
+          },
+        ],
       });
     }
   }
@@ -560,8 +682,11 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
     });
   }
 
-  // 3. Vault Recipient Redundancy
-  if (recipientCount === null) {
+  // 3. Vault Recipient Redundancy (vault-aware: inspects active Age vault if mounted, else .gpg-id)
+  const effectiveRecipientCount = activeAgeVault ? activeAgeRecipients.length : recipientCount;
+  const recipientSource = activeAgeVault ? `vault "${activeAgeVault.alias}"` : 'root .gpg-id';
+
+  if (effectiveRecipientCount === null) {
     checks.push({
       id: 'vault-recipients',
       title: 'Vault Recipient Redundancy',
@@ -569,14 +694,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       statusLabel: 'Unknown',
       summary: 'Could not read .gpg-id from the root password store directory.',
     });
-  } else if (recipientCount === 0) {
+  } else if (effectiveRecipientCount === 0) {
     checks.push({
       id: 'vault-recipients',
       title: 'Vault Recipient Redundancy',
       severity: 'warn',
       statusLabel: 'Warning',
-      summary: 'No recipients were found in the root store .gpg-id file.',
-      remediationCommand: 'gopass recipients add <key-id>',
+      summary: `No recipients were found in ${recipientSource}.`,
+      remediationCommand: activeAgeVault ? undefined : 'gopass recipients add <key-id>',
       actions: [
         {
           id: 'open-identity-manager',
@@ -586,24 +711,33 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
         },
       ],
     });
-  } else if (recipientCount === 1) {
+  } else if (effectiveRecipientCount === 1) {
+    const actions: PostureAction[] = [];
+    if (!activeAgeVault) {
+      actions.push({
+        id: 'upgrade-age-pq-recovery',
+        label: 'Upgrade to Age PQ (Adds Recovery Key)',
+        kind: 'upgrade-age-pq',
+        variant: 'outlined',
+      });
+    }
+    actions.push({
+      id: 'open-identity-manager',
+      label: 'Manage Keys & Recipients',
+      kind: 'open-identity-manager',
+      variant: 'outlined',
+    });
     checks.push({
       id: 'vault-recipients',
       title: 'Vault Recipient Redundancy',
-      severity: 'risk',
-      statusLabel: 'Risk',
-      summary: 'Single-recipient vault detected (single point of failure). Losing this key permanently locks your vault.',
-      detail: '1 recipient configured in root .gpg-id',
-      remediationCommand: 'gopass recipients add <backup-key-id>',
-      remediationHint: 'Add a backup hardware key or offline recovery key as a second recipient.',
-      actions: [
-        {
-          id: 'open-identity-manager',
-          label: 'Manage Keys & Recipients',
-          kind: 'open-identity-manager',
-          variant: 'outlined',
-        },
-      ],
+      severity: 'warn',
+      statusLabel: 'Single Key',
+      summary:
+        'Your vault is encrypted to 1 key. That is common for personal setups and does not weaken encryption, but if you lose this key or YubiKey, your passwords cannot be recovered. Best practice is adding an offline recovery key.',
+      detail: `1 recipient configured in ${recipientSource}`,
+      remediationCommand: activeAgeVault ? undefined : 'gopass recipients add <backup-key-id>',
+      remediationHint: 'Add an offline recovery key or secondary hardware key so you are never locked out.',
+      actions,
     });
   } else {
     checks.push({
@@ -611,13 +745,63 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       title: 'Vault Recipient Redundancy',
       severity: 'pass',
       statusLabel: 'Pass',
-      summary: `Multi-recipient vault configured with ${recipientCount} recipients for recovery redundancy.`,
-      detail: `${recipientCount} recipients configured in root .gpg-id`,
+      summary: `Multi-recipient vault configured with ${effectiveRecipientCount} recipients for recovery redundancy.`,
+      detail: `${effectiveRecipientCount} recipients configured in ${recipientSource}`,
     });
   }
 
-  // 4. Algorithm / Post-Quantum Readiness
-  if (!algorithms.available || algorithms.algorithms.length === 0) {
+  // 4. Algorithm / Post-Quantum Readiness (vault-aware)
+  if (activeAgeVault && activeAgeRecipients.length > 0) {
+    if (activeAgeHasPq && !activeAgeHasClassical) {
+      const suites = Array.from(
+        new Set(activeAgeRecipients.map((r) => r.algorithm || (r.id.toLowerCase().startsWith('age1tagpq1') ? 'mlkem768-p256-tag' : 'mlkem768-x25519')))
+      );
+      checks.push({
+        id: 'crypto-algorithms',
+        title: 'Algorithm & Post-Quantum Readiness',
+        severity: 'pass',
+        statusLabel: 'PQ Ready',
+        summary: `Active vault "${activeAgeVault.alias}" uses hybrid post-quantum encryption for all recipients.`,
+        detail: `Format: ${activeAgeVault.kind} · Suites: ${suites.join(', ')}`,
+      });
+    } else if (activeAgeHasPq && activeAgeHasClassical) {
+      checks.push({
+        id: 'crypto-algorithms',
+        title: 'Algorithm & Post-Quantum Readiness',
+        severity: 'warn',
+        statusLabel: 'Mixed PQ + Classical',
+        summary:
+          `Vault "${activeAgeVault.alias}" mixes post-quantum and classical recipients. A future quantum attacker only needs to break the classical recipient stanza — replace classical keys with age1pq1... or age1tagpq1... for full protection.`,
+        detail: `${activeAgeRecipients.length} recipients (${activeAgeRecipients.filter((r) => !r.isPostQuantum).length} classical)`,
+        actions: [
+          {
+            id: 'open-identity-manager',
+            label: 'Manage Keys & Recipients',
+            kind: 'open-identity-manager',
+            variant: 'outlined',
+          },
+        ],
+      });
+    } else {
+      checks.push({
+        id: 'crypto-algorithms',
+        title: 'Algorithm & Post-Quantum Readiness',
+        severity: 'info',
+        statusLabel: 'Classical · Upgrade Recommended',
+        summary:
+          'Safe against today’s computers, but classical age keys are exposed to future Harvest-Now-Decrypt-Later attacks. Add a hybrid post-quantum (age1pq1... / age1tagpq1...) recipient and rotate.',
+        detail: `Format: ${activeAgeVault.kind} · Classical recipients only`,
+        actions: [
+          {
+            id: 'open-identity-manager',
+            label: 'Manage Keys & Recipients',
+            kind: 'open-identity-manager',
+            variant: 'outlined',
+          },
+        ],
+      });
+    }
+  } else if (!algorithms.available || algorithms.algorithms.length === 0) {
     checks.push({
       id: 'crypto-algorithms',
       title: 'Algorithm & Post-Quantum Readiness',
@@ -639,13 +823,14 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
       id: 'crypto-algorithms',
       title: 'Algorithm & Post-Quantum Readiness',
       severity: 'info',
-      statusLabel: 'Classical',
-      summary: 'Using classical OpenPGP keys. Plan migration to hybrid post-quantum age (age1pq1...) for Harvest-Now-Decrypt-Later protection.',
-      detail: `Detected: ${algorithms.algorithms.join(', ')} · Target: age1pq1... (ML-KEM-768 + X25519)`,
+      statusLabel: 'Classical · Upgrade Recommended',
+      summary:
+        'Safe against today’s computers, but Git history encrypted with classical RSA/ECC is exposed to future Harvest-Now-Decrypt-Later (quantum) attacks. Upgrading to Void Native (Age PQ) adds quantum-resistant encryption, hides secret filenames, and sets up offline recovery keys — without touching or deleting your current GPG vault.',
+      detail: `Detected: ${algorithms.algorithms.join(', ')} · Target: age1pq1... / age1tagpq1... (ML-KEM-768 hybrid)`,
       actions: [
         {
           id: 'upgrade-age-pq',
-          label: 'Upgrade to Age PQ',
+          label: 'Upgrade to Age PQ (Non-Destructive)',
           kind: 'upgrade-age-pq',
           variant: 'outlined',
         },
@@ -754,7 +939,7 @@ export async function runSecurityPostureAudit(
   }
 
   // Run independent read-only probes concurrently
-  const [ykmanResult, pinentryStatus, mountsResult, gpgAlgoResult] = await Promise.all([
+  const [ykmanResult, pinentryStatus, mountsResult, gpgAlgoResult, ageVaults, yubikeyAgeSlots] = await Promise.all([
     (async (): Promise<YubiKeyTouchPolicies> => {
       try {
         const { stdout } = await execFn('ykman', ['openpgp', 'info'], CLI_TIMEOUT_MS);
@@ -807,6 +992,8 @@ export async function runSecurityPostureAudit(
         };
       }
     })(),
+    deps.getAgeVaults ? deps.getAgeVaults().catch(() => [] as AgeVaultPostureSummary[]) : Promise.resolve([] as AgeVaultPostureSummary[]),
+    deps.getYubiKeyAgeSlots ? deps.getYubiKeyAgeSlots().catch(() => [] as YubiKeyAgeSlotInfo[]) : Promise.resolve([] as YubiKeyAgeSlotInfo[]),
   ]);
 
   let gpgAgentContent = '';
@@ -839,6 +1026,8 @@ export async function runSecurityPostureAudit(
     recipientCount,
     algorithms: gpgAlgoResult,
     pinentryStatus,
+    ageVaults,
+    yubikeyAgeSlots,
     checkedAt: nowFn(),
   });
 }

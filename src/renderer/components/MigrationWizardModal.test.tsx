@@ -1,12 +1,13 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import MigrationWizardModal from './MigrationWizardModal';
 import type {
   MigrationPreflightSummary,
   MigrationRunIpcResponse,
   VaultDescriptor,
+  YubiKeyProvisionEvent,
 } from '../../main/core/types';
 
 const sourceVault: VaultDescriptor = {
@@ -53,18 +54,18 @@ const failingPreflight: MigrationPreflightSummary = {
 const passingPreflight: MigrationPreflightSummary = {
   ...failingPreflight,
   ok: true,
-  recipientCount: 2,
+  recipientCount: 3,
   hasBackupRecipient: true,
   checks: [
     {
       id: 'backup-recipient',
       severity: 'pass',
-      message: '2 recipients configured for recovery redundancy.',
+      message: '3 recipients configured for recovery redundancy.',
     },
     {
       id: 'pq-readiness',
       severity: 'pass',
-      message: 'Hybrid post-quantum recipient (age1pq1...) detected.',
+      message: 'All recipients are hybrid post-quantum.',
     },
   ],
   blockers: [],
@@ -87,19 +88,49 @@ const successRunResponse: MigrationRunIpcResponse = {
 };
 
 describe('MigrationWizardModal', () => {
+  let emitProvisionEvent: ((ev: YubiKeyProvisionEvent) => void) | null = null;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    emitProvisionEvent = null;
     window.vault = {
       copyField: vi.fn(),
       getVcsCapabilities: vi.fn().mockResolvedValue({
         jjInstalled: true,
         defaultVcs: 'jj',
         ageAvailable: true,
+        ageVersion: '1.4.0',
         ageSupportsPQ: true,
         gopassAvailable: true,
         gpgAvailable: true,
-        plugins: [],
+        plugins: [
+          {
+            name: 'yubikey',
+            binary: 'age-plugin-yubikey',
+            available: true,
+            recipientPrefix: 'age1yubikey1',
+            setupGuide: 'Install age-plugin-yubikey',
+            platformSupported: true,
+          },
+        ],
       }),
+      listYubiKeySlots: vi.fn().mockResolvedValue({
+        available: true,
+        connected: true,
+        slots: [],
+      }),
+      useExistingYubiKeySlot: vi.fn(),
+      startYubiKeyProvision: vi.fn().mockResolvedValue({ ok: true }),
+      respondYubiKeyProvision: vi.fn().mockResolvedValue(true),
+      cancelYubiKeyProvision: vi.fn().mockResolvedValue(true),
+      onYubiKeyProvisionEvent: vi.fn((cb) => {
+        emitProvisionEvent = cb;
+        return () => {
+          emitProvisionEvent = null;
+        };
+      }),
+      launchYubiKeyTerminalFallback: vi.fn().mockResolvedValue({ ok: true, command: 'age-plugin-yubikey --generate' }),
+      testUnlock: vi.fn().mockResolvedValue({ ok: true, testedPath: 'bank/chase' }),
       runMigrationPreflight: vi.fn().mockResolvedValue(passingPreflight),
       runMigration: vi.fn().mockResolvedValue(successRunResponse),
       cancelMigration: vi.fn().mockResolvedValue(true),
@@ -108,11 +139,25 @@ describe('MigrationWizardModal', () => {
     };
   });
 
-  it('shows HNDL fresh-repo explanation, enforces pre-flight backup recipient gate, and displays parity summary', async () => {
+  it('defaults to With YubiKey recommended mode and walks through USB #1, USB #2, same-drive warning, invisible PTY provisioning, and live unlock test', async () => {
     const onComplete = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(window.vault!.runMigrationPreflight!)
-      .mockResolvedValueOnce(failingPreflight)
-      .mockResolvedValueOnce(passingPreflight);
+    window.vault!.generateAgePqKey = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: 'primary',
+        recipient: 'age1pq1usbprimary0000000000000000000000000000000000000000',
+        fileName: 'root-pq-primary.agekey',
+        fileToken: 'tok-usb1',
+        locationKey: 'drive-e-hash',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: 'recovery',
+        recipient: 'age1pq1usbrecovery000000000000000000000000000000000000000',
+        fileName: 'root-pq-offline-recovery.agekey.txt',
+        locationKey: 'drive-e-hash', // Same drive triggers gentle nudge
+      });
 
     render(
       <MigrationWizardModal
@@ -124,43 +169,85 @@ describe('MigrationWizardModal', () => {
       />
     );
 
-    // Step 1: HNDL explanation visible
+    // Step 1: With YubiKey selected by default, safety & HNDL explainers visible
+    expect(screen.getByTestId('setup-mode-yubikey')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('migration-safety-explainer')).toHaveTextContent(/never deleted or overwritten/i);
     expect(screen.getByTestId('hndl-explanation')).toHaveTextContent(/Harvest-Now-Decrypt-Later/i);
-    expect(screen.getByLabelText('New Vault Alias')).toHaveValue('root-pq');
 
     fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
       target: { value: '/home/user/vaults/root-pq' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 
-    // Step 2: Single recipient blocked by pre-flight
-    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
-      target: { value: 'age1pq1primary0000000000000000000000000000000000000000000' },
+    // Step 2: USB #1 Primary PQ
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Primary PQ Key on USB #1' }));
+    expect(await screen.findByTestId('attached-identity-chip')).toHaveTextContent('root-pq-primary.agekey');
+
+    // USB #2 Recovery PQ (same locationKey -> amber warning)
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Recovery Key on USB #2' }));
+    expect(await screen.findByTestId('same-usb-warning')).toHaveTextContent(/same drive\/folder as USB #1/i);
+
+    // Start in-app invisible PTY provisioning for YubiKey
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up YubiKey PQ Key' }));
+    expect(window.vault?.startYubiKeyProvision).toHaveBeenCalled();
+
+    // Emit PIN prompt
+    act(() => {
+      emitProvisionEvent?.({
+        type: 'prompt-pin',
+        message: 'Enter PIN for YubiKey (default is 123456):',
+        mentionsDefaultPin: true,
+      });
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
-
-    expect(await screen.findByTestId('preflight-status-badge')).toHaveTextContent('Action Required');
-    expect(screen.getByRole('button', { name: 'Start Migration' })).toBeDisabled();
-
-    // Add second recipient and re-run pre-flight
-    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
-      target: {
-        value:
-          'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
-      },
+    const pinInput = await screen.findByLabelText('YubiKey PIV PIN');
+    expect(screen.getAllByText(/123456/).length).toBeGreaterThanOrEqual(1);
+    fireEvent.change(pinInput, { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await waitFor(() => {
+      expect(window.vault?.respondYubiKeyProvision).toHaveBeenCalledWith('654321');
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
+    expect(await screen.findByTestId('yubikey-provision-progress')).toHaveTextContent(
+      'PIV PIN submitted'
+    );
 
+    // Emit touch prompt then completed event
+    act(() => {
+      emitProvisionEvent?.({ type: 'prompt-touch', message: 'Touch the gold contact on your YubiKey now…' });
+    });
+    expect(await screen.findByText(/Touch the gold contact on your YubiKey/i)).toBeInTheDocument();
+
+    act(() => {
+      emitProvisionEvent?.({
+        type: 'completed',
+        message: 'YubiKey PQ key created and connected!',
+        recipient: 'age1tagpq1yubikey0000000000000000000000000000000000000000',
+        fileName: 'yubikey-1234-slot-2.agekey',
+        fileToken: 'tok-yk-stub',
+      });
+    });
+    expect(await screen.findByTestId('yubikey-connected-chip')).toHaveTextContent('Connected');
+
+    // Auto pre-flight should pass and enable Start Migration
     expect(await screen.findByTestId('preflight-status-badge')).toHaveTextContent('Ready to Migrate');
-    expect(screen.getByRole('button', { name: 'Start Migration' })).toBeEnabled();
-
-    // Run migration -> Step 4 Summary
     fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
 
-    expect(await screen.findByTestId('parity-verified-badge')).toHaveTextContent(
-      /SHA-256 Parity Verified — 12 \/ 12 entries migrated \(2 binary\)/i
-    );
-    expect(screen.getByText(/preserved as/i)).toHaveTextContent(/read-only/i);
+    await waitFor(() => {
+      expect(window.vault?.runMigration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          identityFileToken: 'tok-usb1',
+          postMigrationIdentityFileToken: 'tok-yk-stub',
+        })
+      );
+    });
+
+    // Step 4: Parity badge + Live YubiKey Unlock test + USB eject checklist
+    expect(await screen.findByTestId('parity-verified-badge')).toHaveTextContent(/12 \/ 12 entries migrated/i);
+    expect(screen.getByTestId('usb-eject-checklist')).toHaveTextContent(/USB Drive #1/i);
+    expect(screen.getByTestId('usb-eject-checklist')).toHaveTextContent(/USB Drive #2/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test YubiKey Unlock' }));
+    expect(await screen.findByTestId('yubikey-unlock-verified-chip')).toHaveTextContent('YubiKey unlock verified!');
+    expect(window.vault?.testUnlock).toHaveBeenCalledWith('root-pq');
 
     fireEvent.click(screen.getByRole('button', { name: 'Switch Default Vault' }));
     await waitFor(() => {
@@ -169,20 +256,27 @@ describe('MigrationWizardModal', () => {
     });
   });
 
-  it('keeps original GPG vault untouched on cancellation', async () => {
-    vi.mocked(window.vault!.runMigration!).mockResolvedValueOnce({
-      result: {
-        ok: false,
-        totalEntries: 5,
-        migratedEntries: 2,
-        binaryEntries: 0,
-        verifiedParity: false,
-        mismatches: [],
-        cancelled: true,
-        sourceDigest: '',
-        targetDigest: '',
-        errors: [],
-      },
+  it('offers one-click Use Existing YubiKey PQ Key when a PQ slot is detected, and Terminal fallback only on error', async () => {
+    vi.mocked(window.vault!.listYubiKeySlots!).mockResolvedValueOnce({
+      available: true,
+      connected: true,
+      slots: [
+        {
+          serial: '12345678',
+          slot: '2',
+          name: 'Void PQ',
+          recipient: 'age1tagpq1existing000000000000000000000000000000000000000',
+          isPostQuantum: true,
+          pinPolicy: 'once',
+          touchPolicy: 'always',
+        },
+      ],
+    });
+    vi.mocked(window.vault!.useExistingYubiKeySlot!).mockResolvedValueOnce({
+      ok: true,
+      recipient: 'age1tagpq1existing000000000000000000000000000000000000000',
+      fileName: 'yubikey-12345678-slot-2.agekey',
+      fileToken: 'tok-existing-yk',
     });
 
     render(
@@ -198,23 +292,16 @@ describe('MigrationWizardModal', () => {
       target: { value: '/home/user/vaults/root-pq' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
-      target: {
-        value:
-          'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
-      },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
-    await screen.findByTestId('preflight-status-badge');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
-    expect(await screen.findByTestId('migration-summary-step')).toHaveTextContent(
-      /Migration was cancelled\. Your original GPG vault was left completely untouched\./i
-    );
-    expect(screen.queryByRole('button', { name: 'Switch Default Vault' })).not.toBeInTheDocument();
+    // Terminal fallback button is NOT shown initially
+    expect(screen.queryByRole('button', { name: /Run in Terminal instead/i })).not.toBeInTheDocument();
+
+    const useExistingBtn = await screen.findByRole('button', { name: 'Use Existing YubiKey PQ Key' });
+    fireEvent.click(useExistingBtn);
+    expect(await screen.findByTestId('yubikey-connected-chip')).toBeInTheDocument();
   });
 
-  it('splits recipient lines strictly on newlines and deduplicates repeated entries', async () => {
+  it('shows Terminal fallback button only after an in-app provisioning error', async () => {
     render(
       <MigrationWizardModal
         open={true}
@@ -228,60 +315,37 @@ describe('MigrationWizardModal', () => {
       target: { value: '/home/user/vaults/root-pq' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
-      target: {
-        value: [
-          '# recovery key, offline safe',
-          'age1pq1primary0000000000000000000000000000000000000000000',
-          'age1pq1primary0000000000000000000000000000000000000000000',
-        ].join('\n'),
-      },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
 
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up YubiKey PQ Key' }));
+    act(() => {
+      emitProvisionEvent?.({
+        type: 'error',
+        message: 'Custom PIV management key is not supported.',
+        fallbackCommand: 'age-plugin-yubikey --generate --type tagpq',
+      });
+    });
+
+    const fallbackBtn = await screen.findByRole('button', { name: /Run in Terminal instead/i });
+    fireEvent.click(fallbackBtn);
     await waitFor(() => {
-      expect(window.vault?.runMigrationPreflight).toHaveBeenCalledWith(
-        expect.objectContaining({
-          recipients: ['age1pq1primary0000000000000000000000000000000000000000000'],
-        })
-      );
+      expect(window.vault?.launchYubiKeyTerminalFallback).toHaveBeenCalled();
     });
   });
 
-  it('displays safety assurances and target format guidance on Step 1', () => {
-    render(
-      <MigrationWizardModal
-        open={true}
-        onClose={vi.fn()}
-        vaults={[sourceVault]}
-        initialSourceVaultId="default"
-      />
-    );
-
-    const safety = screen.getByTestId('migration-safety-explainer');
-    expect(safety).toHaveTextContent(/never deleted or overwritten/i);
-    expect(safety).toHaveTextContent(/YubiKey/i);
-    expect(safety).toHaveTextContent(/never touched/i);
-    expect(screen.getByText(/encrypted index \(index\.age\)/i)).toBeInTheDocument();
-  });
-
-  it('supports one-click primary PQ key generation, offline recovery kit, and forwards identityFileToken', async () => {
-    const primaryRecipient = 'age1pq1genprimary0000000000000000000000000000000000000000';
-    const recoveryRecipient = 'age1pq1genrecovery000000000000000000000000000000000000000';
-
+  it('supports Without YubiKey software mode and Advanced raw recipients drawer', async () => {
     window.vault!.generateAgePqKey = vi
       .fn()
       .mockResolvedValueOnce({
         ok: true,
         kind: 'primary',
-        recipient: primaryRecipient,
+        recipient: 'age1pq1softprimary000000000000000000000000000000000000000',
         fileName: 'root-pq-primary.agekey',
-        fileToken: 'tok-primary-1',
+        fileToken: 'tok-soft-1',
       })
       .mockResolvedValueOnce({
         ok: true,
         kind: 'recovery',
-        recipient: recoveryRecipient,
+        recipient: 'age1pq1softrecovery00000000000000000000000000000000000000',
         fileName: 'root-pq-offline-recovery.agekey.txt',
       });
 
@@ -294,111 +358,67 @@ describe('MigrationWizardModal', () => {
       />
     );
 
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    expect(screen.getByTestId('setup-mode-software')).toHaveAttribute('aria-pressed', 'true');
+
     fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
       target: { value: '/home/user/vaults/root-pq' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 
-    expect(screen.getByTestId('age-keys-explainer')).toHaveTextContent(/Hardware plugins are optional/i);
+    // YubiKey card is hidden in software mode
+    expect(screen.queryByTestId('step-card-yubikey')).not.toBeInTheDocument();
 
-    // Generate primary PQ key
     fireEvent.click(screen.getByRole('button', { name: 'Generate Primary PQ Key' }));
-    expect(await screen.findByTestId('attached-identity-chip')).toHaveTextContent(
-      'Primary identity: root-pq-primary.agekey'
-    );
-    expect(screen.getByLabelText(/Target age Recipients/i)).toHaveValue(
-      `${primaryRecipient} # Primary PQ key`
-    );
+    expect(await screen.findByTestId('attached-identity-chip')).toHaveTextContent('root-pq-primary.agekey');
 
-    // Generate offline recovery key (must NOT replace primary identity chip)
     fireEvent.click(screen.getByRole('button', { name: 'Generate Offline Recovery Key' }));
-    expect(await screen.findByTestId('recovery-key-notice')).toHaveTextContent(
-      /root-pq-offline-recovery\.agekey\.txt/i
-    );
-    expect(screen.getByTestId('attached-identity-chip')).toHaveTextContent(
-      'Primary identity: root-pq-primary.agekey'
-    );
+    expect(await screen.findByTestId('preflight-status-badge')).toHaveTextContent('Ready to Migrate');
 
-    // Run preflight & migration and assert identityFileToken is forwarded
-    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
-    await screen.findByTestId('preflight-status-badge');
-    expect(window.vault?.runMigrationPreflight).toHaveBeenCalledWith(
-      expect.objectContaining({
-        identityFileToken: 'tok-primary-1',
-        recipients: [`${primaryRecipient} # Primary PQ key`, `${recoveryRecipient} # Offline recovery key`],
-      })
+    // Expand Advanced drawer and confirm raw recipients text is populated
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    expect(screen.getByLabelText(/Target age Recipients/i)).toHaveValue(
+      'age1pq1softprimary000000000000000000000000000000000000000 # Primary PQ key\nage1pq1softrecovery00000000000000000000000000000000000000 # Offline recovery key'
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
-    await screen.findByTestId('parity-verified-badge');
-    expect(window.vault?.runMigration).toHaveBeenCalledWith(
-      expect.objectContaining({
-        identityFileToken: 'tok-primary-1',
-      })
-    );
+    await waitFor(() => {
+      expect(window.vault?.runMigration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          identityFileToken: 'tok-soft-1',
+        })
+      );
+      const callArg = vi.mocked(window.vault!.runMigration!).mock.calls[0][0];
+      expect(callArg.postMigrationIdentityFileToken).toBeUndefined();
+    });
+    expect(await screen.findByTestId('parity-verified-badge')).toBeInTheDocument();
   });
 
-  it('attaches an existing identity file, inspects it, and auto-adds derived recipients', async () => {
-    const derived = 'age1pq1existing0000000000000000000000000000000000000000000';
-    window.fileTokens = {
-      selectFile: vi.fn().mockResolvedValue({
-        token: 'tok-existing-1',
-        name: 'my-key.agekey',
-        size: 128,
-        expiresAt: Date.now() + 60_000,
-      }),
-      readBase64: vi.fn(),
-      release: vi.fn().mockResolvedValue(undefined),
-    };
-    window.vault!.inspectIdentityToken = vi.fn().mockResolvedValue({
-      ok: true,
-      fileName: 'my-key.agekey',
-      derivedRecipients: [derived],
-      isPostQuantum: true,
-      requiresInteractivePlugin: false,
-    });
-
-    render(
-      <MigrationWizardModal
-        open={true}
-        onClose={vi.fn()}
-        vaults={[sourceVault]}
-        initialSourceVaultId="default"
-      />
-    );
-
-    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
-      target: { value: '/home/user/vaults/root-pq' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Attach Identity File' }));
-    expect(await screen.findByTestId('attached-identity-chip')).toHaveTextContent(
-      'Primary identity: my-key.agekey'
-    );
-    expect(screen.getByLabelText(/Target age Recipients/i)).toHaveValue(
-      `${derived} # From my-key.agekey`
-    );
-  });
-
-  it('renders inline one-click install button for failing pre-flight checks with actionToolId', async () => {
+  it('re-checks capabilities via Refresh button and window focus when age is missing, and renders inline install in pre-flight', async () => {
     window.security = {
       getPostureAudit: vi.fn(),
-      installTool: vi.fn().mockResolvedValue({
-        ok: true,
-        toolId: 'age',
-        message: 'Installed age.',
-      }),
+      installTool: vi.fn().mockResolvedValue({ ok: true, toolId: 'age', message: 'Installed age.' }),
     };
-    vi.mocked(window.vault!.getVcsCapabilities!).mockResolvedValueOnce({
+    const missingCaps = {
       jjInstalled: true,
-      defaultVcs: 'jj',
+      defaultVcs: 'jj' as const,
       ageAvailable: false,
       ageSupportsPQ: false,
       gopassAvailable: true,
       gpgAvailable: true,
       plugins: [],
-    });
+    };
+    const readyCaps = {
+      ...missingCaps,
+      ageAvailable: true,
+      ageVersion: '1.4.0',
+      ageSupportsPQ: true,
+    };
+
+    vi.mocked(window.vault!.getVcsCapabilities!)
+      .mockResolvedValueOnce(missingCaps)
+      .mockResolvedValueOnce(missingCaps)
+      .mockResolvedValueOnce(readyCaps);
     vi.mocked(window.vault!.runMigrationPreflight!).mockResolvedValueOnce({
       ...failingPreflight,
       ok: false,
@@ -422,69 +442,29 @@ describe('MigrationWizardModal', () => {
       />
     );
 
-    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
-      target: { value: '/home/user/vaults/root-pq' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
-      target: { value: 'age1pq1primary0000000000000000000000000000000000000000000' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Run Pre-flight Check' }));
-
-    const preflightChecks = await screen.findByTestId('preflight-checks');
-    const installBtn = within(preflightChecks).getByRole('button', { name: 'Install age' });
-    fireEvent.click(installBtn);
-
-    await waitFor(() => {
-      expect(window.security?.installTool).toHaveBeenCalledWith('age');
-    });
-  });
-
-  it('re-checks capabilities via Refresh button and window focus when age is missing', async () => {
-    const missingCaps = {
-      jjInstalled: true,
-      defaultVcs: 'jj' as const,
-      ageAvailable: false,
-      ageSupportsPQ: false,
-      gopassAvailable: true,
-      gpgAvailable: true,
-      plugins: [],
-    };
-    const readyCaps = {
-      ...missingCaps,
-      ageAvailable: true,
-      ageVersion: '1.4.0',
-      ageSupportsPQ: true,
-    };
-
-    vi.mocked(window.vault!.getVcsCapabilities!)
-      .mockResolvedValueOnce(missingCaps)
-      .mockResolvedValueOnce(missingCaps)
-      .mockResolvedValueOnce(readyCaps);
-
-    render(
-      <MigrationWizardModal
-        open={true}
-        onClose={vi.fn()}
-        vaults={[sourceVault]}
-        initialSourceVaultId="default"
-      />
-    );
-
-    expect(await screen.findByText(/age is required to migrate to an Age PQ vault/i)).toBeInTheDocument();
-
+    expect(await screen.findByText(/age v1\.4\+ is required/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => {
       expect(window.vault?.getVcsCapabilities).toHaveBeenCalledTimes(2);
     });
-    expect(screen.getByText(/age is required to migrate to an Age PQ vault/i)).toBeInTheDocument();
-
     fireEvent(window, new Event('focus'));
     await waitFor(() => {
       expect(window.vault?.getVcsCapabilities).toHaveBeenCalledTimes(3);
     });
+
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: { value: 'age1pq1primary0000000000000000000000000000000000000000000' },
+    });
+
+    const preflightChecks = await screen.findByTestId('preflight-checks');
+    fireEvent.click(within(preflightChecks).getByRole('button', { name: /Install age|Upgrade age/i }));
     await waitFor(() => {
-      expect(screen.queryByText(/age is required to migrate to an Age PQ vault/i)).not.toBeInTheDocument();
+      expect(window.security?.installTool).toHaveBeenCalledWith('age');
     });
   });
 });

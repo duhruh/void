@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Alert,
   Box,
   Button,
@@ -29,6 +32,12 @@ import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
 import UploadFileIcon from '@mui/icons-material/UploadFileOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlined';
+import UsbIcon from '@mui/icons-material/UsbOutlined';
+import SecurityIcon from '@mui/icons-material/SecurityOutlined';
+import TouchAppIcon from '@mui/icons-material/TouchAppOutlined';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
+import ComputerIcon from '@mui/icons-material/ComputerOutlined';
+import TerminalIcon from '@mui/icons-material/TerminalOutlined';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
@@ -36,6 +45,9 @@ import type {
   VaultDescriptor,
   VcsCapabilities,
   VcsKind,
+  YubiKeyAgeSlotInfo,
+  YubiKeyListResult,
+  YubiKeyProvisionEvent,
 } from '../../main/core/types';
 import type { InstallableToolId } from '../../main/toolInstaller';
 
@@ -48,37 +60,18 @@ const PLUGIN_FALLBACK_URLS: Record<string, string> = {
   'age-plugin-se': 'https://github.com/remko/age-plugin-se/releases/latest',
 };
 
+type SetupMode = 'yubikey' | 'software';
+
 interface AttachedIdentityFile {
   token: string;
   name: string;
 }
 
-function appendUniqueRecipientLine(existingText: string, recipient: string, label: string): string {
-  const existingIds = new Set(
-    parseRecipientLines(existingText).map((line) => line.split('#')[0].trim().toLowerCase())
-  );
-  if (existingIds.has(recipient.trim().toLowerCase())) {
-    return existingText;
-  }
-  const trimmed = existingText.trimEnd();
-  const entry = label ? `${recipient} # ${label}` : recipient;
-  return trimmed ? `${trimmed}\n${entry}` : entry;
+interface GeneratedKeyMeta {
+  recipient: string;
+  fileName: string;
+  locationKey?: string;
 }
-
-export interface MigrationWizardModalProps {
-  open: boolean;
-  onClose: () => void;
-  vaults: VaultDescriptor[];
-  initialSourceVaultId?: string;
-  onComplete?: (targetVaultId: string, switchedDefault: boolean) => Promise<void> | void;
-}
-
-const STEPS = ['Source & Target', 'Recipients & Pre-flight', 'Migrate & Verify', 'Summary'];
-
-const HNDL_EXPLANATION =
-  'Migrating into a fresh jj/Git repository is strongly recommended over in-place migration. ' +
-  'Rewriting files in an existing repository leaves classical GPG ciphertexts inside older Git history, ' +
-  'which remain vulnerable to Harvest-Now-Decrypt-Later (HNDL) attacks.';
 
 function parseRecipientLines(raw: string): string[] {
   const seen = new Set<string>();
@@ -96,6 +89,46 @@ function parseRecipientLines(raw: string): string[] {
   return result;
 }
 
+function appendUniqueRecipientLine(existingText: string, recipient: string, label: string): string {
+  const existingIds = new Set(
+    parseRecipientLines(existingText).map((line) => line.split('#')[0].trim().toLowerCase())
+  );
+  if (existingIds.has(recipient.trim().toLowerCase())) {
+    return existingText;
+  }
+  const trimmed = existingText.trimEnd();
+  const entry = label ? `${recipient} # ${label}` : recipient;
+  return trimmed ? `${trimmed}\n${entry}` : entry;
+}
+
+function supportsTagPqBinary(caps: VcsCapabilities | null): boolean {
+  if (!caps?.ageAvailable || !caps.ageSupportsPQ) return false;
+  if (!caps.ageVersion) return true;
+  const m = caps.ageVersion.match(/v?(\d+)\.(\d+)/);
+  if (!m) return true;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  if ((caps.ageBinary || '').toLowerCase().includes('rage')) {
+    return major > 0 || minor >= 13;
+  }
+  return major > 1 || (major === 1 && minor >= 4);
+}
+
+export interface MigrationWizardModalProps {
+  open: boolean;
+  onClose: () => void;
+  vaults: VaultDescriptor[];
+  initialSourceVaultId?: string;
+  onComplete?: (targetVaultId: string, switchedDefault: boolean) => Promise<void> | void;
+}
+
+const STEPS = ['Setup & Target', 'Guided Key Setup', 'Migrate & Verify', 'Finish & Lock Down'];
+
+const HNDL_EXPLANATION =
+  'Migrating into a fresh jj/Git repository is strongly recommended over in-place migration. ' +
+  'Rewriting files in an existing repository leaves classical GPG ciphertexts inside older Git history, ' +
+  'which remain vulnerable to Harvest-Now-Decrypt-Later (HNDL) attacks.';
+
 export default function MigrationWizardModal({
   open,
   onClose,
@@ -106,6 +139,7 @@ export default function MigrationWizardModal({
   const gopassVaults = vaults.filter((v) => v.kind === 'gopass');
 
   const [step, setStep] = useState(0);
+  const [setupMode, setSetupMode] = useState<SetupMode>('yubikey');
   const [capabilities, setCapabilities] = useState<VcsCapabilities | null>(null);
   const [sourceVaultId, setSourceVaultId] = useState('');
   const [targetKind, setTargetKind] = useState<'void-native' | 'age-git'>('void-native');
@@ -115,22 +149,39 @@ export default function MigrationWizardModal({
   const [recipientsText, setRecipientsText] = useState('');
   const [backupConfirmed, setBackupConfirmed] = useState(false);
 
+  const [primaryKeyMeta, setPrimaryKeyMeta] = useState<GeneratedKeyMeta | null>(null);
+  const [recoveryKeyMeta, setRecoveryKeyMeta] = useState<GeneratedKeyMeta | null>(null);
+  const [identityFile, setIdentityFile] = useState<AttachedIdentityFile | null>(null);
+  const [yubiKeyIdentity, setYubiKeyIdentity] = useState<AttachedIdentityFile | null>(null);
+  const [yubiKeyRecipient, setYubiKeyRecipient] = useState<string>('');
+
+  const [yubiKeyList, setYubiKeyList] = useState<YubiKeyListResult | null>(null);
+  const [yubiKeyScanning, setYubiKeyScanning] = useState(false);
+  const [yubiKeyBusy, setYubiKeyBusy] = useState(false);
+  const [provisionEvent, setProvisionEvent] = useState<YubiKeyProvisionEvent | null>(null);
+  const [provisionInput, setProvisionInput] = useState('');
+  const [provisionActive, setProvisionActive] = useState(false);
+  const [provisionCompletedSteps, setProvisionCompletedSteps] = useState<string[]>([]);
+  const [phaseElapsedSec, setPhaseElapsedSec] = useState(0);
+
   const [preflight, setPreflight] = useState<MigrationPreflightSummary | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [progress, setProgress] = useState<MigrationProgress | null>(null);
   const [result, setResult] = useState<MigrationResult | null>(null);
   const [createdVault, setCreatedVault] = useState<VaultDescriptor | null>(null);
   const [error, setError] = useState('');
+  const [infoNotice, setInfoNotice] = useState('');
   const [isMigrating, setIsMigrating] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [installingTool, setInstallingTool] = useState<InstallableToolId | null>(null);
   const [refreshingCapabilities, setRefreshingCapabilities] = useState(false);
-  const [identityFile, setIdentityFile] = useState<AttachedIdentityFile | null>(null);
   const [generatingKey, setGeneratingKey] = useState<'primary' | 'recovery' | 'attach' | null>(null);
-  const [recoveryNotice, setRecoveryNotice] = useState<string>('');
-  const [infoNotice, setInfoNotice] = useState<string>('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const releaseIdentityToken = useCallback((token?: string) => {
+  const [unlockTestBusy, setUnlockTestBusy] = useState(false);
+  const [unlockTestResult, setUnlockTestResult] = useState<{ ok: boolean; testedPath?: string; error?: string } | null>(null);
+
+  const releaseToken = useCallback((token: string | undefined) => {
     if (token && window.fileTokens?.release) {
       window.fileTokens.release(token).catch(() => {});
     }
@@ -140,12 +191,23 @@ export default function MigrationWizardModal({
     if (isMigrating) {
       return;
     }
+    if (provisionActive) {
+      void window.vault?.cancelYubiKeyProvision?.();
+    }
     if (identityFile?.token && !createdVault) {
-      releaseIdentityToken(identityFile.token);
+      releaseToken(identityFile.token);
+    }
+    if (yubiKeyIdentity?.token && !createdVault) {
+      releaseToken(yubiKeyIdentity.token);
     }
     setIdentityFile(null);
+    setYubiKeyIdentity(null);
+    setProvisionActive(false);
+    setProvisionEvent(null);
+    setProvisionInput('');
+    setProvisionCompletedSteps([]);
     onClose();
-  }, [isMigrating, identityFile, createdVault, releaseIdentityToken, onClose]);
+  }, [isMigrating, provisionActive, identityFile, yubiKeyIdentity, createdVault, releaseToken, onClose]);
 
   const loadCapabilities = useCallback(async () => {
     if (!window.vault?.getVcsCapabilities) {
@@ -163,22 +225,48 @@ export default function MigrationWizardModal({
     }
   }, []);
 
+  const scanYubiKey = useCallback(async () => {
+    if (!window.vault?.listYubiKeySlots) {
+      return;
+    }
+    setYubiKeyScanning(true);
+    try {
+      const res = await window.vault.listYubiKeySlots();
+      setYubiKeyList(res);
+    } catch {
+      setYubiKeyList({ available: false, connected: false, slots: [] });
+    } finally {
+      setYubiKeyScanning(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) {
       return;
     }
     setStep(0);
+    setSetupMode('yubikey');
     setPreflight(null);
     setProgress(null);
     setResult(null);
     setCreatedVault(null);
     setError('');
+    setInfoNotice('');
     setIsMigrating(false);
     setBackupConfirmed(false);
+    setPrimaryKeyMeta(null);
+    setRecoveryKeyMeta(null);
     setIdentityFile(null);
+    setYubiKeyIdentity(null);
+    setYubiKeyRecipient('');
+    setYubiKeyList(null);
+    setProvisionEvent(null);
+    setProvisionInput('');
+    setProvisionActive(false);
     setGeneratingKey(null);
-    setRecoveryNotice('');
-    setInfoNotice('');
+    setAdvancedOpen(false);
+    setUnlockTestResult(null);
+    setRecipientsText('');
 
     const defaultSource =
       (initialSourceVaultId && gopassVaults.some((v) => v.id === initialSourceVaultId)
@@ -192,24 +280,88 @@ export default function MigrationWizardModal({
   }, [open, initialSourceVaultId, loadCapabilities]);
 
   useEffect(() => {
+    if (open && step === 1 && setupMode === 'yubikey') {
+      void scanYubiKey();
+    }
+  }, [open, step, setupMode, scanYubiKey]);
+
+  useEffect(() => {
+    if (!open || !window.vault?.onYubiKeyProvisionEvent) {
+      return;
+    }
+    const unsub = window.vault.onYubiKeyProvisionEvent((ev) => {
+      setProvisionEvent(ev);
+      if (ev.type === 'completed') {
+        setProvisionActive(false);
+        setProvisionInput('');
+        setYubiKeyRecipient(ev.recipient);
+        if (ev.fileToken) {
+          setYubiKeyIdentity((prev) => {
+            if (prev?.token && prev.token !== ev.fileToken) {
+              releaseToken(prev.token);
+            }
+            return { token: ev.fileToken!, name: ev.fileName };
+          });
+        }
+        setRecipientsText((prev) =>
+          appendUniqueRecipientLine(prev, ev.recipient, 'YubiKey PQ (Daily Unlock)')
+        );
+        setInfoNotice(`Connected YubiKey PQ key (${ev.fileName}) as your daily unlock key.`);
+        setPreflight(null);
+        void scanYubiKey();
+      } else if (ev.type === 'cancelled' || ev.type === 'error') {
+        setProvisionActive(false);
+        setProvisionInput('');
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [open, releaseToken, scanYubiKey]);
+
+  useEffect(() => {
+    if (!open || !window.vault?.onMigrationProgress) {
+      return;
+    }
+    const unsub = window.vault.onMigrationProgress((p) => {
+      setProgress(p);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [open]);
+
+  const yubikeyPluginInstalled = Boolean(
+    capabilities?.plugins?.some((p) => p.name === 'yubikey' && p.available)
+  );
+  const ageNeedsUpgradeForMode = Boolean(
+    capabilities &&
+      (!capabilities.ageAvailable ||
+        !capabilities.ageSupportsPQ ||
+        (setupMode === 'yubikey' && !supportsTagPqBinary(capabilities)))
+  );
+
+  useEffect(() => {
     if (
       !open ||
-      step !== 0 ||
       isMigrating ||
       installingTool !== null ||
       !capabilities ||
-      (capabilities.ageAvailable && capabilities.ageSupportsPQ && capabilities.jjInstalled)
+      (!ageNeedsUpgradeForMode && capabilities.jjInstalled && (setupMode !== 'yubikey' || yubikeyPluginInstalled))
     ) {
       return;
     }
     const handleFocus = () => {
       void loadCapabilities();
+      if (step === 1 && setupMode === 'yubikey') {
+        void scanYubiKey();
+      }
     };
     window.addEventListener('focus', handleFocus);
     return () => {
       window.removeEventListener('focus', handleFocus);
     };
-  }, [open, step, isMigrating, installingTool, capabilities, loadCapabilities]);
+  }, [open, step, setupMode, isMigrating, installingTool, capabilities, ageNeedsUpgradeForMode, yubikeyPluginInstalled, loadCapabilities, scanYubiKey]);
 
   const handleInstallTool = async (toolId: InstallableToolId, fallbackUrl: string) => {
     if (!window.security?.installTool) {
@@ -226,7 +378,10 @@ export default function MigrationWizardModal({
       }
       setInfoNotice(res.message || `Installed ${toolId}.`);
       setPreflight(null);
-      loadCapabilities();
+      await loadCapabilities();
+      if (toolId === 'age-plugin-yubikey') {
+        void scanYubiKey();
+      }
     } catch (err: any) {
       setError(err?.message || `Failed to install ${toolId}.`);
     } finally {
@@ -236,15 +391,12 @@ export default function MigrationWizardModal({
 
   const handleGenerateKey = async (kind: 'primary' | 'recovery') => {
     if (!window.vault?.generateAgePqKey) {
-      setError('Key generation service is unavailable. Ensure age v1.3+ is installed.');
+      setError('Key generation service is unavailable. Ensure age v1.4+ is installed.');
       return;
     }
     setGeneratingKey(kind);
     setError('');
     setInfoNotice('');
-    if (kind === 'recovery') {
-      setRecoveryNotice('');
-    }
     try {
       const res = await window.vault.generateAgePqKey({
         kind,
@@ -260,24 +412,33 @@ export default function MigrationWizardModal({
 
       if (kind === 'primary') {
         if (identityFile?.token && identityFile.token !== res.fileToken) {
-          releaseIdentityToken(identityFile.token);
+          releaseToken(identityFile.token);
         }
         if (res.fileToken && res.fileName) {
           setIdentityFile({ token: res.fileToken, name: res.fileName });
         }
-        setRecipientsText((prev) =>
-          appendUniqueRecipientLine(prev, res.recipient!, 'Primary PQ key')
-        );
+        setPrimaryKeyMeta({
+          recipient: res.recipient,
+          fileName: res.fileName || 'primary.agekey',
+          locationKey: res.locationKey,
+        });
+        const label = setupMode === 'yubikey' ? 'USB #1 Primary PQ backup' : 'Primary PQ key';
+        setRecipientsText((prev) => appendUniqueRecipientLine(prev, res.recipient!, label));
         setInfoNotice(
-          `Generated primary PQ key "${res.fileName || 'primary.agekey'}", added its public recipient, and attached it for verification.`
+          setupMode === 'yubikey'
+            ? `Saved "${res.fileName || 'primary.agekey'}" to USB #1. Leave it plugged in for Step 3 verification.`
+            : `Generated primary PQ key "${res.fileName || 'primary.agekey'}" and attached it for verification.`
         );
       } else {
-        setRecipientsText((prev) =>
-          appendUniqueRecipientLine(prev, res.recipient!, 'Offline recovery key')
-        );
-        setRecoveryNotice(
-          `Saved Offline Recovery Kit "${res.fileName || 'offline-recovery.agekey.txt'}" and added its public recipient. ` +
-            'Move this file to an offline backup (USB drive, safe, or printed copy) — Void never stores it in app config.'
+        setRecoveryKeyMeta({
+          recipient: res.recipient,
+          fileName: res.fileName || 'offline-recovery.agekey.txt',
+          locationKey: res.locationKey,
+        });
+        const label = setupMode === 'yubikey' ? 'USB #2 Offline recovery' : 'Offline recovery key';
+        setRecipientsText((prev) => appendUniqueRecipientLine(prev, res.recipient!, label));
+        setInfoNotice(
+          `Saved Offline Recovery Kit "${res.fileName || 'offline-recovery.agekey.txt'}". Store this separately from your primary key.`
         );
       }
       setPreflight(null);
@@ -286,6 +447,101 @@ export default function MigrationWizardModal({
     } finally {
       setGeneratingKey(null);
     }
+  };
+
+  const handleUseExistingYubiKeySlot = async (slot: YubiKeyAgeSlotInfo) => {
+    if (!window.vault?.useExistingYubiKeySlot) {
+      return;
+    }
+    setYubiKeyBusy(true);
+    setError('');
+    try {
+      const res = await window.vault.useExistingYubiKeySlot({
+        serial: slot.serial,
+        slot: slot.slot,
+        recipient: slot.recipient,
+      });
+      if (!res.ok || !res.recipient) {
+        setError(res.error || 'Failed to connect existing YubiKey slot.');
+        return;
+      }
+      if (yubiKeyIdentity?.token && yubiKeyIdentity.token !== res.fileToken) {
+        releaseToken(yubiKeyIdentity.token);
+      }
+      if (res.fileToken && res.fileName) {
+        setYubiKeyIdentity({ token: res.fileToken, name: res.fileName });
+      }
+      setYubiKeyRecipient(res.recipient);
+      setRecipientsText((prev) =>
+        appendUniqueRecipientLine(prev, res.recipient!, `YubiKey PQ (Slot ${slot.slot || 'PQ'})`)
+      );
+      setInfoNotice(`Connected YubiKey PQ slot (${res.fileName || slot.slot}) as your daily unlock key.`);
+      setPreflight(null);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to connect YubiKey slot.');
+    } finally {
+      setYubiKeyBusy(false);
+    }
+  };
+
+  const handleStartYubiKeyProvision = async () => {
+    if (!window.vault?.startYubiKeyProvision) {
+      setError('In-app YubiKey setup is unavailable.');
+      return;
+    }
+    setError('');
+    setProvisionInput('');
+    setProvisionCompletedSteps([]);
+    setProvisionEvent({ type: 'status', message: 'Starting YubiKey PQ key setup…' });
+    setProvisionActive(true);
+    const res = await window.vault.startYubiKeyProvision({
+      name: `${targetAlias.trim() || 'Void'} PQ`,
+    });
+    if (!res.ok) {
+      setProvisionActive(false);
+      setProvisionEvent({
+        type: 'error',
+        message: res.error || 'Could not start YubiKey setup.',
+      });
+    }
+  };
+
+  const handleProvisionRespond = async (value: string) => {
+    if (!window.vault?.respondYubiKeyProvision) return;
+    const stepLabel =
+      provisionEvent?.type === 'prompt-pin'
+        ? 'PIV PIN submitted'
+        : provisionEvent?.type === 'prompt-puk'
+          ? 'Factory PUK submitted'
+          : provisionEvent?.type === 'prompt-new-pin'
+            ? 'New PIN submitted'
+            : provisionEvent?.type === 'prompt-repeat-pin'
+              ? 'New PIN confirmed'
+              : null;
+    if (stepLabel) {
+      setProvisionCompletedSteps((prev) =>
+        prev.includes(stepLabel) ? prev : [...prev, stepLabel]
+      );
+    }
+    await window.vault.respondYubiKeyProvision(value);
+    setProvisionInput('');
+    setProvisionEvent({ type: 'status', message: 'Waiting for YubiKey…' });
+  };
+
+  const handleCancelProvision = async () => {
+    await window.vault?.cancelYubiKeyProvision?.();
+    setProvisionActive(false);
+    setProvisionInput('');
+    setProvisionCompletedSteps([]);
+  };
+
+  const handleTerminalFallback = async () => {
+    await window.vault?.launchYubiKeyTerminalFallback?.({
+      name: `${targetAlias.trim() || 'Void'} PQ`,
+    });
+    setInfoNotice(
+      'Opened Terminal fallback. Complete the YubiKey prompt there, then click Refresh here to detect your new slot.'
+    );
   };
 
   const handleAttachExistingIdentity = async () => {
@@ -304,12 +560,12 @@ export default function MigrationWizardModal({
       if (window.vault?.inspectIdentityToken) {
         const inspected = await window.vault.inspectIdentityToken(selected.token);
         if (!inspected.ok) {
-          releaseIdentityToken(selected.token);
+          releaseToken(selected.token);
           setError(inspected.error || 'Selected file is not a valid age identity file.');
           return;
         }
         if (identityFile?.token && identityFile.token !== selected.token) {
-          releaseIdentityToken(identityFile.token);
+          releaseToken(identityFile.token);
         }
         setIdentityFile({ token: selected.token, name: inspected.fileName || selected.name });
         if (inspected.derivedRecipients.length > 0) {
@@ -321,15 +577,10 @@ export default function MigrationWizardModal({
             return next;
           });
         }
-        setInfoNotice(
-          `Attached identity file "${inspected.fileName || selected.name}"` +
-            (inspected.derivedRecipients.length > 0
-              ? ` and added ${inspected.derivedRecipients.length} derived recipient(s).`
-              : '.')
-        );
+        setInfoNotice(`Attached identity file "${inspected.fileName || selected.name}".`);
       } else {
         if (identityFile?.token && identityFile.token !== selected.token) {
-          releaseIdentityToken(identityFile.token);
+          releaseToken(identityFile.token);
         }
         setIdentityFile({ token: selected.token, name: selected.name });
       }
@@ -341,41 +592,21 @@ export default function MigrationWizardModal({
     }
   };
 
-  const handleRemoveIdentityFile = () => {
-    if (identityFile?.token) {
-      releaseIdentityToken(identityFile.token);
-    }
-    setIdentityFile(null);
-    setPreflight(null);
-  };
-
-  useEffect(() => {
-    if (!open || !window.vault?.onMigrationProgress) {
-      return;
-    }
-    const unsub = window.vault.onMigrationProgress((p) => {
-      setProgress(p);
-    });
-    return () => {
-      unsub?.();
-    };
-  }, [open]);
-
   const parsedRecipients = parseRecipientLines(recipientsText);
+  const sameUsbLocation = Boolean(
+    setupMode === 'yubikey' &&
+      primaryKeyMeta?.locationKey &&
+      recoveryKeyMeta?.locationKey &&
+      primaryKeyMeta.locationKey === recoveryKeyMeta.locationKey
+  );
 
-  const handleBrowseTarget = async () => {
-    if (!window.windowControl?.selectDirectory) {
+  const handleRunPreflight = useCallback(async () => {
+    if (!window.vault?.runMigrationPreflight || !sourceVaultId || !targetPath.trim()) {
       return;
     }
-    const dir = await window.windowControl.selectDirectory();
-    if (dir) {
-      setTargetPath(dir);
-    }
-  };
-
-  const handleRunPreflight = async () => {
-    if (!window.vault?.runMigrationPreflight) {
-      setError('Migration pre-flight service is unavailable.');
+    const recipients = parseRecipientLines(recipientsText);
+    if (recipients.length === 0) {
+      setPreflight(null);
       return;
     }
     setPreflightLoading(true);
@@ -386,7 +617,7 @@ export default function MigrationWizardModal({
         targetPath: targetPath.trim(),
         targetKind,
         vcs,
-        recipients: parsedRecipients,
+        recipients,
         hasBackupRecipientConfirmed: backupConfirmed,
         ...(identityFile?.token ? { identityFileToken: identityFile.token } : {}),
       });
@@ -395,6 +626,27 @@ export default function MigrationWizardModal({
       setError(err?.message || 'Failed to run migration pre-flight check.');
     } finally {
       setPreflightLoading(false);
+    }
+  }, [sourceVaultId, targetPath, targetKind, vcs, recipientsText, backupConfirmed, identityFile]);
+
+  // Automatically re-run pre-flight in Step 2 whenever key setup inputs change.
+  useEffect(() => {
+    if (!open || step !== 1 || parsedRecipients.length === 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void handleRunPreflight();
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [open, step, recipientsText, identityFile, backupConfirmed, sourceVaultId, targetPath, targetKind, vcs]);
+
+  const handleBrowseTarget = async () => {
+    if (!window.windowControl?.selectDirectory) {
+      return;
+    }
+    const dir = await window.windowControl.selectDirectory();
+    if (dir) {
+      setTargetPath(dir);
     }
   };
 
@@ -425,9 +677,11 @@ export default function MigrationWizardModal({
         recipients: parsedRecipients,
         hasBackupRecipientConfirmed: backupConfirmed,
         ...(identityFile?.token ? { identityFileToken: identityFile.token } : {}),
+        ...(setupMode === 'yubikey' && yubiKeyIdentity?.token
+          ? { postMigrationIdentityFileToken: yubiKeyIdentity.token }
+          : {}),
       });
       if (response.result.ok && !response.result.cancelled) {
-        // Token has been promoted and released by main process on successful migration.
         setIdentityFile(null);
       }
       setResult(response.result);
@@ -454,8 +708,23 @@ export default function MigrationWizardModal({
   };
 
   const handleCancelMigration = async () => {
-    if (window.vault?.cancelMigration) {
-      await window.vault.cancelMigration();
+    await window.vault?.cancelMigration?.();
+  };
+
+  const handleTestYubiKeyUnlock = async () => {
+    if (!createdVault || !window.vault?.testUnlock) return;
+    setUnlockTestBusy(true);
+    setUnlockTestResult(null);
+    try {
+      const res = await window.vault.testUnlock(createdVault.id);
+      setUnlockTestResult(res);
+    } catch (err: any) {
+      setUnlockTestResult({
+        ok: false,
+        error: err?.message || 'YubiKey unlock test failed.',
+      });
+    } finally {
+      setUnlockTestBusy(false);
     }
   };
 
@@ -466,9 +735,7 @@ export default function MigrationWizardModal({
     }
     setSwitching(true);
     try {
-      if (window.vault?.setDefaultVault) {
-        await window.vault.setDefaultVault(createdVault.id);
-      }
+      await window.vault?.setDefaultVault?.(createdVault.id);
       await onComplete?.(createdVault.id, true);
       onClose();
     } catch (err: any) {
@@ -477,6 +744,26 @@ export default function MigrationWizardModal({
       setSwitching(false);
     }
   };
+
+  const pqSlots = (yubiKeyList?.slots || []).filter((s) => s.isPostQuantum);
+  const classicalOnlySlots = (yubiKeyList?.slots || []).filter((s) => !s.isPostQuantum);
+  const yubikeyStepComplete = Boolean(yubiKeyRecipient && yubiKeyIdentity);
+  const canStartMigration = Boolean(
+    preflight?.ok && (setupMode === 'software' || yubikeyStepComplete || advancedOpen)
+  );
+
+  // Reset and tick elapsed timer while migrating so large files visibly show activity.
+  useEffect(() => {
+    if (!open || step !== 2 || !isMigrating) {
+      setPhaseElapsedSec(0);
+      return;
+    }
+    setPhaseElapsedSec(0);
+    const id = setInterval(() => {
+      setPhaseElapsedSec((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [open, step, isMigrating, progress?.currentPath, progress?.phase]);
 
   const pct =
     progress && progress.total > 0
@@ -495,7 +782,7 @@ export default function MigrationWizardModal({
         Upgrade GPG Vault to Age PQ
       </DialogTitle>
 
-      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2.5, pt: 1 }}>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
         <Stepper activeStep={step} alternativeLabel>
           {STEPS.map((label) => (
             <Step key={label}>
@@ -510,27 +797,94 @@ export default function MigrationWizardModal({
           </Alert>
         )}
 
-        {/* STEP 1: Source & Target */}
+        {/* STEP 1: Setup Mode & Target Vault */}
         {step === 0 && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Box>
+              <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
+                How do you want to unlock your vault?
+              </Typography>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+                <Box
+                  role="button"
+                  tabIndex={0}
+                  data-testid="setup-mode-yubikey"
+                  aria-pressed={setupMode === 'yubikey'}
+                  onClick={() => setSetupMode('yubikey')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSetupMode('yubikey');
+                    }
+                  }}
+                  sx={{
+                    p: 1.5,
+                    borderRadius: '12px',
+                    cursor: 'pointer',
+                    border:
+                      setupMode === 'yubikey'
+                        ? '2px solid var(--color-primary)'
+                        : '1px solid var(--color-surface-variant)',
+                    backgroundColor:
+                      setupMode === 'yubikey' ? 'rgba(103, 80, 164, 0.06)' : 'transparent',
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.5 }}>
+                    <SecurityIcon fontSize="small" color={setupMode === 'yubikey' ? 'primary' : 'inherit'} />
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      With YubiKey
+                    </Typography>
+                    <Chip size="small" color="primary" label="Recommended" sx={{ height: 18, fontSize: '0.65rem' }} />
+                  </Box>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block', lineHeight: 1.4 }}>
+                    Daily unlocks require your physical YubiKey (<code>age1tagpq1...</code>). Two offline PQ recovery keys live on separate USB drives — zero private keys left on this PC.
+                  </Typography>
+                </Box>
+
+                <Box
+                  role="button"
+                  tabIndex={0}
+                  data-testid="setup-mode-software"
+                  aria-pressed={setupMode === 'software'}
+                  onClick={() => setSetupMode('software')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSetupMode('software');
+                    }
+                  }}
+                  sx={{
+                    p: 1.5,
+                    borderRadius: '12px',
+                    cursor: 'pointer',
+                    border:
+                      setupMode === 'software'
+                        ? '2px solid var(--color-primary)'
+                        : '1px solid var(--color-surface-variant)',
+                    backgroundColor:
+                      setupMode === 'software' ? 'rgba(103, 80, 164, 0.06)' : 'transparent',
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.5 }}>
+                    <ComputerIcon fontSize="small" color={setupMode === 'software' ? 'primary' : 'inherit'} />
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      Without YubiKey
+                    </Typography>
+                  </Box>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', display: 'block', lineHeight: 1.4 }}>
+                    Saves a hybrid PQ key (<code>age1pq1...</code>) on this PC plus an offline recovery key on a USB drive or safe. Best if you don&apos;t have a YubiKey.
+                  </Typography>
+                </Box>
+              </Box>
+            </Box>
+
             <Alert
               severity="success"
               icon={<CheckCircleIcon fontSize="small" />}
               data-testid="migration-safety-explainer"
             >
-              <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.25 }}>
-                Before you start — What happens to your data
-              </Typography>
-              <Typography variant="caption" component="ul" sx={{ m: 0, pl: 2, lineHeight: 1.5 }}>
-                <li>
-                  <strong>Your passwords are never deleted or overwritten:</strong> Void copies and re-encrypts into a brand-new empty folder; your existing GPG/gopass vault stays completely untouched (and preserved read-only inside Void).
-                </li>
-                <li>
-                  <strong>Your YubiKey &amp; GPG keys are never touched:</strong> Void never writes to, resets, or alters your YubiKey OpenPGP setup.
-                </li>
-                <li>
-                  <strong>Cancel anytime:</strong> Migration stages in RAM and a temporary folder that is discarded cleanly if cancelled or interrupted.
-                </li>
+              <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.45 }}>
+                <strong>100% Non-Destructive:</strong> Your existing GPG/gopass vault is <strong>never deleted or overwritten</strong> (kept read-only in Void), and your YubiKey OpenPGP setup is <strong>never touched</strong>.
               </Typography>
             </Alert>
 
@@ -539,10 +893,72 @@ export default function MigrationWizardModal({
               icon={<ShieldIcon fontSize="small" />}
               data-testid="hndl-explanation"
             >
-              <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.5 }}>
+              <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.45 }}>
                 <strong>Why a fresh repository?</strong> {HNDL_EXPLANATION}
               </Typography>
             </Alert>
+
+            {capabilities && (ageNeedsUpgradeForMode || (setupMode === 'yubikey' && !yubikeyPluginInstalled)) && (
+              <Alert
+                severity="warning"
+                action={
+                  <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {ageNeedsUpgradeForMode && (
+                      <Button
+                        size="small"
+                        color="inherit"
+                        variant="outlined"
+                        disabled={installingTool !== null}
+                        startIcon={installingTool === 'age' ? <CircularProgress size={14} /> : <DownloadIcon fontSize="small" />}
+                        onClick={() => handleInstallTool('age', AGE_RELEASES_URL)}
+                        sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      >
+                        {capabilities.ageAvailable ? 'Upgrade age' : 'Install age'}
+                      </Button>
+                    )}
+                    {setupMode === 'yubikey' && !yubikeyPluginInstalled && (
+                      <Button
+                        size="small"
+                        color="inherit"
+                        variant="outlined"
+                        disabled={installingTool !== null}
+                        startIcon={
+                          installingTool === 'age-plugin-yubikey' ? (
+                            <CircularProgress size={14} />
+                          ) : (
+                            <DownloadIcon fontSize="small" />
+                          )
+                        }
+                        onClick={() =>
+                          handleInstallTool('age-plugin-yubikey', PLUGIN_FALLBACK_URLS['age-plugin-yubikey'])
+                        }
+                        sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      >
+                        Install age-plugin-yubikey
+                      </Button>
+                    )}
+                    <Button
+                      size="small"
+                      color="inherit"
+                      disabled={refreshingCapabilities || installingTool !== null}
+                      startIcon={refreshingCapabilities ? <CircularProgress size={14} /> : <RefreshIcon fontSize="small" />}
+                      onClick={() => void loadCapabilities()}
+                      sx={{ textTransform: 'none' }}
+                    >
+                      Refresh
+                    </Button>
+                  </Box>
+                }
+              >
+                <Typography variant="caption">
+                  {ageNeedsUpgradeForMode
+                    ? capabilities.ageAvailable
+                      ? `age${capabilities.ageVersion ? ` v${capabilities.ageVersion}` : ''} needs an upgrade to v1.4+ for full hybrid PQ (age1pq1... & age1tagpq1...) support.`
+                      : 'age v1.4+ is required to migrate to an Age PQ vault.'
+                    : 'Install age-plugin-yubikey so Void can connect your YubiKey.'}
+                </Typography>
+              </Alert>
+            )}
 
             <TextField
               select
@@ -564,64 +980,6 @@ export default function MigrationWizardModal({
                 ))
               )}
             </TextField>
-
-            {capabilities && (!capabilities.ageAvailable || !capabilities.ageSupportsPQ) && (
-              <Alert
-                severity="warning"
-                action={
-                  <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
-                    <Button
-                      size="small"
-                      color="inherit"
-                      variant="outlined"
-                      disabled={installingTool !== null}
-                      startIcon={
-                        installingTool === 'age' ? (
-                          <CircularProgress size={14} />
-                        ) : (
-                          <DownloadIcon fontSize="small" />
-                        )
-                      }
-                      onClick={() => handleInstallTool('age', AGE_RELEASES_URL)}
-                      sx={{ textTransform: 'none', borderRadius: '8px' }}
-                    >
-                      {capabilities.ageAvailable ? 'Upgrade age' : 'Install age'}
-                    </Button>
-                    <Button
-                      size="small"
-                      color="inherit"
-                      disabled={refreshingCapabilities || installingTool !== null}
-                      startIcon={
-                        refreshingCapabilities ? (
-                          <CircularProgress size={14} />
-                        ) : (
-                          <RefreshIcon fontSize="small" />
-                        )
-                      }
-                      onClick={() => void loadCapabilities()}
-                      sx={{ textTransform: 'none' }}
-                    >
-                      Refresh
-                    </Button>
-                    <Button
-                      size="small"
-                      color="inherit"
-                      endIcon={<OpenInNewIcon fontSize="small" />}
-                      onClick={() => window.windowControl?.openExternal(AGE_RELEASES_URL)}
-                      sx={{ textTransform: 'none' }}
-                    >
-                      Download Page
-                    </Button>
-                  </Box>
-                }
-              >
-                <Typography variant="caption">
-                  {capabilities.ageAvailable
-                    ? `age${capabilities.ageVersion ? ` v${capabilities.ageVersion}` : ''} does not support post-quantum (age1pq1...) keys. Upgrade to age v1.3+.`
-                    : 'age is required to migrate to an Age PQ vault.'}
-                </Typography>
-              </Alert>
-            )}
 
             <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
               <TextField
@@ -665,13 +1023,7 @@ export default function MigrationWizardModal({
                       size="small"
                       variant="text"
                       disabled={installingTool !== null}
-                      startIcon={
-                        installingTool === 'jj' ? (
-                          <CircularProgress size={12} />
-                        ) : (
-                          <DownloadIcon fontSize="small" />
-                        )
-                      }
+                      startIcon={installingTool === 'jj' ? <CircularProgress size={12} /> : <DownloadIcon fontSize="small" />}
                       onClick={() => handleInstallTool('jj', JJ_RELEASES_URL)}
                       sx={{ textTransform: 'none', py: 0, px: 0.5, fontSize: '0.72rem' }}
                     >
@@ -722,290 +1074,561 @@ export default function MigrationWizardModal({
           </Box>
         )}
 
-        {/* STEP 2: Recipients & Pre-flight */}
+        {/* STEP 2: Guided Key Setup Checklist */}
         {step === 1 && (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Alert
-              severity="info"
-              icon={<ShieldIcon fontSize="small" />}
-              data-testid="age-keys-explainer"
-            >
-              <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.25 }}>
-                How Age keys work
-              </Typography>
-              <Typography variant="caption" component="ul" sx={{ m: 0, pl: 2, lineHeight: 1.5 }}>
-                <li>
-                  <strong>Recipients (<code>age1pq1...</code>)</strong> are public locks — safe to list here and store in Git/jj.
-                </li>
-                <li>
-                  <strong>Primary Identity File</strong> is your private key on this machine — Void uses it to verify SHA-256 parity during migration and unlock your vault afterward.
-                </li>
-                <li>
-                  <strong>Offline Recovery Key</strong> is a second backup key stored offline (USB/safe/paper) so you are never locked out.
-                </li>
-                <li>
-                  <strong>Hardware plugins are optional:</strong> you do not need YubiKey, FIDO2, or TPM plugins to upgrade.
-                </li>
-              </Typography>
-            </Alert>
-
-            {capabilities && (!capabilities.ageAvailable || !capabilities.ageSupportsPQ) && (
-              <Alert
-                severity="warning"
-                action={
-                  <Button
-                    size="small"
-                    color="inherit"
-                    variant="outlined"
-                    disabled={installingTool !== null}
-                    startIcon={
-                      installingTool === 'age' ? (
-                        <CircularProgress size={14} />
-                      ) : (
-                        <DownloadIcon fontSize="small" />
-                      )
-                    }
-                    onClick={() => handleInstallTool('age', AGE_RELEASES_URL)}
-                    sx={{ textTransform: 'none', borderRadius: '8px' }}
-                  >
-                    {capabilities.ageAvailable ? 'Upgrade age' : 'Install age'}
-                  </Button>
-                }
-              >
-                <Typography variant="caption">
-                  {capabilities.ageAvailable
-                    ? `age${capabilities.ageVersion ? ` v${capabilities.ageVersion}` : ''} needs an upgrade to v1.3+ for post-quantum (age1pq1...) key generation and migration.`
-                    : 'Install age v1.3+ first to enable one-click PQ key generation and migration.'}
-                </Typography>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            {infoNotice && (
+              <Alert severity="success" onClose={() => setInfoNotice('')} sx={{ py: 0.25 }}>
+                <Typography variant="caption">{infoNotice}</Typography>
               </Alert>
             )}
 
+            {/* CARD 1: Primary PQ Key (USB #1 or local) */}
             <Box
-              data-testid="one-click-key-setup"
+              data-testid="step-card-primary"
               sx={{
-                border: '1px solid var(--color-surface-variant)',
+                border: identityFile ? '1px solid rgba(46, 125, 50, 0.45)' : '1px solid var(--color-surface-variant)',
                 borderRadius: '12px',
                 p: 1.5,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 1.25,
-                backgroundColor: 'rgba(103, 80, 164, 0.025)',
+                gap: 1,
+                backgroundColor: identityFile ? 'rgba(46, 125, 50, 0.03)' : 'transparent',
               }}
             >
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                One-Click Key Setup
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                  {identityFile ? <CheckCircleIcon fontSize="small" color="success" /> : <UsbIcon fontSize="small" color="primary" />}
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    {setupMode === 'yubikey' ? '1. USB Drive #1 — Primary PQ Key' : '1. Primary PQ Key (This Machine)'}
+                  </Typography>
+                </Box>
+                {identityFile && (
+                  <Chip size="small" color="success" variant="outlined" label={identityFile.name} data-testid="attached-identity-chip" />
+                )}
+              </Box>
+              <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.45 }}>
+                {setupMode === 'yubikey'
+                  ? 'Insert USB Drive #1 and save your primary hybrid PQ key (age1pq1...) there. Leave it plugged in during Step 3 so Void can verify every migrated entry quickly — you will unplug it and store it offline in Step 4.'
+                  : 'Generate a hybrid Post-Quantum key (age1pq1...) on this machine. Void will use it to verify SHA-256 parity and unlock your vault.'}
               </Typography>
               <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                 <Button
                   size="small"
-                  variant="contained"
+                  variant={identityFile ? 'outlined' : 'contained'}
                   disabled={generatingKey !== null}
-                  startIcon={
-                    generatingKey === 'primary' ? (
-                      <CircularProgress size={14} color="inherit" />
-                    ) : (
-                      <KeyIcon fontSize="small" />
-                    )
-                  }
+                  startIcon={generatingKey === 'primary' ? <CircularProgress size={14} color="inherit" /> : <KeyIcon fontSize="small" />}
                   onClick={() => handleGenerateKey('primary')}
                   sx={{ textTransform: 'none', borderRadius: '8px' }}
                 >
-                  Generate Primary PQ Key
+                  {setupMode === 'yubikey' ? 'Generate Primary PQ Key on USB #1' : 'Generate Primary PQ Key'}
                 </Button>
+              </Box>
+            </Box>
+
+            {/* CARD 2: Offline Recovery Key (USB #2) */}
+            <Box
+              data-testid="step-card-recovery"
+              sx={{
+                border: recoveryKeyMeta ? '1px solid rgba(46, 125, 50, 0.45)' : '1px solid var(--color-surface-variant)',
+                borderRadius: '12px',
+                p: 1.5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1,
+                backgroundColor: recoveryKeyMeta ? 'rgba(46, 125, 50, 0.03)' : 'transparent',
+              }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                  {recoveryKeyMeta ? <CheckCircleIcon fontSize="small" color="success" /> : <ShieldIcon fontSize="small" color="primary" />}
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    {setupMode === 'yubikey' ? '2. USB Drive #2 — Offline Recovery Key' : '2. Offline Recovery Key (USB Drive / Safe)'}
+                  </Typography>
+                </Box>
+                {recoveryKeyMeta && (
+                  <Chip size="small" color="success" variant="outlined" label={recoveryKeyMeta.fileName} />
+                )}
+              </Box>
+              <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.45 }}>
+                {setupMode === 'yubikey'
+                  ? 'Insert a second, different USB drive and save your Offline Recovery Kit there. Void never stores this file in app config.'
+                  : 'Save a second backup key to a USB drive, safe, or printed copy so losing your computer never locks you out.'}
+              </Typography>
+              {sameUsbLocation && (
+                <Alert severity="warning" icon={<WarningIcon fontSize="small" />} data-testid="same-usb-warning" sx={{ py: 0.25 }}>
+                  <Typography variant="caption">
+                    This looks like the same drive/folder as USB #1. For best practice, copy your recovery kit onto a separate physical USB drive.
+                  </Typography>
+                </Alert>
+              )}
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                 <Button
                   size="small"
-                  variant="outlined"
+                  variant={recoveryKeyMeta ? 'outlined' : identityFile ? 'contained' : 'outlined'}
                   disabled={generatingKey !== null}
-                  startIcon={
-                    generatingKey === 'recovery' ? (
-                      <CircularProgress size={14} />
-                    ) : (
-                      <ShieldIcon fontSize="small" />
-                    )
-                  }
+                  startIcon={generatingKey === 'recovery' ? <CircularProgress size={14} /> : <ShieldIcon fontSize="small" />}
                   onClick={() => handleGenerateKey('recovery')}
                   sx={{ textTransform: 'none', borderRadius: '8px' }}
                 >
-                  Generate Offline Recovery Key
-                </Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  disabled={generatingKey !== null}
-                  startIcon={
-                    generatingKey === 'attach' ? (
-                      <CircularProgress size={14} />
-                    ) : (
-                      <UploadFileIcon fontSize="small" />
-                    )
-                  }
-                  onClick={handleAttachExistingIdentity}
-                  sx={{ textTransform: 'none', borderRadius: '8px' }}
-                >
-                  Attach Identity File
+                  {setupMode === 'yubikey' ? 'Generate Recovery Key on USB #2' : 'Generate Offline Recovery Key'}
                 </Button>
               </Box>
+            </Box>
 
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                {identityFile ? (
+            {/* CARD 3: YubiKey Setup (With-YubiKey Mode) */}
+            {setupMode === 'yubikey' && (
+              <Box
+                data-testid="step-card-yubikey"
+                sx={{
+                  border: yubikeyStepComplete
+                    ? '1px solid rgba(46, 125, 50, 0.45)'
+                    : '1px solid var(--color-surface-variant)',
+                  borderRadius: '12px',
+                  p: 1.5,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 1,
+                  backgroundColor: yubikeyStepComplete ? 'rgba(46, 125, 50, 0.03)' : 'transparent',
+                }}
+              >
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                    {yubikeyStepComplete ? (
+                      <CheckCircleIcon fontSize="small" color="success" />
+                    ) : (
+                      <SecurityIcon fontSize="small" color="primary" />
+                    )}
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      3. Connect Your YubiKey (age1tagpq1...)
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                    {yubikeyStepComplete && (
+                      <Chip size="small" color="success" variant="outlined" label="Connected" data-testid="yubikey-connected-chip" />
+                    )}
+                    <Button
+                      size="small"
+                      disabled={yubiKeyScanning || provisionActive}
+                      startIcon={yubiKeyScanning ? <CircularProgress size={12} /> : <RefreshIcon fontSize="small" />}
+                      onClick={() => void scanYubiKey()}
+                      sx={{ textTransform: 'none', minWidth: 'auto', px: 1 }}
+                    >
+                      Refresh
+                    </Button>
+                  </Box>
+                </Box>
+
+                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.45 }}>
+                  Plug in your YubiKey. Void sets up a hybrid PQ key on your YubiKey&apos;s PIV applet (completely separate from GPG/OpenPGP) — no terminal required.
+                </Typography>
+
+                {/* Inline invisible PTY prompt UI */}
+                {provisionEvent && !yubikeyStepComplete && (
+                  <Box
+                    data-testid="yubikey-provision-ui"
+                    sx={{
+                      border: '1px solid var(--color-surface-variant)',
+                      borderRadius: '10px',
+                      p: 1.25,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 1,
+                      backgroundColor: 'rgba(103, 80, 164, 0.04)',
+                    }}
+                  >
+                    {provisionCompletedSteps.length > 0 && (
+                      <Box
+                        data-testid="yubikey-provision-progress"
+                        sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}
+                      >
+                        {provisionCompletedSteps.map((stepLabel) => (
+                          <Box key={stepLabel} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <CheckCircleIcon sx={{ fontSize: 14 }} color="success" />
+                            <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                              {stepLabel}
+                            </Typography>
+                          </Box>
+                        ))}
+                      </Box>
+                    )}
+
+                    {provisionEvent.type === 'status' && (
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                        <CircularProgress size={16} />
+                        <Typography variant="caption">{provisionEvent.message}</Typography>
+                      </Box>
+                    )}
+
+                    {(provisionEvent.type === 'prompt-pin' ||
+                      provisionEvent.type === 'prompt-new-pin' ||
+                      provisionEvent.type === 'prompt-repeat-pin' ||
+                      provisionEvent.type === 'prompt-puk') && (
+                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                        <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                          {provisionEvent.message}
+                        </Typography>
+                        {provisionEvent.detail ? (
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.4 }}>
+                            {provisionEvent.detail}
+                          </Typography>
+                        ) : provisionEvent.type === 'prompt-pin' && provisionEvent.mentionsDefaultPin ? (
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                            Tip: A brand-new YubiKey PIV PIN defaults to <code>123456</code>.
+                          </Typography>
+                        ) : provisionEvent.type === 'prompt-puk' && provisionEvent.mentionsDefaultPuk ? (
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                            Tip: The factory default PIV PUK is <code>12345678</code>.
+                          </Typography>
+                        ) : null}
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                          <TextField
+                            size="small"
+                            type="password"
+                            autoFocus
+                            autoComplete="off"
+                            label={
+                              provisionEvent.type === 'prompt-new-pin'
+                                ? 'New PIV PIN'
+                                : provisionEvent.type === 'prompt-repeat-pin'
+                                  ? 'Confirm New PIN'
+                                  : provisionEvent.type === 'prompt-puk'
+                                    ? 'PUK'
+                                    : 'YubiKey PIV PIN'
+                            }
+                            value={provisionInput}
+                            onChange={(e) => setProvisionInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && provisionInput.length > 0) {
+                                void handleProvisionRespond(provisionInput);
+                              }
+                            }}
+                            sx={{ flex: 1 }}
+                          />
+                          <Button
+                            size="small"
+                            variant="contained"
+                            disabled={provisionInput.length === 0}
+                            onClick={() => void handleProvisionRespond(provisionInput)}
+                            sx={{ textTransform: 'none', borderRadius: '8px' }}
+                          >
+                            Continue
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="text"
+                            onClick={() => void handleCancelProvision()}
+                            sx={{ textTransform: 'none' }}
+                          >
+                            Cancel
+                          </Button>
+                        </Box>
+                      </Box>
+                    )}
+
+                    {provisionEvent.type === 'prompt-confirm' && (
+                      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+                        <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                          {provisionEvent.message}
+                        </Typography>
+                        <Box sx={{ display: 'flex', gap: 0.75 }}>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            onClick={() => void handleProvisionRespond('y')}
+                            sx={{ textTransform: 'none' }}
+                          >
+                            Yes
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            onClick={() => void handleProvisionRespond('n')}
+                            sx={{ textTransform: 'none' }}
+                          >
+                            No
+                          </Button>
+                        </Box>
+                      </Box>
+                    )}
+
+                    {provisionEvent.type === 'prompt-touch' && (
+                      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                          <TouchAppIcon color="primary" />
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            {provisionEvent.message}
+                          </Typography>
+                        </Box>
+                        <Button size="small" variant="text" onClick={() => void handleCancelProvision()} sx={{ textTransform: 'none' }}>
+                          Cancel
+                        </Button>
+                      </Box>
+                    )}
+
+                    {provisionEvent.type === 'error' && (
+                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                        <Alert severity="error" sx={{ py: 0.25 }}>
+                          <Typography variant="caption">{provisionEvent.message}</Typography>
+                        </Alert>
+                        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            onClick={() => void handleStartYubiKeyProvision()}
+                            sx={{ textTransform: 'none', borderRadius: '8px' }}
+                          >
+                            Retry In-App Setup
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<TerminalIcon fontSize="small" />}
+                            onClick={() => void handleTerminalFallback()}
+                            sx={{ textTransform: 'none', borderRadius: '8px' }}
+                          >
+                            Run in Terminal instead (Fallback)
+                          </Button>
+                        </Box>
+                      </Box>
+                    )}
+                  </Box>
+                )}
+
+                {!provisionActive && !yubikeyStepComplete && (
+                  <>
+                    {yubiKeyList && !yubiKeyList.available && (
+                      <Alert
+                        severity="warning"
+                        action={
+                          <Button
+                            size="small"
+                            color="inherit"
+                            variant="outlined"
+                            disabled={installingTool !== null}
+                            onClick={() =>
+                              handleInstallTool('age-plugin-yubikey', PLUGIN_FALLBACK_URLS['age-plugin-yubikey'])
+                            }
+                            sx={{ textTransform: 'none', borderRadius: '8px' }}
+                          >
+                            Install age-plugin-yubikey
+                          </Button>
+                        }
+                        sx={{ py: 0.25 }}
+                      >
+                        <Typography variant="caption">
+                          age-plugin-yubikey is required to connect your YubiKey.
+                        </Typography>
+                      </Alert>
+                    )}
+
+                    {pqSlots.length > 0 && (
+                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                        <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                          Existing YubiKey PQ slot(s) found:
+                        </Typography>
+                        {pqSlots.map((slot) => (
+                          <Box
+                            key={`${slot.serial}-${slot.slot}-${slot.recipient}`}
+                            sx={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 1,
+                              p: 1,
+                              borderRadius: '8px',
+                              border: '1px solid var(--color-surface-variant)',
+                            }}
+                          >
+                            <Box sx={{ minWidth: 0 }}>
+                              <Typography variant="caption" sx={{ fontWeight: 600, display: 'block' }}>
+                                {slot.name || `Slot ${slot.slot}`} · Serial {slot.serial}
+                              </Typography>
+                              <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--color-outline)' }}>
+                                {slot.recipient.slice(0, 28)}… · PIN: {slot.pinPolicy || 'once'} · Touch: {slot.touchPolicy || 'always'}
+                              </Typography>
+                            </Box>
+                            <Button
+                              size="small"
+                              variant="contained"
+                              disabled={yubiKeyBusy}
+                              onClick={() => void handleUseExistingYubiKeySlot(slot)}
+                              sx={{ textTransform: 'none', borderRadius: '8px', whiteSpace: 'nowrap' }}
+                            >
+                              Use Existing YubiKey PQ Key
+                            </Button>
+                          </Box>
+                        ))}
+                      </Box>
+                    )}
+
+                    {classicalOnlySlots.length > 0 && pqSlots.length === 0 && (
+                      <Alert severity="warning" sx={{ py: 0.25 }}>
+                        <Typography variant="caption">
+                          Only classical YubiKey slot(s) (<code>age1yubikey1...</code> / <code>age1tag1...</code>) were found. Adding a classical key weakens Post-Quantum protection — create a fresh hybrid PQ (<code>age1tagpq1...</code>) slot below instead.
+                        </Typography>
+                      </Alert>
+                    )}
+
+                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                      <Button
+                        size="small"
+                        variant={pqSlots.length > 0 ? 'outlined' : 'contained'}
+                        disabled={yubiKeyBusy || (yubiKeyList !== null && !yubiKeyList.available)}
+                        startIcon={<SecurityIcon fontSize="small" />}
+                        onClick={() => void handleStartYubiKeyProvision()}
+                        sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      >
+                        Set Up YubiKey PQ Key
+                      </Button>
+                    </Box>
+                  </>
+                )}
+
+                <Typography variant="caption" sx={{ color: 'var(--color-outline)', fontSize: '0.7rem', lineHeight: 1.35 }}>
+                  Note: Current YubiKey silicon lacks native ML-KEM, so <code>age1tagpq1...</code> stores its ML-KEM seed PIN-protected on the YubiKey — still far safer than leaving a plaintext key on your PC.
+                </Typography>
+              </Box>
+            )}
+
+            {/* Automatic Pre-flight Status */}
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                {preflightLoading && <CircularProgress size={14} />}
+                {preflight && (
                   <Chip
                     size="small"
-                    color="success"
-                    variant="outlined"
-                    data-testid="attached-identity-chip"
-                    label={`Primary identity: ${identityFile.name}`}
-                    onDelete={handleRemoveIdentityFile}
+                    data-testid="preflight-status-badge"
+                    color={preflight.ok ? 'success' : 'error'}
+                    label={preflight.ok ? 'Ready to Migrate' : 'Action Required'}
                   />
-                ) : (
-                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                    No primary identity file attached yet — generate one above or attach an existing key file.
+                )}
+                {!preflight && !preflightLoading && (
+                  <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
+                    Complete the steps above to run automatic pre-flight verification.
                   </Typography>
                 )}
               </Box>
-
-              {infoNotice && (
-                <Alert severity="success" onClose={() => setInfoNotice('')} sx={{ py: 0.25 }}>
-                  <Typography variant="caption">{infoNotice}</Typography>
-                </Alert>
-              )}
-
-              {recoveryNotice && (
-                <Alert
-                  severity="warning"
-                  icon={<WarningIcon fontSize="small" />}
-                  data-testid="recovery-key-notice"
-                  onClose={() => setRecoveryNotice('')}
-                  sx={{ py: 0.25 }}
-                >
-                  <Typography variant="caption">{recoveryNotice}</Typography>
-                </Alert>
-              )}
-            </Box>
-
-            <TextField
-              multiline
-              minRows={3}
-              fullWidth
-              size="small"
-              label="Target age Recipients (one per line)"
-              placeholder={'age1pq1... # Primary PQ key\nage1pq1... # Offline recovery key'}
-              value={recipientsText}
-              onChange={(e) => {
-                setRecipientsText(e.target.value);
-                setPreflight(null);
-              }}
-              InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '0.8rem' } }}
-              helperText="Strongly recommended: add at least 2 recipients (primary + offline recovery) to prevent permanent lockout."
-            />
-
-            {parsedRecipients.length === 1 && (
-              <Alert severity="warning" icon={<WarningIcon fontSize="small" />}>
-                <FormControlLabel
-                  control={
-                    <Checkbox
-                      size="small"
-                      checked={backupConfirmed}
-                      onChange={(e) => {
-                        setBackupConfirmed(e.target.checked);
-                        setPreflight(null);
-                      }}
-                    />
-                  }
-                  label={
-                    <Typography variant="caption">
-                      I understand single-key lockout risk and confirm I have an offline backup/recovery key.
-                    </Typography>
-                  }
-                />
-              </Alert>
-            )}
-
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Button
-                variant="outlined"
-                onClick={handleRunPreflight}
-                disabled={preflightLoading || parsedRecipients.length === 0}
-                sx={{ textTransform: 'none', borderRadius: '8px' }}
-              >
-                {preflightLoading ? 'Checking...' : 'Run Pre-flight Check'}
-              </Button>
-              {preflight && (
-                <Chip
+              {parsedRecipients.length > 0 && (
+                <Button
                   size="small"
-                  data-testid="preflight-status-badge"
-                  color={preflight.ok ? 'success' : 'error'}
-                  label={preflight.ok ? 'Ready to Migrate' : 'Action Required'}
-                />
+                  onClick={() => void handleRunPreflight()}
+                  disabled={preflightLoading}
+                  sx={{ textTransform: 'none' }}
+                >
+                  Re-check
+                </Button>
               )}
             </Box>
 
             {preflight && (
               <Box
                 data-testid="preflight-checks"
-                sx={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 1,
-                  border: '1px solid var(--color-surface-variant)',
-                  borderRadius: '12px',
-                  p: 1.5,
-                }}
+                sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}
               >
-                {preflight.checks.map((check) => {
-                  const toolId = check.actionToolId as InstallableToolId | undefined;
-                  const fallbackUrl =
-                    toolId === 'age'
-                      ? AGE_RELEASES_URL
-                      : toolId === 'jj'
-                        ? JJ_RELEASES_URL
-                        : toolId
-                          ? PLUGIN_FALLBACK_URLS[toolId] || AGE_RELEASES_URL
-                          : AGE_RELEASES_URL;
-                  return (
-                    <Alert
-                      key={check.id}
-                      severity={
-                        check.severity === 'fail'
-                          ? 'error'
-                          : check.severity === 'warn'
-                            ? 'warning'
-                            : check.severity === 'pass'
-                              ? 'success'
-                              : 'info'
-                      }
-                      action={
-                        check.severity === 'fail' && toolId ? (
-                          <Button
-                            size="small"
-                            color="inherit"
-                            variant="outlined"
-                            disabled={installingTool !== null}
-                            startIcon={
-                              installingTool === toolId ? (
-                                <CircularProgress size={14} />
-                              ) : (
-                                <DownloadIcon fontSize="small" />
-                              )
-                            }
-                            onClick={() => handleInstallTool(toolId, fallbackUrl)}
-                            sx={{ textTransform: 'none', borderRadius: '8px', whiteSpace: 'nowrap' }}
-                          >
-                            {toolId === 'age' && capabilities?.ageAvailable
-                              ? 'Upgrade age'
-                              : `Install ${toolId}`}
-                          </Button>
-                        ) : undefined
-                      }
-                      sx={{ py: 0.25 }}
-                    >
-                      <Typography variant="caption" sx={{ display: 'block', fontWeight: 500 }}>
-                        {check.message}
-                      </Typography>
-                    </Alert>
-                  );
-                })}
+                {preflight.checks
+                  .filter((c) => c.severity !== 'pass')
+                  .map((check) => {
+                    const toolId = check.actionToolId as InstallableToolId | undefined;
+                    const fallbackUrl =
+                      toolId === 'age'
+                        ? AGE_RELEASES_URL
+                        : toolId === 'jj'
+                          ? JJ_RELEASES_URL
+                          : toolId
+                            ? PLUGIN_FALLBACK_URLS[toolId] || AGE_RELEASES_URL
+                            : AGE_RELEASES_URL;
+                    return (
+                      <Alert
+                        key={check.id}
+                        severity={check.severity === 'fail' ? 'error' : 'warning'}
+                        action={
+                          check.severity === 'fail' && toolId ? (
+                            <Button
+                              size="small"
+                              color="inherit"
+                              variant="outlined"
+                              disabled={installingTool !== null}
+                              onClick={() => handleInstallTool(toolId, fallbackUrl)}
+                              sx={{ textTransform: 'none', borderRadius: '8px', whiteSpace: 'nowrap' }}
+                            >
+                              {toolId === 'age' && capabilities?.ageAvailable
+                                ? 'Upgrade age'
+                                : `Install ${toolId}`}
+                            </Button>
+                          ) : undefined
+                        }
+                        sx={{ py: 0.25 }}
+                      >
+                        <Typography variant="caption">{check.message}</Typography>
+                      </Alert>
+                    );
+                  })}
               </Box>
             )}
+
+            {/* Collapsed Advanced Drawer */}
+            <Accordion
+              expanded={advancedOpen}
+              onChange={(_, expanded) => setAdvancedOpen(expanded)}
+              variant="outlined"
+              sx={{ borderRadius: '10px !important', '&:before': { display: 'none' } }}
+            >
+              <AccordionSummary expandIcon={<ExpandMoreIcon fontSize="small" />}>
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                  Advanced: Edit raw recipients / attach existing key file
+                </Typography>
+              </AccordionSummary>
+              <AccordionDetails sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                <Box sx={{ display: 'flex', gap: 1 }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    disabled={generatingKey !== null}
+                    startIcon={<UploadFileIcon fontSize="small" />}
+                    onClick={handleAttachExistingIdentity}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    Attach Existing Identity File
+                  </Button>
+                </Box>
+                <TextField
+                  multiline
+                  minRows={3}
+                  fullWidth
+                  size="small"
+                  label="Target age Recipients (one per line)"
+                  placeholder={'age1pq1... # Primary PQ key\nage1pq1... # Offline recovery key\nage1tagpq1... # YubiKey PQ'}
+                  value={recipientsText}
+                  onChange={(e) => {
+                    setRecipientsText(e.target.value);
+                    setPreflight(null);
+                  }}
+                  InputProps={{ sx: { fontFamily: 'var(--font-mono)', fontSize: '0.78rem' } }}
+                />
+                {parsedRecipients.length === 1 && (
+                  <Alert severity="warning" icon={<WarningIcon fontSize="small" />} sx={{ py: 0.25 }}>
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={backupConfirmed}
+                          onChange={(e) => {
+                            setBackupConfirmed(e.target.checked);
+                            setPreflight(null);
+                          }}
+                        />
+                      }
+                      label={
+                        <Typography variant="caption">
+                          I understand single-key lockout risk and confirm I have an offline backup/recovery key.
+                        </Typography>
+                      }
+                    />
+                  </Alert>
+                )}
+              </AccordionDetails>
+            </Accordion>
           </Box>
         )}
 
@@ -1015,11 +1638,14 @@ export default function MigrationWizardModal({
             data-testid="migration-progress-step"
             sx={{ display: 'flex', flexDirection: 'column', gap: 2, py: 2 }}
           >
-            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-              {progress?.status === 'verifying'
-                ? 'Verifying SHA-256 content parity...'
-                : 'Migrating and re-encrypting entries strictly in RAM...'}
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <CircularProgress size={16} />
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                {progress?.status === 'verifying'
+                  ? 'Verifying SHA-256 content parity...'
+                  : 'Migrating and re-encrypting entries strictly in RAM...'}
+              </Typography>
+            </Box>
             <LinearProgress variant="determinate" value={pct} sx={{ borderRadius: 4, height: 8 }} />
             <Box sx={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
               <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
@@ -1029,10 +1655,24 @@ export default function MigrationWizardModal({
                 Binary: {progress?.binaryEntries ?? 0} · Failed: {progress?.failed ?? 0}
               </Typography>
             </Box>
-            {progress?.currentPath && (
-              <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', color: 'var(--color-on-surface-variant)' }}>
-                Current: {progress.currentPath}
-              </Typography>
+            {(progress?.currentPath || progress?.phase) && (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                {progress?.currentPath && (
+                  <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', color: 'var(--color-on-surface-variant)' }}>
+                    Current: {progress.currentPath}
+                  </Typography>
+                )}
+                {progress?.phase && (
+                  <Typography
+                    variant="caption"
+                    data-testid="migration-phase-label"
+                    sx={{ color: 'var(--color-outline)' }}
+                  >
+                    {progress.phase}
+                    {phaseElapsedSec >= 2 ? ` (${phaseElapsedSec}s)` : ''}
+                  </Typography>
+                )}
+              </Box>
             )}
             <Alert severity="info">
               Your original GPG vault remains completely untouched and read-only during migration.
@@ -1040,11 +1680,11 @@ export default function MigrationWizardModal({
           </Box>
         )}
 
-        {/* STEP 4: Summary */}
+        {/* STEP 4: Summary & Lock It Down */}
         {step === 3 && result && (
           <Box
             data-testid="migration-summary-step"
-            sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}
+            sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}
           >
             {result.cancelled ? (
               <Alert severity="warning">
@@ -1066,23 +1706,83 @@ export default function MigrationWizardModal({
               </Alert>
             )}
 
+            {result.verifiedParity && setupMode === 'yubikey' && yubiKeyIdentity && createdVault && (
+              <Box
+                data-testid="yubikey-verify-card"
+                sx={{
+                  border: unlockTestResult?.ok
+                    ? '1px solid rgba(46, 125, 50, 0.5)'
+                    : '1px solid var(--color-surface-variant)',
+                  borderRadius: '12px',
+                  p: 1.5,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 1,
+                }}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  Verify Your YubiKey Unlock Before Unplugging USBs
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                  Your new vault&apos;s daily unlock identity is bound to <strong>{yubiKeyIdentity.name}</strong> (your YubiKey) — not USB #1. Run a quick test to verify PIN + touch decryption right now.
+                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Button
+                    size="small"
+                    variant={unlockTestResult?.ok ? 'outlined' : 'contained'}
+                    disabled={unlockTestBusy}
+                    startIcon={unlockTestBusy ? <CircularProgress size={14} color="inherit" /> : <TouchAppIcon fontSize="small" />}
+                    onClick={() => void handleTestYubiKeyUnlock()}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {unlockTestBusy ? 'Waiting for YubiKey…' : 'Test YubiKey Unlock'}
+                  </Button>
+                  {unlockTestResult?.ok && (
+                    <Chip
+                      size="small"
+                      color="success"
+                      data-testid="yubikey-unlock-verified-chip"
+                      icon={<CheckCircleIcon fontSize="small" />}
+                      label="YubiKey unlock verified!"
+                    />
+                  )}
+                </Box>
+                {unlockTestResult && !unlockTestResult.ok && (
+                  <Alert severity="error" sx={{ py: 0.25 }}>
+                    <Typography variant="caption">{unlockTestResult.error || 'YubiKey unlock failed.'}</Typography>
+                  </Alert>
+                )}
+              </Box>
+            )}
+
+            {result.verifiedParity && setupMode === 'yubikey' && (
+              <Alert severity="info" icon={<UsbIcon fontSize="small" />} data-testid="usb-eject-checklist">
+                <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.25 }}>
+                  Before you finish — Lock It Down
+                </Typography>
+                <Typography variant="caption" component="ul" sx={{ m: 0, pl: 2, lineHeight: 1.5 }}>
+                  <li>Safely eject <strong>USB Drive #1</strong> and store it offline.</li>
+                  <li>Safely eject <strong>USB Drive #2</strong> and store it in a separate physical location.</li>
+                  <li>From now on, Void only needs your YubiKey to unlock daily!</li>
+                </Typography>
+              </Alert>
+            )}
+
             {result.sourceDigest && (
               <Box
                 sx={{
                   border: '1px solid var(--color-surface-variant)',
                   borderRadius: '10px',
-                  p: 1.5,
+                  p: 1.25,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 0.5,
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '0.72rem',
                 }}
               >
-                <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all', fontSize: '0.68rem' }}>
                   Source SHA-256: {result.sourceDigest}
                 </Typography>
-                <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all', fontSize: '0.68rem' }}>
                   Target SHA-256: {result.targetDigest}
                 </Typography>
               </Box>
@@ -1129,7 +1829,7 @@ export default function MigrationWizardModal({
             </Button>
             <Button
               variant="contained"
-              disabled={!preflight?.ok}
+              disabled={!canStartMigration}
               onClick={handleStartMigration}
             >
               Start Migration

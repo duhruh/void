@@ -630,7 +630,7 @@ describe('migrationWizard', () => {
       });
       expect(interactive.ok).toBe(false);
       expect(interactive.checks.find((c) => c.id === 'decryption-identity')?.message).toMatch(
-        /Gatekeeper/i
+        /parity verification/i
       );
 
       const valid = await runMigrationPreflight({
@@ -649,6 +649,52 @@ describe('migrationWizard', () => {
       });
       expect(valid.ok).toBe(true);
       expect(valid.checks.find((c) => c.id === 'decryption-identity')?.severity).toBe('pass');
+    });
+
+    it('recognizes age1tagpq1 as PQ, warns on mixed classical+PQ, and requires age v1.4+ for age1tagpq1', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass');
+      const tagPqRecipient: RecipientInfo = {
+        id: 'age1tagpq1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0',
+        kind: 'age-pq',
+        algorithm: 'mlkem768-p256-tag',
+        isPostQuantum: true,
+        isHardwareBacked: true,
+      };
+
+      const allPq = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, tagPqRecipient],
+        ageStatus: { available: true, version: '1.4.0', supportsPQ: true, plugins: [] },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(allPq.ok).toBe(true);
+      expect(allPq.hasPqRecipient).toBe(true);
+      expect(allPq.checks.find((c) => c.id === 'pq-readiness')?.severity).toBe('pass');
+
+      const mixed = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, CLASSICAL_AGE_RECIPIENT],
+        ageStatus: { available: true, version: '1.4.0', supportsPQ: true, plugins: [] },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(mixed.ok).toBe(true);
+      const mixedCheck = mixed.checks.find((c) => c.id === 'pq-readiness');
+      expect(mixedCheck?.severity).toBe('warn');
+      expect(mixedCheck?.message).toMatch(/classical/i);
+
+      const oldAge = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, tagPqRecipient],
+        ageStatus: { available: true, version: '1.3.1', supportsPQ: true, plugins: [] },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+      expect(oldAge.ok).toBe(false);
+      const versionCheck = oldAge.checks.find((c) => c.id === 'age-tagpq-version');
+      expect(versionCheck?.severity).toBe('fail');
+      expect(versionCheck?.actionToolId).toBe('age');
     });
   });
 });

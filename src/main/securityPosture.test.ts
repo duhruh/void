@@ -68,6 +68,7 @@ describe('securityPosture parsers', () => {
       sig: 'on',
       dec: 'fixed',
       aut: 'cached-fixed',
+      decSlotEmpty: false,
     });
   });
 
@@ -83,6 +84,45 @@ describe('securityPosture parsers', () => {
       sig: 'off',
       dec: 'off',
       aut: 'cached',
+      decSlotEmpty: false,
+    });
+  });
+
+  it('parses ykman v6 per-slot openpgp info output including empty slots', () => {
+    const populated = [
+      'OpenPGP version: 3.4',
+      'Signature key',
+      '  Key slot: Signature',
+      '  Touch policy: On',
+      'Decryption key',
+      '  Key slot: Decryption',
+      '  Touch policy: Off',
+      'Authentication key',
+      '  Key slot: Authentication',
+      '  Touch policy: Cached Fixed',
+    ].join('\n');
+
+    expect(parseYkmanOpenPgpInfo(populated)).toEqual({
+      sig: 'on',
+      dec: 'off',
+      aut: 'cached-fixed',
+      decSlotEmpty: false,
+    });
+
+    const empty = [
+      'Signature key',
+      '  No key stored in slot.',
+      'Decryption key',
+      '  No key stored in slot.',
+      'Authentication key',
+      '  No key stored in slot.',
+    ].join('\n');
+
+    expect(parseYkmanOpenPgpInfo(empty)).toEqual({
+      sig: 'unknown',
+      dec: 'unknown',
+      aut: 'unknown',
+      decSlotEmpty: true,
     });
   });
 
@@ -179,7 +219,9 @@ describe('evaluateSecurityPosture', () => {
     expect(report.checks.find((c) => c.id === 'yubikey-touch')?.severity).toBe('pass');
     expect(report.checks.find((c) => c.id === 'gpg-agent-ttl')?.severity).toBe('pass');
     expect(report.checks.find((c) => c.id === 'vault-recipients')?.severity).toBe('pass');
-    expect(report.checks.find((c) => c.id === 'crypto-algorithms')?.statusLabel).toBe('Classical');
+    expect(report.checks.find((c) => c.id === 'crypto-algorithms')?.statusLabel).toBe(
+      'Classical · Upgrade Recommended'
+    );
     expect(report.checks.find((c) => c.id === 'pinentry-void')?.severity).toBe('pass');
   });
 
@@ -235,7 +277,7 @@ describe('evaluateSecurityPosture', () => {
     expect(touchCheck?.remediationCommand).toBe('ykman openpgp keys set-touch dec on');
   });
 
-  it('flags single-recipient vault as risk (recovery SPOF) and multi-recipient as pass', () => {
+  it('flags single-recipient vault as warn (Single Key) with helpful copy and upgrade action', () => {
     const singleReport = evaluateSecurityPosture({
       yubikey: { dec: 'on', sig: 'on', aut: 'on', detected: true, ykmanAvailable: true },
       gpgAgent: {
@@ -249,10 +291,98 @@ describe('evaluateSecurityPosture', () => {
       pinentryStatus: activePinentry,
     });
 
-    expect(singleReport.overallStatus).toBe('risk');
+    expect(singleReport.overallStatus).toBe('warn');
     const recCheck = singleReport.checks.find((c) => c.id === 'vault-recipients');
-    expect(recCheck?.severity).toBe('risk');
+    expect(recCheck?.severity).toBe('warn');
+    expect(recCheck?.statusLabel).toBe('Single Key');
+    expect(recCheck?.summary).toMatch(/common for personal setups/i);
     expect(recCheck?.remediationCommand).toBe('gopass recipients add <backup-key-id>');
+    expect(recCheck?.actions?.map((a) => a.id)).toEqual([
+      'upgrade-age-pq-recovery',
+      'open-identity-manager',
+    ]);
+  });
+
+  it('provides actionable guidance for empty OpenPGP slot and Unknown touch policy', () => {
+    const emptySlot = evaluateSecurityPosture({
+      yubikey: { dec: 'unknown', sig: 'unknown', aut: 'unknown', detected: true, ykmanAvailable: true, decSlotEmpty: true },
+      gpgAgent: { defaultCacheTtl: 60, maxCacheTtl: 300, defaultCacheTtlExplicit: true, maxCacheTtlExplicit: true },
+      recipientCount: 2,
+      algorithms: { available: false, algorithms: [], hasClassicalOnly: false, hasPostQuantum: false, keyCount: 0 },
+      pinentryStatus: activePinentry,
+    });
+    expect(emptySlot.checks.find((c) => c.id === 'yubikey-touch')?.statusLabel).toBe('No OpenPGP Key');
+
+    const unknownPolicy = evaluateSecurityPosture({
+      yubikey: { dec: 'unknown', sig: 'unknown', aut: 'unknown', detected: true, ykmanAvailable: true },
+      gpgAgent: { defaultCacheTtl: 60, maxCacheTtl: 300, defaultCacheTtlExplicit: true, maxCacheTtlExplicit: true },
+      recipientCount: 2,
+      algorithms: { available: false, algorithms: [], hasClassicalOnly: false, hasPostQuantum: false, keyCount: 0 },
+      pinentryStatus: activePinentry,
+    });
+    const touchCheck = unknownPolicy.checks.find((c) => c.id === 'yubikey-touch');
+    expect(touchCheck?.statusLabel).toBe('Unknown');
+    expect(touchCheck?.remediationCommand).toBe('ykman openpgp keys set-touch dec on');
+    expect(touchCheck?.actions?.[0]?.kind).toBe('set-yubikey-touch');
+  });
+
+  it('evaluates vault-aware Age PQ readiness, mixed PQ+classical warning, and YubiKey Age/PIV touch', () => {
+    const pqReport = evaluateSecurityPosture({
+      yubikey: { dec: 'unknown', sig: 'unknown', aut: 'unknown', detected: false, ykmanAvailable: false },
+      gpgAgent: { defaultCacheTtl: 60, maxCacheTtl: 300, defaultCacheTtlExplicit: true, maxCacheTtlExplicit: true },
+      recipientCount: 1,
+      algorithms: { available: true, algorithms: ['Ed25519'], hasClassicalOnly: true, hasPostQuantum: false, keyCount: 1 },
+      pinentryStatus: activePinentry,
+      ageVaults: [
+        {
+          id: 'personal-pq',
+          alias: 'personal-pq',
+          kind: 'void-native',
+          isDefault: true,
+          recipients: [
+            { id: 'age1pq1aaa', kind: 'age-pq', algorithm: 'mlkem768-x25519', isPostQuantum: true },
+            { id: 'age1tagpq1bbb', kind: 'age-pq', algorithm: 'mlkem768-p256-tag', isPostQuantum: true, isHardwareBacked: true },
+          ],
+        },
+      ],
+      yubikeyAgeSlots: [
+        {
+          serial: '123456',
+          slot: '2',
+          name: 'Void PQ',
+          recipient: 'age1tagpq1bbb',
+          isPostQuantum: true,
+          pinPolicy: 'once',
+          touchPolicy: 'always',
+        },
+      ],
+    });
+    expect(pqReport.overallStatus).toBe('pass');
+    expect(pqReport.checks.find((c) => c.id === 'yubikey-touch')?.severity).toBe('pass');
+    expect(pqReport.checks.find((c) => c.id === 'vault-recipients')?.severity).toBe('pass');
+    expect(pqReport.checks.find((c) => c.id === 'crypto-algorithms')?.statusLabel).toBe('PQ Ready');
+
+    const mixedReport = evaluateSecurityPosture({
+      yubikey: { dec: 'unknown', sig: 'unknown', aut: 'unknown', detected: false, ykmanAvailable: false },
+      gpgAgent: { defaultCacheTtl: 60, maxCacheTtl: 300, defaultCacheTtlExplicit: true, maxCacheTtlExplicit: true },
+      recipientCount: 2,
+      algorithms: { available: false, algorithms: [], hasClassicalOnly: false, hasPostQuantum: false, keyCount: 0 },
+      pinentryStatus: activePinentry,
+      ageVaults: [
+        {
+          id: 'mixed',
+          alias: 'mixed',
+          kind: 'void-native',
+          isDefault: true,
+          recipients: [
+            { id: 'age1pq1aaa', kind: 'age-pq', isPostQuantum: true },
+            { id: 'age1classic', kind: 'age', isPostQuantum: false },
+          ],
+        },
+      ],
+    });
+    expect(mixedReport.checks.find((c) => c.id === 'crypto-algorithms')?.statusLabel).toBe('Mixed PQ + Classical');
+    expect(mixedReport.checks.find((c) => c.id === 'crypto-algorithms')?.severity).toBe('warn');
   });
 
   it('reports inactive pinentry-void as warn', () => {
@@ -359,6 +489,7 @@ describe('runSecurityPostureAudit', () => {
       'fix-gpg-agent-ttl',
     ]);
     expect(report.checks.find((c) => c.id === 'vault-recipients')?.actions?.map((a) => a.id)).toEqual([
+      'upgrade-age-pq-recovery',
       'open-identity-manager',
     ]);
     expect(report.checks.find((c) => c.id === 'crypto-algorithms')?.actions?.map((a) => a.id)).toEqual([

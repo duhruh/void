@@ -471,14 +471,23 @@ describe('AgeCryptoProvider', () => {
       ).rejects.toThrow(CryptoProviderError);
     }
 
-    // Existing regular file on disk starting with AGE-PLUGIN- is allowed
+    // Existing regular file on disk starting with AGE-PLUGIN- is allowed and dispatches to C2SP host
     const ct = await provider.encrypt(Buffer.from('ok'), [parseAgeRecipient(CLASSICAL_RECIPIENT)!]);
-    const pt = await provider.decrypt(ct, {
+    const c2spMock = vi.fn(async () => new Uint8Array(Buffer.from('ok-c2sp', 'utf8')));
+    const c2spProvider = new AgeCryptoProvider({
+      runner: createMockRunner(),
+      c2spDecryptor: c2spMock,
+      pluginDetector: async () => makePlugins(['yubikey']),
+    });
+    const pt = await c2spProvider.decrypt(ct, {
       id: pluginStubFile,
       label: 'YubiKey stub',
       provider: 'age',
     });
-    expect(Buffer.from(pt).toString('utf8')).toBe('ok');
+    expect(c2spMock).toHaveBeenCalledWith(
+      expect.objectContaining({ identityFilePath: pluginStubFile })
+    );
+    expect(Buffer.from(pt).toString('utf8')).toBe('ok-c2sp');
   });
 
   it('routes informational prompts serially, fails fast on interactive secret/confirm prompts, and zeroizes buffers', async () => {
@@ -498,6 +507,7 @@ describe('AgeCryptoProvider', () => {
           return { exitCode: 0, stdout: partialStdout, stderr: '' };
         },
       }),
+      useC2spForPlugins: false,
       promptHandler: async (req) => {
         capturedPrompts.push(req);
         if (req.kind === 'confirm') {
@@ -532,6 +542,7 @@ describe('AgeCryptoProvider', () => {
           return { exitCode: 0, stdout: secretStdout, stderr: '' };
         },
       }),
+      useC2spForPlugins: false,
       promptHandler: secretHandler,
       pluginDetector: async () => makePlugins(['yubikey']),
     });
@@ -551,6 +562,7 @@ describe('AgeCryptoProvider', () => {
           return { exitCode: 0, stdout: confirmAcceptedStdout, stderr: '' };
         },
       }),
+      useC2spForPlugins: false,
       promptHandler: async () => ({ accepted: true }),
       pluginDetector: async () => makePlugins(['yubikey']),
     });
@@ -569,6 +581,7 @@ describe('AgeCryptoProvider', () => {
           return { exitCode: 0, stdout: new Uint8Array([42]), stderr: '' };
         },
       }),
+      useC2spForPlugins: false,
       promptHandler: async (req) => {
         order.push(`start:${req.kind}`);
         if (req.kind === 'touch') {

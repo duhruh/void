@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { Readable } from 'stream';
+import { PassThrough, Readable } from 'stream';
 import { describe, it, expect, vi } from 'vitest';
 import { GopassBackend, inferGopassEntryType } from './gopassBackend';
 
@@ -285,5 +285,34 @@ describe('GopassBackend', () => {
     expect(await backend.getRecipients()).toEqual([
       { id: 'KEYWORK1', kind: 'openpgp', isPostQuantum: false },
     ]);
+  });
+
+  it('closes piped stdin defensively when reading binary streams via gopass cat', async () => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    const endSpy = vi.spyOn(stdin, 'end');
+    const child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      kill: vi.fn(),
+    });
+    const spawnGopass = vi.fn(() => child as any);
+    const backend = new GopassBackend({ deps: { spawnGopass } });
+
+    const stream = await backend.readBinaryStream('docs/huge.pdf', {});
+    expect(spawnGopass).toHaveBeenCalledWith(['cat', 'docs/huge.pdf']);
+    expect(endSpy).toHaveBeenCalled();
+
+    const chunks: Buffer[] = [];
+    const done = new Promise<Buffer>((resolve, reject) => {
+      stream.on('data', (c) => chunks.push(Buffer.from(c)));
+      stream.on('end', () => resolve(Buffer.concat(chunks)));
+      stream.on('error', reject);
+    });
+    stdout.end(Buffer.from('%PDF-1.7'));
+    child.emit('close', 0);
+    expect((await done).toString('utf8')).toBe('%PDF-1.7');
   });
 });
