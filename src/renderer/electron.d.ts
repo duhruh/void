@@ -56,6 +56,13 @@ import type {
   AiStatusSnapshot,
   AiStreamEvent,
 } from '../main/core/ai/types';
+import type {
+  RefactorReceipt,
+  RollbackRefactorResult,
+  TaxonomyAnalyzeOptions,
+  TaxonomyOperation,
+  TaxonomyPlan,
+} from '../main/core/ai/taxonomyService';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
 import type {
@@ -402,6 +409,10 @@ declare global {
       ): Promise<SemanticIndexSearchResult[]>;
       rebuildIndex?(vaultId?: string): Promise<SemanticIndexStatus>;
       onIndexProgress?(callback: (event: SemanticIndexProgressEvent) => void): () => void;
+      taxonomyAnalyze?(vaultId?: string, options?: TaxonomyAnalyzeOptions): Promise<TaxonomyPlan>;
+      taxonomyApply?(vaultId: string, operations: TaxonomyOperation[]): Promise<RefactorReceipt>;
+      taxonomyRollback?(vaultId: string, refactorId: string): Promise<RollbackRefactorResult>;
+      taxonomyGetLastRefactor?(vaultId?: string): Promise<RefactorReceipt | null>;
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;

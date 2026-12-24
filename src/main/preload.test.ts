@@ -692,6 +692,23 @@ describe('Preload Bridge', () => {
     expect(ipcRenderer.on).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
     unsub();
     expect(ipcRenderer.removeListener).toHaveBeenCalledWith('ai:stream-event', expect.any(Function));
+
+    await aiExposed.taxonomyAnalyze('vault-main');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-analyze', 'vault-main');
+
+    await aiExposed.taxonomyAnalyze('vault-main', { allowCloud: true });
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-analyze', 'vault-main', {
+      allowCloud: true,
+    });
+
+    await aiExposed.taxonomyApply('vault-main', []);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-apply', 'vault-main', []);
+
+    await aiExposed.taxonomyRollback('vault-main', 'ref-1');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-rollback', 'vault-main', 'ref-1');
+
+    await aiExposed.taxonomyGetLastRefactor('vault-main');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('ai:taxonomy-last-refactor', 'vault-main');
   });
 
   it('should route window.firewall methods to ipcRenderer.invoke', async () => {
