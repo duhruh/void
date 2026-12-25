@@ -1,10 +1,25 @@
 #!/usr/bin/env node
+import * as fs from 'fs';
+import * as path from 'path';
 import { brokerExecViaIpc, BrokerIpcClientOptions } from '../main/broker/ipcClient';
+import { DANGEROUS_ENV_VARS, ENV_VAR_NAME_RE } from '../main/broker/subprocessRunner';
 import type { BrokerExecRequestInput, BrokerExecResponseResult } from '../main/broker/types';
+import { renderCompactHeader, style, supportsColor } from './cliTheme';
+
+export const DEFAULT_ENV_VOID_FILENAME = '.env.void';
+
+export interface ParsedEnvVoidFile {
+  secrets: Record<string, string>;
+  plainEnv: Record<string, string>;
+  skipped: string[];
+}
 
 export interface ParsedVoidRunArgs {
   help?: boolean;
   secrets: Record<string, string>;
+  envFile?: string;
+  noEnvFile?: boolean;
+  quiet?: boolean;
   timeoutMs?: number;
   cwd?: string;
   command: string;
@@ -18,18 +33,93 @@ export interface VoidRunDeps {
   ) => Promise<BrokerExecResponseResult>;
   writeStdout?: (text: string) => void;
   writeStderr?: (text: string) => void;
+  readFile?: (filePath: string) => string;
+  fileExists?: (filePath: string) => boolean;
+  cwd?: () => string;
+  isStderrTty?: boolean;
+  color?: boolean;
   endpoint?: string;
 }
 
+const DANGEROUS_UPPER = new Set(Array.from(DANGEROUS_ENV_VARS, (k) => k.toUpperCase()));
+
 const USAGE = [
-  'Usage: void run --secret VAR=void://<vault>/<entry> [--secret ...] [--timeout <ms>] [--cwd <dir>] -- <cmd> [args...]',
+  'Usage: void run [options] -- <cmd> [args...]',
+  '',
+  'Automatically loads .env.void from the current directory (if present):',
+  '  • void://<vault>/<entry> values are resolved in RAM via Void Broker',
+  '  • plain KEY=value entries are passed as normal non-secret env vars',
   '',
   'Options:',
-  '  --secret VAR=void://vault/entry   Inject a brokerable secret into child env (repeatable)',
-  '  --timeout <ms>                    Maximum subprocess execution time in milliseconds',
+  '  --env-file <path>                 Load a specific .env.void file',
+  '  --no-env-file                     Skip automatic .env.void loading',
+  '  --secret VAR=void://vault/entry   Inject or override a secret handle (repeatable)',
+  '  --timeout <ms>                    Maximum subprocess execution time (ms)',
   '  --cwd <dir>                       Working directory for the subprocess',
+  '  -q, --quiet                       Suppress Void status banner on stderr',
   '  -h, --help                        Show this help message',
+  '',
+  'Examples:',
+  '  void run -- npm run dev',
+  '  void run -- docker compose up',
+  '  void run -- docker run -e STRIPE_KEY -e DATABASE_URL my-image',
+  '  void run --secret OPENAI_API_KEY=void://default/api/openai -- node script.js',
 ].join('\n');
+
+function unquoteEnvValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function isVoidHandle(value: string): boolean {
+  if (!value.startsWith('void://')) return false;
+  const rest = value.slice('void://'.length);
+  return rest.indexOf('/') > 0;
+}
+
+/**
+ * Parses a `.env.void` file into brokerable `void://` secret handles and plain
+ * non-secret config environment variables, skipping comments, blank lines, and
+ * unsafe env variable names.
+ */
+export function parseEnvVoidContent(content: string): ParsedEnvVoidFile {
+  const secrets: Record<string, string> = {};
+  const plainEnv: Record<string, string> = {};
+  const skipped: string[] = [];
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) {
+      continue;
+    }
+    const normalized = line.startsWith('export ') ? line.slice('export '.length).trim() : line;
+    const eqIdx = normalized.indexOf('=');
+    if (eqIdx <= 0) {
+      skipped.push(line);
+      continue;
+    }
+    const key = normalized.slice(0, eqIdx).trim();
+    const value = unquoteEnvValue(normalized.slice(eqIdx + 1));
+    if (!ENV_VAR_NAME_RE.test(key) || DANGEROUS_UPPER.has(key.toUpperCase())) {
+      skipped.push(key);
+      continue;
+    }
+    if (isVoidHandle(value)) {
+      secrets[key] = value;
+    } else {
+      plainEnv[key] = value;
+    }
+  }
+
+  return { secrets, plainEnv, skipped };
+}
 
 function parseSecretMapping(raw: string): { key: string; handle: string } {
   const eqIdx = raw.indexOf('=');
@@ -38,10 +128,10 @@ function parseSecretMapping(raw: string): { key: string; handle: string } {
   }
   const key = raw.slice(0, eqIdx).trim();
   const handle = raw.slice(eqIdx + 1).trim();
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+  if (!ENV_VAR_NAME_RE.test(key)) {
     throw new Error(`Invalid environment variable name in --secret: "${key}"`);
   }
-  if (!handle.startsWith('void://') || handle.slice('void://'.length).indexOf('/') <= 0) {
+  if (!isVoidHandle(handle)) {
     throw new Error(`Invalid opaque handle for "${key}": expected void://<vault>/<entry>`);
   }
   return { key, handle };
@@ -49,6 +139,9 @@ function parseSecretMapping(raw: string): { key: string; handle: string } {
 
 export function parseVoidRunArgs(argv: string[]): ParsedVoidRunArgs {
   const secrets: Record<string, string> = {};
+  let envFile: string | undefined;
+  let noEnvFile = false;
+  let quiet = false;
   let timeoutMs: number | undefined;
   let cwd: string | undefined;
 
@@ -67,6 +160,34 @@ export function parseVoidRunArgs(argv: string[]): ParsedVoidRunArgs {
     }
     if (token === '-h' || token === '--help') {
       return { help: true, secrets: {}, command: '', args: [] };
+    }
+    if (token === '-q' || token === '--quiet') {
+      quiet = true;
+      i += 1;
+      continue;
+    }
+    if (token === '--no-env-file') {
+      noEnvFile = true;
+      i += 1;
+      continue;
+    }
+    if (token === '--env-file') {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error('Missing value for --env-file');
+      }
+      envFile = next;
+      i += 2;
+      continue;
+    }
+    if (token.startsWith('--env-file=')) {
+      const val = token.slice('--env-file='.length);
+      if (!val) {
+        throw new Error('Missing value for --env-file');
+      }
+      envFile = val;
+      i += 1;
+      continue;
     }
     if (token === '--secret') {
       const next = argv[i + 1];
@@ -142,6 +263,9 @@ export function parseVoidRunArgs(argv: string[]): ParsedVoidRunArgs {
 
   return {
     secrets,
+    ...(envFile !== undefined ? { envFile } : {}),
+    ...(noEnvFile ? { noEnvFile } : {}),
+    ...(quiet ? { quiet } : {}),
     command: cmdParts[0],
     args: cmdParts.slice(1),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -153,6 +277,12 @@ export async function runVoidRun(argv: string[], deps: VoidRunDeps = {}): Promis
   const writeStdout = deps.writeStdout ?? ((text) => process.stdout.write(text));
   const writeStderr = deps.writeStderr ?? ((text) => process.stderr.write(text));
   const execViaIpc = deps.execViaIpc ?? brokerExecViaIpc;
+  const readFile = deps.readFile ?? ((p: string) => fs.readFileSync(p, 'utf8'));
+  const fileExists = deps.fileExists ?? ((p: string) => fs.existsSync(p));
+  const getCwd = deps.cwd ?? (() => process.cwd());
+  const isInteractive = deps.isStderrTty ?? Boolean(process.stderr?.isTTY);
+  const color = deps.color ?? supportsColor({ isTTY: isInteractive });
+  const s = style(color);
 
   let parsed: ParsedVoidRunArgs;
   try {
@@ -167,8 +297,77 @@ export async function runVoidRun(argv: string[], deps: VoidRunDeps = {}): Promis
     return 0;
   }
 
+  const mergedSecrets: Record<string, string> = {};
+  const plainEnv: Record<string, string> = {};
+  let loadedEnvFile: string | null = null;
+  let skippedKeys: string[] = [];
+
+  if (!parsed.noEnvFile) {
+    const baseDir = parsed.cwd ? path.resolve(getCwd(), parsed.cwd) : getCwd();
+    const candidatePath = parsed.envFile
+      ? path.resolve(getCwd(), parsed.envFile)
+      : path.join(baseDir, DEFAULT_ENV_VOID_FILENAME);
+
+    if (parsed.envFile && !fileExists(candidatePath)) {
+      writeStderr(`void run: env file not found: ${candidatePath}\n`);
+      return 2;
+    }
+
+    if (fileExists(candidatePath)) {
+      try {
+        const content = readFile(candidatePath);
+        const envParsed = parseEnvVoidContent(content);
+        Object.assign(mergedSecrets, envParsed.secrets);
+        Object.assign(plainEnv, envParsed.plainEnv);
+        skippedKeys = envParsed.skipped;
+        loadedEnvFile = parsed.envFile || DEFAULT_ENV_VOID_FILENAME;
+      } catch (err) {
+        writeStderr(
+          `void run: failed to read ${candidatePath}: ${err instanceof Error ? err.message : String(err)}\n`
+        );
+        return 2;
+      }
+    }
+  }
+
+  // CLI --secret overrides always win over .env.void entries.
+  Object.assign(mergedSecrets, parsed.secrets);
+
+  const secretCount = Object.keys(mergedSecrets).length;
+  const plainEnvCount = Object.keys(plainEnv).length;
+
+  if (secretCount === 0 && plainEnvCount === 0) {
+    writeStderr(
+      [
+        `void run: no secrets or env vars found.`,
+        `  Create a ${DEFAULT_ENV_VOID_FILENAME} file (via Void → Repo Onboarding) or pass --secret VAR=void://vault/entry.`,
+      ].join('\n') + '\n'
+    );
+    return 2;
+  }
+
+  const cmdPreview = [parsed.command, ...parsed.args].join(' ');
+  if (isInteractive && !parsed.quiet) {
+    const parts: string[] = [];
+    if (loadedEnvFile) parts.push(`env: ${loadedEnvFile}`);
+    parts.push(`${secretCount} secret${secretCount === 1 ? '' : 's'} in RAM`);
+    if (plainEnvCount > 0) {
+      parts.push(`${plainEnvCount} config var${plainEnvCount === 1 ? '' : 's'}`);
+    }
+    writeStderr(
+      `${renderCompactHeader({ title: parts.join(' · '), color })}\n`
+    );
+    if (skippedKeys.length > 0) {
+      writeStderr(
+        `  ${s.amber('!')} ${s.dim(`Skipped unsafe/invalid entries: ${skippedKeys.join(', ')}`)}\n`
+      );
+    }
+    writeStderr(`  ${s.cyan('▶')} ${s.silver(cmdPreview)}\n`);
+  }
+
   const req: BrokerExecRequestInput = {
-    secrets: parsed.secrets,
+    secrets: mergedSecrets,
+    ...(plainEnvCount > 0 ? { env: plainEnv } : {}),
     command: parsed.command,
     args: parsed.args,
     ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
@@ -192,17 +391,31 @@ export async function runVoidRun(argv: string[], deps: VoidRunDeps = {}): Promis
   if (result.stderr) {
     writeStderr(result.stderr);
   }
+
+  const exitCode = typeof result.exitCode === 'number' ? result.exitCode : result.ok ? 0 : 1;
+  if (isInteractive && !parsed.quiet) {
+    const statusLabel = exitCode === 0 ? s.emerald(`exit ${exitCode}`) : s.rose(`exit ${exitCode}`);
+    const scrubNote =
+      result.scrubbedCount > 0
+        ? ` · ${s.amber(`${result.scrubbedCount} secret leak${result.scrubbedCount === 1 ? '' : 's'} scrubbed`)}`
+        : ' · RAM cleared';
+    writeStderr(`  ${s.dim('└')} ${statusLabel}${s.dim(scrubNote)}\n`);
+  }
+
   if (!result.ok) {
     if (result.error) {
       writeStderr(`void run: ${result.error}\n`);
     }
-    return typeof result.exitCode === 'number' && result.exitCode !== 0 ? result.exitCode : 1;
+    return exitCode !== 0 ? exitCode : 1;
   }
 
-  return typeof result.exitCode === 'number' ? result.exitCode : 1;
+  return exitCode;
 }
 
-if (require.main === module) {
+if (
+  require.main === module &&
+  /void[-_]?run/i.test(path.basename(process.argv[1] || ''))
+) {
   runVoidRun(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

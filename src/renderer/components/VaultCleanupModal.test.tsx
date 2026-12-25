@@ -105,6 +105,12 @@ describe('VaultCleanupModal', () => {
       />
     );
 
+    // Must NOT auto-scan before user clicks
+    expect(screen.getByTestId('vault-cleanup-intro')).toBeTruthy();
+    expect(window.ai!.taxonomyAnalyze).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('vault-cleanup-start-scan-btn'));
+
     await waitFor(() => {
       expect(screen.getByTestId('taxonomy-op-op-sprawl-1')).toBeTruthy();
     });
@@ -188,6 +194,8 @@ describe('VaultCleanupModal', () => {
     render(
       <VaultCleanupModal open onClose={vi.fn()} vaultId="vault-main" vaultAlias="Main Vault" />
     );
+
+    fireEvent.click(screen.getByTestId('vault-cleanup-start-scan-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('cloud-locality-badge')).toBeTruthy();

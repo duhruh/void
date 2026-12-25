@@ -774,5 +774,46 @@ describe('taxonomyService', () => {
       expect(() => validateTaxonomyTargetPath('')).toThrow();
       expect(validateTaxonomyTargetPath('work/github')).toBe('work/github');
     });
+
+    it('skips decrypting entries by default on gopass vaults', async () => {
+      const getSpy = vi.fn().mockRejectedValue(new Error('Should not decrypt'));
+      const gopassBackend: any = {
+        id: 'default',
+        kind: 'gopass',
+        list: vi.fn().mockResolvedValue([
+          { id: 'Work/github', path: 'Work/github', type: 'login', tags: [], updatedAt: Date.now() - 200 * 86400_000 },
+          { id: 'work/github', path: 'work/github', type: 'login', tags: [], updatedAt: Date.now() },
+        ]),
+        get: getSpy,
+      };
+      const svc = new TaxonomyService({
+        getVaultBackend: () => gopassBackend,
+      });
+
+      const plan = await svc.analyze('default');
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(plan.entryCount).toBe(2);
+    });
+
+    it('aborts decryption loop immediately on PIN cancellation', async () => {
+      const getSpy = vi.fn().mockRejectedValue(new Error('Operation cancelled (83886179)'));
+      const ageBackend: any = {
+        id: 'age-main',
+        kind: 'void-native',
+        list: vi.fn().mockResolvedValue([
+          { id: 'a', path: 'a', type: 'login', tags: [], updatedAt: Date.now() },
+          { id: 'b', path: 'b', type: 'login', tags: [], updatedAt: Date.now() },
+          { id: 'c', path: 'c', type: 'login', tags: [], updatedAt: Date.now() },
+        ]),
+        get: getSpy,
+      };
+      const svc = new TaxonomyService({
+        getVaultBackend: () => ageBackend,
+      });
+
+      const plan = await svc.analyze('age-main');
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(plan.entryCount).toBe(3);
+    });
   });
 });

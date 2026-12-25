@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Void Origin Bridge</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0a10;
+      --card: #161420;
+      --border: rgba(181, 153, 255, 0.22);
+      --text: #f3f1ff;
+      --muted: #9e97b8;
+      --violet: #b599ff;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 310px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 0% 0%, rgba(124, 58, 237, 0.20), transparent 55%),
+        radial-gradient(circle at 100% 100%, rgba(56, 189, 248, 0.14), transparent 55%),
+        var(--bg);
+      color: var(--text);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    .title {
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      white-space: nowrap;
+    }
+    .badge.connected {
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.14);
+    }
+    .badge.disconnected {
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.14);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 4px;
+      font-weight: 600;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      word-break: break-all;
+      color: var(--text);
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    button {
+      border: 1px solid var(--border);
+      background: rgba(124, 58, 237, 0.18);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:hover { background: rgba(124, 58, 237, 0.30); }
+    .hint {
+      font-size: 11px;
+      line-height: 1.4;
+      color: #fcd34d;
+      margin-top: 6px;
+    }
+    .muted {
+      font-size: 10.5px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .footer {
+      font-size: 10px;
+      color: var(--muted);
+      text-align: center;
+      line-height: 1.35;
+      padding-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <img src="icons/icon-32.png" alt="Void" />
+      <span class="title">Void Origin Bridge</span>
+    </div>
+    <span id="status-badge" class="badge disconnected">
+      <span class="dot"></span>
+      <span id="status-text">Checking</span>
+    </span>
+  </div>
+
+  <div class="card">
+    <div class="label">Active Tab Origin</div>
+    <div id="origin-value" class="mono">Checking…</div>
+    <div id="error-hint" class="hint" hidden></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="label">Last Sync</div>
+        <div id="sync-value" class="muted">Not synced yet</div>
+      </div>
+      <button id="refresh-btn" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div style="min-width: 0; flex: 1;">
+        <div class="label">Extension ID</div>
+        <div id="ext-id" class="mono" style="font-size: 10px; color: var(--muted);">—</div>
+      </div>
+      <button id="copy-id-btn" type="button">Copy</button>
+    </div>
+  </div>
+
+  <div class="footer">
+    Sends domain name only over local IPC.<br />
+    Zero access to pages, forms, or passwords.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -82,6 +82,7 @@ import type { BrowserOriginReport, NormalizedOriginSnapshot } from './firewall/o
 import type {
   IntegrationsStatusSnapshot,
   OriginBridgeRegistrationStatus,
+  VoidCliInstallStatus,
 } from './integrationsService';
 import type {
   RepoOnboardingExecutePlan,
@@ -979,4 +980,10 @@ contextBridge.exposeInMainWorld('integrations', {
     ipcRenderer.invoke('integrations:open-extension-folder'),
   testGatekeeper: (): Promise<{ ok: boolean; decision: string; leaseGranted: boolean }> =>
     ipcRenderer.invoke('integrations:test-gatekeeper'),
+  installCli: (): Promise<{
+    ok: boolean;
+    status: VoidCliInstallStatus;
+    message: string;
+    error?: string;
+  }> => ipcRenderer.invoke('integrations:install-cli'),
 });

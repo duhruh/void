@@ -1,0 +1,32 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { describe, expect, it } from 'vitest';
+
+const extDir = path.resolve(__dirname, '../../../extensions/void-origin-bridge');
+
+describe('Void Origin Bridge extension package', () => {
+  it('declares popup action and minimal privacy-preserving permissions in manifest.json', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.permissions).toEqual(['nativeMessaging', 'tabs']);
+    expect(manifest.action?.default_popup).toBe('popup.html');
+    expect(manifest.action?.default_title).toBe('Void Origin Bridge');
+    expect(manifest.action?.default_icon?.['32']).toBe('icons/icon-32.png');
+    expect(manifest.content_scripts).toBeUndefined();
+  });
+
+  it('ships popup.html, popup.js, and message-aware background.js', () => {
+    const popupHtml = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
+    const popupJs = fs.readFileSync(path.join(extDir, 'popup.js'), 'utf8');
+    const backgroundJs = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+
+    expect(popupHtml).toContain('Void Origin Bridge');
+    expect(popupHtml).toContain('popup.js');
+    expect(popupHtml).toContain('copy-id-btn');
+    expect(popupJs).toContain('get-status');
+    expect(popupJs).toContain('ping-now');
+    expect(backgroundJs).toContain('onMessage');
+    expect(backgroundJs).toContain('setBadgeText');
+    expect(backgroundJs).toContain('#10B981');
+  });
+});

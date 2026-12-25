@@ -136,9 +136,16 @@ export default function VaultCleanupModal({
     if (open) {
       setFilter('all');
       setCloudConfirmOpen(false);
-      void loadAnalysis();
+      setPlan(null);
+      setError(null);
+      if (window.ai?.taxonomyGetLastRefactor) {
+        void window.ai
+          .taxonomyGetLastRefactor(vaultId)
+          .then((receipt) => setLastRefactor(receipt))
+          .catch(() => setLastRefactor(null));
+      }
     }
-  }, [open, loadAnalysis]);
+  }, [open, vaultId]);
 
   const filteredOperations = useMemo(() => {
     if (!plan) return [];
@@ -249,7 +256,7 @@ export default function VaultCleanupModal({
     <>
       <Dialog
         open={open}
-        onClose={busy ? undefined : onClose}
+        onClose={onClose}
         maxWidth="md"
         fullWidth
         aria-labelledby="vault-cleanup-dialog-title"
@@ -420,8 +427,43 @@ export default function VaultCleanupModal({
             >
               <CircularProgress size={22} />
               <Typography variant="body2" color="text.secondary">
-                Scanning non-secret vault metadata...
+                Scanning entry names, folders, and dates (zero decryption)...
               </Typography>
+            </Box>
+          ) : !plan ? (
+            <Box
+              data-testid="vault-cleanup-intro"
+              sx={{
+                py: 4,
+                px: 3,
+                textAlign: 'center',
+                borderRadius: '14px',
+                border: '1px solid var(--specular-edge, rgba(128,128,128,0.28))',
+                backgroundColor: 'rgba(124, 58, 237, 0.05)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 1.5,
+              }}
+            >
+              <CleaningServicesOutlinedIcon color="primary" sx={{ fontSize: 32 }} />
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                Spot duplicates, stale secrets, and messy folders — safely
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 520 }}>
+                Vault Cleanup scans your entry names, folders, and dates to suggest cleanups.{' '}
+                <strong>Zero secrets are decrypted or modified</strong> until you review and
+                approve — and every applied change can be undone in 1 click.
+              </Typography>
+              <Button
+                variant="contained"
+                startIcon={<CleaningServicesOutlinedIcon fontSize="small" />}
+                onClick={() => void loadAnalysis()}
+                data-testid="vault-cleanup-start-scan-btn"
+                sx={{ textTransform: 'none', borderRadius: '10px', fontWeight: 600, mt: 0.5 }}
+              >
+                Scan Vault (No Decryption)
+              </Button>
             </Box>
           ) : plan && filteredOperations.length === 0 ? (
             <Box

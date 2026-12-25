@@ -148,12 +148,17 @@ export default function SecurityWorkflowsModal({
       fullWidth
       data-testid="security-workflows-modal"
     >
-      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, fontWeight: 600 }}>
-        <ShieldIcon sx={{ color: 'var(--color-primary)' }} />
-        Security Workflows
-        {vaultAlias && (
-          <Chip size="small" variant="outlined" label={vaultAlias} sx={{ ml: 'auto' }} />
-        )}
+      <DialogTitle sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, pb: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, fontWeight: 600 }}>
+          <ShieldIcon sx={{ color: 'var(--color-primary)' }} />
+          <span>Security Workflows</span>
+          {vaultAlias && (
+            <Chip size="small" variant="outlined" label={vaultAlias} sx={{ ml: 'auto' }} />
+          )}
+        </Box>
+        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', fontWeight: 400 }}>
+          Guided security checklists for high-stakes tasks — plan and act safely without auto-editing your secrets.
+        </Typography>
       </DialogTitle>
 
       <Box sx={{ borderBottom: 1, borderColor: 'divider', px: 3 }}>
@@ -185,7 +190,7 @@ export default function SecurityWorkflowsModal({
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Alert severity="info" sx={{ py: 0.5 }}>
               <Typography variant="caption">
-                Inspects usernames and metadata only. Vault entries are <strong>never</strong> auto-modified.
+                Leaving an old email or domain? Lists matching logins as a step-by-step checklist. Uses entry names/metadata without decrypting GPG vaults, and <strong>never</strong> auto-modifies secrets.
               </Typography>
             </Alert>
 
@@ -317,7 +322,7 @@ export default function SecurityWorkflowsModal({
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Alert severity="info" sx={{ py: 0.5 }}>
               <Typography variant="caption">
-                Detects reuse via ephemeral in-RAM HMAC hashes, age &gt;90/180d, and classical-only encryption history. Never auto-modifies entries or sends secrets to AI.
+                Prioritizes stale, reused, or classical-only secrets so you know what to rotate first. Never triggers bulk GPG/YubiKey prompts, auto-modifies entries, or sends secrets to AI.
               </Typography>
             </Alert>
 

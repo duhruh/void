@@ -151,6 +151,11 @@ export interface TaxonomyAnalyzeOptions {
   maxFolderDepth?: number;
   useAi?: boolean;
   allowCloud?: boolean;
+  /**
+   * Explicitly opt in to decrypting entries to enrich metadata keys/hostnames.
+   * Defaults to `false` on GPG (`gopass`) vaults to prevent repeated PIN/YubiKey prompts.
+   */
+  decryptEntries?: boolean;
   now?: number;
   signal?: AbortSignal;
 }
@@ -890,19 +895,48 @@ export class TaxonomyService {
 
   private async loadEntriesForSnapshot(
     backend: VaultBackend,
-    vaultId: string
+    vaultId: string,
+    options: TaxonomyAnalyzeOptions = {}
   ): Promise<TaxonomyInputEntry[]> {
     const summaries: VaultEntrySummary[] = await backend.list();
+    const shouldDecrypt =
+      options.decryptEntries !== undefined
+        ? options.decryptEntries
+        : backend.kind !== 'gopass';
+
+    if (!shouldDecrypt) {
+      return summaries.map((summary) => ({
+        id: summary.id,
+        path: summary.path,
+        type: summary.type,
+        tags: summary.tags,
+        updatedAt: summary.updatedAt,
+      }));
+    }
+
     const ctx: AccessContext = {
       caller: 'taxonomy-service',
       purpose: `taxonomy-snapshot:${vaultId}`,
     };
 
     const enriched: TaxonomyInputEntry[] = [];
+    let consecutiveFailures = 0;
+    let abortDecrypt = false;
     for (const summary of summaries) {
+      if (abortDecrypt || options.signal?.aborted) {
+        enriched.push({
+          id: summary.id,
+          path: summary.path,
+          type: summary.type,
+          tags: summary.tags,
+          updatedAt: summary.updatedAt,
+        });
+        continue;
+      }
       let metadata: Record<string, string> | undefined;
       try {
         const entry = await backend.get(summary.id, ctx);
+        consecutiveFailures = 0;
         metadata = entry.metadata;
         // Never keep secret/body/totpUri past extracting metadata keys & hostnames in buildTier2MetadataSnapshot.
         enriched.push({
@@ -916,7 +950,13 @@ export class TaxonomyService {
           totpUri: entry.totpUri,
           body: entry.body,
         });
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        consecutiveFailures += 1;
+        // Immediately abort decrypt loop on user PIN/touch cancel or repeated failures.
+        if (/cancel|abort|83886179|operation cancelled/i.test(msg) || consecutiveFailures >= 2) {
+          abortDecrypt = true;
+        }
         enriched.push({
           id: summary.id,
           path: summary.path,
@@ -938,7 +978,7 @@ export class TaxonomyService {
     }
 
     const backend = await this.getVaultBackend(vaultId);
-    const rawEntries = await this.loadEntriesForSnapshot(backend, vaultId);
+    const rawEntries = await this.loadEntriesForSnapshot(backend, vaultId, options);
     const capturedAt = options.now ?? this.now();
     const snapshot = buildTier2MetadataSnapshot(rawEntries, vaultId, capturedAt);
 

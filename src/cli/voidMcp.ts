@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import * as path from 'path';
 import * as readline from 'readline';
 import {
   brokerExecViaIpc,
@@ -428,7 +429,10 @@ export function runVoidMcpStdio(
   });
 }
 
-if (require.main === module) {
+if (
+  require.main === module &&
+  /void[-_]?mcp/i.test(path.basename(process.argv[1] || ''))
+) {
   runVoidMcpStdio().catch((err) => {
     process.stderr.write(`void-mcp: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;

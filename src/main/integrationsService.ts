@@ -14,6 +14,8 @@ export interface McpClientSnippet {
 }
 
 export interface IntegrationPaths {
+  cliScriptPath: string;
+  cliLauncherPath: string;
   mcpScriptPath: string;
   mcpLauncherPath: string;
   runLauncherPath: string;
@@ -21,6 +23,13 @@ export interface IntegrationPaths {
   extensionDirPath: string;
   electronExecPath: string;
   isPackaged: boolean;
+}
+
+export interface VoidCliInstallStatus {
+  installed: boolean;
+  binDir: string;
+  shimPath: string;
+  onPath: boolean;
 }
 
 export interface OriginBridgeRegistrationStatus {
@@ -34,6 +43,7 @@ export interface IntegrationsStatusSnapshot {
   paths: IntegrationPaths;
   mcpSnippets: McpClientSnippet[];
   voidRunExample: string;
+  cli: VoidCliInstallStatus;
   brokerableCount: number;
   activeLeaseCount: number;
   extensionConnected: boolean;
@@ -66,6 +76,8 @@ export function resolveIntegrationPaths(opts: {
       : path.join(opts.appPath, 'extensions', 'void-origin-bridge');
 
   return {
+    cliScriptPath: path.join(cliDir, 'void.cjs'),
+    cliLauncherPath: path.join(cliDir, `void${ext}`),
     mcpScriptPath: path.join(cliDir, 'void-mcp.cjs'),
     mcpLauncherPath: path.join(cliDir, `void-mcp${ext}`),
     runLauncherPath: path.join(cliDir, `void-run${ext}`),
@@ -341,4 +353,176 @@ export function checkOriginBridgeHostRegistered(
     registered: false,
     browsers: [],
   };
+}
+
+export function getVoidCliBinDir(
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+  localAppData: string = process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local')
+): string {
+  if (platform === 'win32') {
+    return path.join(localAppData, 'Void', 'bin');
+  }
+  return path.join(homeDir, '.local', 'bin');
+}
+
+export function checkVoidCliInPath(
+  opts: {
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    localAppData?: string;
+    envPath?: string;
+  } = {},
+  existsSyncFn: (p: string) => boolean = fs.existsSync
+): VoidCliInstallStatus {
+  const platform = opts.platform ?? process.platform;
+  const binDir = getVoidCliBinDir(platform, opts.homeDir, opts.localAppData);
+  const shimPath = path.join(binDir, platform === 'win32' ? 'void.cmd' : 'void');
+  const sep = platform === 'win32' ? ';' : ':';
+  const normalize = (p: string) => (platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const targetNorm = normalize(binDir);
+  const pathEntries = (opts.envPath ?? process.env.PATH ?? '').split(sep).filter(Boolean);
+  const onPath = pathEntries.some((entry) => {
+    try {
+      return normalize(entry) === targetNorm;
+    } catch {
+      return false;
+    }
+  });
+  return {
+    installed: existsSyncFn(shimPath) && onPath,
+    binDir,
+    shimPath,
+    onPath,
+  };
+}
+
+export interface InstallVoidCliDeps {
+  mkdirSync?: (p: string) => void;
+  writeFileSync?: (p: string, data: string) => void;
+  chmodSync?: (p: string, mode: number) => void;
+  symlinkSync?: (target: string, linkPath: string) => void;
+  unlinkSync?: (p: string) => void;
+  existsSync?: (p: string) => boolean;
+  updateWindowsUserPath?: (binDir: string) => Promise<{ added: boolean; error?: string }>;
+}
+
+function defaultUpdateWindowsUserPath(binDir: string): Promise<{ added: boolean; error?: string }> {
+  const psScript = [
+    `$dir = '${binDir.replace(/'/g, "''")}'`,
+    "$cur = [Environment]::GetEnvironmentVariable('Path', 'User')",
+    "if (-not $cur) { $cur = '' }",
+    "$parts = $cur.Split(';') | Where-Object { $_ -ne '' }",
+    "$exists = $parts | Where-Object { $_.TrimEnd('\\').ToLowerInvariant() -eq $dir.TrimEnd('\\').ToLowerInvariant() }",
+    "if (-not $exists) {",
+    "  $next = ($parts + $dir) -join ';'",
+    "  [Environment]::SetEnvironmentVariable('Path', $next, 'User')",
+    "  Write-Output 'ADDED'",
+    "} else {",
+    "  Write-Output 'EXISTS'",
+    "}",
+  ].join('; ');
+
+  return new Promise((resolve) => {
+    execFile(
+      'powershell',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript],
+      { windowsHide: true, timeout: 10000 },
+      (err, stdout) => {
+        if (err) {
+          resolve({ added: false, error: err.message });
+          return;
+        }
+        resolve({ added: String(stdout).includes('ADDED') });
+      }
+    );
+  });
+}
+
+export async function installVoidCliToPath(
+  opts: {
+    paths: IntegrationPaths;
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    localAppData?: string;
+    envPath?: string;
+  },
+  deps: InstallVoidCliDeps = {}
+): Promise<{ ok: boolean; status: VoidCliInstallStatus; message: string; error?: string }> {
+  const platform = opts.platform ?? process.platform;
+  const binDir = getVoidCliBinDir(platform, opts.homeDir, opts.localAppData);
+  const shimPath = path.join(binDir, platform === 'win32' ? 'void.cmd' : 'void');
+
+  const mkdirFn = deps.mkdirSync ?? ((p: string) => fs.mkdirSync(p, { recursive: true }));
+  const writeFn = deps.writeFileSync ?? ((p: string, d: string) => fs.writeFileSync(p, d, 'utf-8'));
+  const chmodFn = deps.chmodSync ?? ((p: string, mode: number) => fs.chmodSync(p, mode));
+  const symlinkFn = deps.symlinkSync ?? ((t: string, l: string) => fs.symlinkSync(t, l));
+  const unlinkFn = deps.unlinkSync ?? ((p: string) => fs.unlinkSync(p));
+  const existsFn = deps.existsSync ?? fs.existsSync;
+  const updateWinPath = deps.updateWindowsUserPath ?? defaultUpdateWindowsUserPath;
+
+  try {
+    mkdirFn(binDir);
+    if (platform === 'win32') {
+      const cmdContent = opts.paths.isPackaged
+        ? [
+            '@echo off',
+            'setlocal',
+            'set "ELECTRON_RUN_AS_NODE=1"',
+            `"${opts.paths.electronExecPath}" "${opts.paths.cliScriptPath}" %*`,
+            'exit /b %ERRORLEVEL%',
+            '',
+          ].join('\r\n')
+        : ['@echo off', `node "${opts.paths.cliScriptPath}" %*`, ''].join('\r\n');
+      writeFn(shimPath, cmdContent);
+      const pathRes = await updateWinPath(binDir);
+      if (pathRes.error) {
+        return {
+          ok: false,
+          status: { installed: false, binDir, shimPath, onPath: false },
+          message: `Wrote ${shimPath}, but failed to update User PATH.`,
+          error: pathRes.error,
+        };
+      }
+      return {
+        ok: true,
+        status: { installed: true, binDir, shimPath, onPath: true },
+        message: pathRes.added
+          ? `Installed "void" CLI to ${shimPath} and added ${binDir} to your User PATH. Open a new terminal to run "void status" or "void run -- docker compose up".`
+          : `Updated "void" CLI at ${shimPath} (already on your User PATH).`,
+      };
+    }
+
+    if (existsFn(shimPath)) {
+      try {
+        unlinkFn(shimPath);
+      } catch {
+        // Ignore if broken symlink race
+      }
+    }
+    symlinkFn(opts.paths.cliLauncherPath, shimPath);
+    try {
+      chmodFn(opts.paths.cliLauncherPath, 0o755);
+    } catch {
+      // Ignore if read-only app bundle
+    }
+    const check = checkVoidCliInPath(
+      { platform, homeDir: opts.homeDir, localAppData: opts.localAppData, envPath: opts.envPath },
+      () => true
+    );
+    return {
+      ok: true,
+      status: { installed: true, binDir, shimPath, onPath: check.onPath },
+      message: check.onPath
+        ? `Installed "void" CLI symlink at ${shimPath}. Try "void status" in your terminal!`
+        : `Installed "void" CLI at ${shimPath}. Add "${binDir}" to your shell PATH (e.g. export PATH="$HOME/.local/bin:$PATH").`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: { installed: false, binDir, shimPath, onPath: false },
+      message: 'Failed to install "void" CLI.',
+      error: err?.message || String(err),
+    };
+  }
 }

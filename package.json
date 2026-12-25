@@ -4,6 +4,7 @@
   "description": "Void — Local-first, post-quantum, AI-native secrets manager and AI agent credential vault",
   "main": "dist-electron/main/main.js",
   "bin": {
+    "void": "dist-electron/cli/voidCli.js",
     "void-run": "dist-electron/cli/voidRun.js",
     "void-mcp": "dist-electron/cli/voidMcp.js"
   },
@@ -61,6 +62,9 @@
         "from": "dist-cli",
         "to": "cli",
         "filter": [
+          "void",
+          "void.cjs",
+          "void.cmd",
           "void-mcp*",
           "void-run*",
           "void-origin-host*"

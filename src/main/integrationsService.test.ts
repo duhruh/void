@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildMcpSnippets,
+  checkVoidCliInPath,
+  installVoidCliToPath,
   isValidChromiumExtensionId,
   registerOriginBridgeNativeHost,
   resolveIntegrationPaths,
@@ -75,5 +77,41 @@ describe('integrationsService', () => {
     expect(ok.status?.browsers).toEqual(['Chrome', 'Edge', 'Brave', 'Firefox']);
     expect(regAdd).toHaveBeenCalledTimes(4);
     expect(writeFileSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('installs void CLI shim and reports PATH status cleanly on Windows and POSIX', async () => {
+    const paths = resolveIntegrationPaths({
+      isPackaged: true,
+      resourcesPath: 'C:\\Void\\resources',
+      appPath: 'C:\\Void\\resources\\app.asar',
+      execPath: 'C:\\Void\\Void.exe',
+      platform: 'win32',
+    });
+
+    const writeFileSync = vi.fn();
+    const mkdirSync = vi.fn();
+    const updateWindowsUserPath = vi.fn().mockResolvedValue({ added: true });
+
+    const res = await installVoidCliToPath(
+      { paths, platform: 'win32', localAppData: 'C:\\Users\\test\\AppData\\Local' },
+      { mkdirSync, writeFileSync, updateWindowsUserPath }
+    );
+    expect(res.ok).toBe(true);
+    expect(res.status.installed).toBe(true);
+    expect(writeFileSync).toHaveBeenCalledWith(
+      'C:\\Users\\test\\AppData\\Local\\Void\\bin\\void.cmd',
+      expect.stringContaining('ELECTRON_RUN_AS_NODE=1')
+    );
+
+    const status = checkVoidCliInPath(
+      {
+        platform: 'win32',
+        localAppData: 'C:\\Users\\test\\AppData\\Local',
+        envPath: 'C:\\Windows;C:\\Users\\test\\AppData\\Local\\Void\\bin',
+      },
+      () => true
+    );
+    expect(status.installed).toBe(true);
+    expect(status.onPath).toBe(true);
   });
 });

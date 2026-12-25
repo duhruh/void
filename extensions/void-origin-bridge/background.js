@@ -8,6 +8,35 @@ const extApi = typeof browser !== 'undefined' ? browser : chrome;
 let lastSentOrigin = null;
 let lastSentAt = 0;
 
+const bridgeState = {
+  connected: false,
+  lastOrigin: null,
+  lastHostname: null,
+  lastReportedAt: null,
+  lastError: null,
+  lastTabNonWeb: false,
+};
+
+function updateToolbarBadge() {
+  const actionApi = extApi.action || extApi.browserAction;
+  if (!actionApi || typeof actionApi.setBadgeText !== 'function') {
+    return;
+  }
+  try {
+    if (bridgeState.connected) {
+      actionApi.setBadgeText({ text: '●' });
+      actionApi.setBadgeBackgroundColor({ color: '#10B981' });
+    } else if (bridgeState.lastError) {
+      actionApi.setBadgeText({ text: '!' });
+      actionApi.setBadgeBackgroundColor({ color: '#F59E0B' });
+    } else {
+      actionApi.setBadgeText({ text: '' });
+    }
+  } catch {
+    // Badge API optional on restricted contexts.
+  }
+}
+
 /**
  * Extracts strictly `{ origin, hostname, updatedAt }` from a tab URL.
  * Rejects non-HTTP(S) schemes and embedded credentials.
@@ -39,55 +68,118 @@ function buildOriginReport(rawUrl) {
   };
 }
 
-function sendOriginReport(report, force = false) {
+function getStatusSnapshot() {
+  return {
+    connected: bridgeState.connected,
+    lastOrigin: bridgeState.lastOrigin,
+    lastHostname: bridgeState.lastHostname,
+    lastReportedAt: bridgeState.lastReportedAt,
+    lastError: bridgeState.lastError,
+    lastTabNonWeb: bridgeState.lastTabNonWeb,
+    extensionId: extApi.runtime && extApi.runtime.id ? extApi.runtime.id : '',
+  };
+}
+
+function sendOriginReport(report, force = false, onDone) {
   if (!report) {
+    bridgeState.lastTabNonWeb = true;
+    bridgeState.lastOrigin = null;
+    bridgeState.lastHostname = null;
+    if (typeof onDone === 'function') onDone(getStatusSnapshot());
     return;
   }
+  bridgeState.lastTabNonWeb = false;
   const now = Date.now();
   if (!force && report.origin === lastSentOrigin && now - lastSentAt < HEARTBEAT_INTERVAL_MS) {
+    if (typeof onDone === 'function') onDone(getStatusSnapshot());
     return;
   }
   lastSentOrigin = report.origin;
   lastSentAt = now;
 
-  try {
-    const result = extApi.runtime.sendNativeMessage(HOST_NAME, report, () => {
-      // Suppress disconnected host errors cleanly when Void Desktop is closed.
-      void extApi.runtime.lastError;
-    });
-    if (result && typeof result.catch === 'function') {
-      result.catch(() => {
-        // Void Desktop native host not running or not registered.
-      });
+  const handleResponse = (res) => {
+    const err = extApi.runtime.lastError;
+    if (err) {
+      bridgeState.connected = false;
+      bridgeState.lastError = err.message || 'Native bridge unreachable';
+      updateToolbarBadge();
+      if (typeof onDone === 'function') onDone(getStatusSnapshot());
+      return;
     }
-  } catch {
-    // Native messaging unavailable; degrade silently.
+    if (res && res.ok) {
+      bridgeState.connected = true;
+      bridgeState.lastOrigin = res.origin || report.origin;
+      bridgeState.lastHostname = report.hostname;
+      bridgeState.lastReportedAt = Date.now();
+      bridgeState.lastError = null;
+    } else {
+      bridgeState.connected = false;
+      bridgeState.lastError = (res && res.error) || 'Void Desktop is not running';
+    }
+    updateToolbarBadge();
+    if (typeof onDone === 'function') onDone(getStatusSnapshot());
+  };
+
+  try {
+    const maybePromise = extApi.runtime.sendNativeMessage(HOST_NAME, report, handleResponse);
+    if (maybePromise && typeof maybePromise.then === 'function') {
+      maybePromise
+        .then((res) => handleResponse(res))
+        .catch((err) => {
+          bridgeState.connected = false;
+          bridgeState.lastError = (err && err.message) || 'Native bridge unreachable';
+          updateToolbarBadge();
+          if (typeof onDone === 'function') onDone(getStatusSnapshot());
+        });
+    }
+  } catch (err) {
+    bridgeState.connected = false;
+    bridgeState.lastError = (err && err.message) || 'Native messaging unavailable';
+    updateToolbarBadge();
+    if (typeof onDone === 'function') onDone(getStatusSnapshot());
   }
 }
 
-function reportActiveTab(force = false) {
+function reportActiveTab(force = false, onDone) {
   try {
     if (typeof browser !== 'undefined' && browser.tabs && browser.tabs.query) {
       browser.tabs
         .query({ active: true, lastFocusedWindow: true })
         .then((tabs) => {
-          if (Array.isArray(tabs) && tabs[0] && tabs[0].url) {
-            sendOriginReport(buildOriginReport(tabs[0].url), force);
-          }
+          const url = Array.isArray(tabs) && tabs[0] ? tabs[0].url : '';
+          sendOriginReport(buildOriginReport(url), force, onDone);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (typeof onDone === 'function') onDone(getStatusSnapshot());
+        });
       return;
     }
 
     extApi.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
       void extApi.runtime.lastError;
-      if (Array.isArray(tabs) && tabs[0] && tabs[0].url) {
-        sendOriginReport(buildOriginReport(tabs[0].url), force);
-      }
+      const url = Array.isArray(tabs) && tabs[0] ? tabs[0].url : '';
+      sendOriginReport(buildOriginReport(url), force, onDone);
     });
   } catch {
-    // Ignore tab query failures in restricted contexts.
+    if (typeof onDone === 'function') onDone(getStatusSnapshot());
   }
+}
+
+if (extApi.runtime && extApi.runtime.onMessage) {
+  extApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || typeof message !== 'object') {
+      return false;
+    }
+    if (message.type === 'get-status') {
+      sendResponse(getStatusSnapshot());
+      return false;
+    }
+    if (message.type === 'ping-now') {
+      reportActiveTab(true, (snapshot) => sendResponse(snapshot));
+      return true;
+    }
+    return false;
+  });
 }
 
 extApi.tabs.onActivated.addListener(() => reportActiveTab(true));

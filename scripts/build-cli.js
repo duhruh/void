@@ -6,6 +6,7 @@ const rootDir = path.resolve(__dirname, '..');
 const outDir = path.join(rootDir, 'dist-cli');
 
 const entries = [
+  { name: 'void', src: path.join(rootDir, 'src', 'cli', 'voidCli.ts') },
   { name: 'void-mcp', src: path.join(rootDir, 'src', 'cli', 'voidMcp.ts') },
   { name: 'void-run', src: path.join(rootDir, 'src', 'cli', 'voidRun.ts') },
   { name: 'void-origin-host', src: path.join(rootDir, 'src', 'cli', 'voidOriginHost.ts') },

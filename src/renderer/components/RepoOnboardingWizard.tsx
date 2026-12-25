@@ -294,10 +294,14 @@ export default function RepoOnboardingWizard({
         {activeStep === 0 && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Alert severity="info" icon={<LockIcon fontSize="small" />}>
-              Void scans only <code>.env.example</code>, <code>.env.sample</code>, or{' '}
-              <code>.env.template</code>. Real secret files (<code>.env</code>,{' '}
-              <code>.env.local</code>, <code>.env.production</code>, <code>.env.development</code>)
-              are strictly excluded from reads, AI context, and logs.
+              <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.25 }}>
+                Why only .env.example?
+              </Typography>
+              Void reads <code>.env.example</code>, <code>.env.sample</code>, or{' '}
+              <code>.env.template</code> to discover <em>variable names</em> and write a safe,
+              committable <code>.env.void</code> pointer file (zero real secrets on disk). To
+              migrate an existing plaintext <code>.env</code>, use{' '}
+              <strong>+ Import / Paste</strong> in the top bar first.
             </Alert>
 
             <Box
@@ -721,6 +725,42 @@ export default function RepoOnboardingWizard({
                       • {h}
                     </Typography>
                   ))}
+                </Box>
+
+                <Box
+                  data-testid="repo-onboarding-run-guide"
+                  sx={{
+                    mt: 1,
+                    p: 2,
+                    borderRadius: '12px',
+                    border: '1px solid var(--specular-edge, rgba(124,58,237,0.3))',
+                    backgroundColor: 'rgba(124, 58, 237, 0.06)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 0.75,
+                  }}
+                >
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    How to run your app now (secrets stay in RAM)
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                    <code>void run</code> automatically loads <code>.env.void</code>, resolves{' '}
+                    <code>void://</code> pointers via Gatekeeper, and passes them strictly in RAM:
+                  </Typography>
+                  <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
+                    • Node / Python / Go: <strong>void run -- npm run dev</strong>
+                  </Typography>
+                  <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
+                    • Docker Compose: <strong>void run -- docker compose up</strong>
+                  </Typography>
+                  <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
+                    • Single Container: <strong>void run -- docker run -e API_KEY my-image</strong>
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                    Need the <code>void</code> command in your terminal? Click{' '}
+                    <strong>Install `void` CLI to PATH</strong> under{' '}
+                    <strong>Integrations &amp; AI Agents</strong>.
+                  </Typography>
                 </Box>
               </Box>
             )}
