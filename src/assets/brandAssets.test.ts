@@ -6,6 +6,7 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const ASSETS_DIR = path.join(REPO_ROOT, 'src/assets');
 const DOCS_DIR = path.join(REPO_ROOT, 'docs');
 const DOCS_ASSETS_DIR = path.join(DOCS_DIR, 'assets');
+const EXT_ICONS_DIR = path.join(REPO_ROOT, 'extensions/void-origin-bridge/icons');
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -131,18 +132,56 @@ describe('brand assets (Silver Core Mist & monoline VOID lockups)', () => {
     }
   });
 
-  it('ships valid multi-size docs/favicon.ico (16x16 and 32x32)', () => {
+  it('ships valid multi-size src/assets/icon.ico for Windows EXE, installer, and taskbar', () => {
+    const icoPath = path.join(ASSETS_DIR, 'icon.ico');
+    expect(fs.existsSync(icoPath)).toBe(true);
+    const buf = fs.readFileSync(icoPath);
+    const expectedSizes = [16, 24, 32, 48, 64, 128, 256];
+    expect(buf.length).toBeGreaterThan(6 + expectedSizes.length * 16);
+    expect(buf.readUInt16LE(0)).toBe(0); // reserved
+    expect(buf.readUInt16LE(2)).toBe(1); // icon type
+    expect(buf.readUInt16LE(4)).toBe(expectedSizes.length);
+    expectedSizes.forEach((size, idx) => {
+      const entryOffset = 6 + idx * 16;
+      const expectedByte = size === 256 ? 0 : size;
+      expect(buf.readUInt8(entryOffset), `entry ${idx} width`).toBe(expectedByte);
+      expect(buf.readUInt8(entryOffset + 1), `entry ${idx} height`).toBe(expectedByte);
+    });
+  });
+
+  it('ships Silver Core Mist docs/assets/logo.svg replacing the legacy padlock SVG', () => {
+    const logoSvg = fs.readFileSync(path.join(DOCS_ASSETS_DIR, 'logo.svg'), 'utf8');
+    const darkSvg = fs.readFileSync(path.join(ASSETS_DIR, 'dark.svg'), 'utf8');
+    assertWellFormedSvg(logoSvg, '0 0 128 128', 'docs/assets/logo.svg');
+    expect(logoSvg).toBe(darkSvg);
+    expect(logoSvg).not.toContain('viewBox="0 0 512 512"');
+    expect(logoSvg).not.toContain('<polygon');
+    expect(logoSvg).not.toContain('#4A3B75');
+  });
+
+  it('ships browser extension icons at 16, 32, 48, and 128px', () => {
+    for (const size of [16, 32, 48, 128]) {
+      const filePath = path.join(EXT_ICONS_DIR, `icon-${size}.png`);
+      expect(fs.existsSync(filePath), `${filePath} should exist`).toBe(true);
+      const dims = readPngDimensions(filePath);
+      expect(dims, `${filePath} dimensions`).toEqual({ width: size, height: size });
+    }
+  });
+
+  it('ships valid multi-size docs/favicon.ico (16x16, 32x32, and 48x48)', () => {
     const icoPath = path.join(DOCS_DIR, 'favicon.ico');
     expect(fs.existsSync(icoPath)).toBe(true);
     const buf = fs.readFileSync(icoPath);
-    expect(buf.length).toBeGreaterThan(38);
+    expect(buf.length).toBeGreaterThan(54);
     expect(buf.readUInt16LE(0)).toBe(0); // reserved
     expect(buf.readUInt16LE(2)).toBe(1); // icon type
-    expect(buf.readUInt16LE(4)).toBe(2); // 16x16 and 32x32 entries
+    expect(buf.readUInt16LE(4)).toBe(3); // 16x16, 32x32, and 48x48 entries
     expect(buf.readUInt8(6)).toBe(16);
     expect(buf.readUInt8(7)).toBe(16);
     expect(buf.readUInt8(22)).toBe(32);
     expect(buf.readUInt8(23)).toBe(32);
+    expect(buf.readUInt8(38)).toBe(48);
+    expect(buf.readUInt8(39)).toBe(48);
   });
 
   it('updates README.md header to feature the integrated V[◉]ID lockup', () => {

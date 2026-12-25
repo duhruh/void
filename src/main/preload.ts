@@ -60,6 +60,10 @@ import type {
 } from './core/ai/types';
 import type { IngestApproveResult, IngestParseResult } from './core/ai/ingestionService';
 import type { SecurityBriefingSnapshot } from './core/ai/briefingService';
+import type {
+  DraftBrokerPolicyInput,
+  DraftBrokerPolicyResult,
+} from './core/ai/policyCopilot';
 import type { FirewallStatusSnapshot } from './firewall/types';
 import type { FirewallAllowlistRule } from './firewall/allowlistStore';
 import type {
@@ -876,6 +880,8 @@ contextBridge.exposeInMainWorld('ai', {
     ipcRenderer.invoke('ai:ingest-approve', sessionId, editedDraft, vaultId),
   ingestCancel: (sessionId: string): Promise<boolean> =>
     ipcRenderer.invoke('ai:ingest-cancel', sessionId),
+  draftBrokerPolicy: (input: DraftBrokerPolicyInput): Promise<DraftBrokerPolicyResult> =>
+    ipcRenderer.invoke('ai:draft-broker-policy', input),
 });
 
 contextBridge.exposeInMainWorld('firewall', {

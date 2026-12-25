@@ -27,6 +27,7 @@ import ScheduleIcon from '@mui/icons-material/ScheduleOutlined';
 import DnsIcon from '@mui/icons-material/DnsOutlined';
 import { useTheme } from '@mui/material/styles';
 import type { AppConfig } from '../../main/config';
+import type { BrokerIntentSummary } from '../../main/core/ai/types';
 import type { PinentryRequest } from '../../main/pinentryServer';
 import type {
   AgentConsentPromptPayload,
@@ -179,6 +180,177 @@ function buildCallerTooltip(caller: CallerAttribution): string {
     lines.push(`Parent chain: ${chainText}`);
   }
   return lines.join('\n');
+}
+
+function formatSignalLabel(signal: string): string {
+  switch (signal) {
+    case 'read_only':
+      return 'Read only';
+    case 'mutating_method':
+      return 'Mutating request';
+    case 'destructive_intent':
+      return 'Destructive intent';
+    case 'host_mismatch':
+      return 'Host mismatch';
+    case 'wildcard_host_scope':
+      return 'Wildcard host';
+    case 'large_encoded_body':
+      return 'Large encoded body';
+    case 'unverified_caller':
+      return 'Unverified caller';
+    case 'raw_break_glass':
+      return 'Raw break-glass';
+    case 'touch_required':
+      return 'Touch required';
+    case 'sensitive_payload_marker':
+      return 'Sensitive marker';
+    case 'prompt_injection_detected':
+      return 'Prompt injection';
+    case 'obfuscated_exfiltration':
+      return 'Obfuscated exfiltration';
+    default:
+      return signal.replace(/[_-]+/g, ' ').trim();
+  }
+}
+
+interface IntentSummaryPanelProps {
+  intentSummary: BrokerIntentSummary;
+}
+
+function IntentSummaryPanel({ intentSummary }: IntentSummaryPanelProps) {
+  const { summary, riskLevel, signals, suggestedPolicyPatch } = intentSummary;
+  const isHigh = riskLevel === 'high';
+  const isMedium = riskLevel === 'medium';
+
+  const badgeLabel = isHigh ? 'High risk' : isMedium ? 'Medium risk' : 'Low risk';
+  const badgeColor = isHigh ? '#FB7185' : isMedium ? '#F59E0B' : 'var(--color-primary)';
+  const badgeBg = isHigh
+    ? 'rgba(251, 113, 133, 0.2)'
+    : isMedium
+      ? 'rgba(245, 158, 11, 0.18)'
+      : 'rgba(181, 153, 255, 0.16)';
+  const panelBg = isHigh
+    ? 'rgba(245, 158, 11, 0.12)'
+    : isMedium
+      ? 'rgba(245, 158, 11, 0.08)'
+      : 'var(--color-surface-variant)';
+  const panelBorder = isHigh
+    ? 'rgba(251, 113, 133, 0.48)'
+    : isMedium
+      ? 'rgba(245, 158, 11, 0.32)'
+      : 'var(--glass-border)';
+
+  return (
+    <Box
+      data-testid="intent-summary-panel"
+      data-risk-level={riskLevel}
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 0.65,
+        p: 1.1,
+        borderRadius: '12px',
+        backgroundColor: panelBg,
+        border: `1px solid ${panelBorder}`,
+      }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.75 }}>
+        <Typography
+          variant="caption"
+          sx={{
+            fontSize: '0.68rem',
+            fontWeight: 600,
+            textTransform: 'uppercase',
+            letterSpacing: '0.07em',
+            color: 'var(--color-outline)',
+          }}
+        >
+          Advisory Intent Summary
+        </Typography>
+        <Chip
+          size="small"
+          data-testid="intent-risk-badge"
+          data-risk-level={riskLevel}
+          icon={
+            isHigh || isMedium ? (
+              <WarningAmberIcon sx={{ fontSize: 13, color: `${badgeColor} !important` }} />
+            ) : (
+              <InfoOutlinedIcon sx={{ fontSize: 13, color: `${badgeColor} !important` }} />
+            )
+          }
+          label={badgeLabel}
+          sx={{
+            height: 20,
+            fontSize: '0.68rem',
+            fontWeight: 700,
+            backgroundColor: badgeBg,
+            color: badgeColor,
+            border: `1px solid ${panelBorder}`,
+          }}
+        />
+      </Box>
+
+      <Tooltip title={summary} arrow placement="top">
+        <Typography
+          variant="body2"
+          data-testid="intent-summary-text"
+          sx={{
+            fontSize: '0.8rem',
+            lineHeight: 1.35,
+            color: 'var(--color-on-surface)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            userSelect: 'text',
+          }}
+        >
+          {summary}
+        </Typography>
+      </Tooltip>
+
+      {signals.length > 0 && (
+        <Box
+          data-testid="intent-signal-chips"
+          sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}
+        >
+          {signals.map((signal) => (
+            <Chip
+              key={signal}
+              size="small"
+              data-testid={`intent-signal-${signal}`}
+              label={formatSignalLabel(signal)}
+              sx={{
+                height: 20,
+                fontSize: '0.67rem',
+                fontFamily: 'var(--font-mono)',
+                fontWeight: isHigh ? 600 : 500,
+                backgroundColor: isHigh
+                  ? 'rgba(251, 113, 133, 0.16)'
+                  : 'rgba(147, 143, 153, 0.16)',
+                color: isHigh ? '#FDA4AF' : 'var(--color-on-surface-variant)',
+                border: isHigh ? '1px solid rgba(251, 113, 133, 0.3)' : 'none',
+              }}
+            />
+          ))}
+        </Box>
+      )}
+
+      {suggestedPolicyPatch && Object.keys(suggestedPolicyPatch).length > 0 && (
+        <Typography
+          variant="caption"
+          data-testid="intent-advisory-note"
+          sx={{
+            fontSize: '0.68rem',
+            color: isHigh ? '#FCD34D' : 'var(--color-outline)',
+          }}
+        >
+          {suggestedPolicyPatch.action === 'deny'
+            ? 'Advisory only: denial and stricter policy recommended — human decision required.'
+            : 'Advisory only: stricter policy suggested — human decision required.'}
+        </Typography>
+      )}
+    </Box>
+  );
 }
 
 interface CallerBadgeProps {
@@ -736,9 +908,11 @@ export default function GatekeeperPopup({
   }, [shakeKey, req, displayedError, capsLock, consentArmed, preferLegacyApi]);
 
   const injectMeta = agentReq ? formatInjectMode(agentReq.injectMode) : null;
+  const isHighRiskIntent = req?.intentSummary?.riskLevel === 'high';
   const isFirewallWarning =
-    mode === 'agent-consent' &&
-    (agentReq?.injectMode === 'raw_lease' || Boolean(req?.caller && !req.caller.verified));
+    isHighRiskIntent ||
+    (mode === 'agent-consent' &&
+      (agentReq?.injectMode === 'raw_lease' || Boolean(req?.caller && !req.caller.verified)));
   const gatekeeperAmbientState = resolveAmbientState({
     firewallAlert: isFirewallWarning,
     hasAgentLease: mode === 'agent-consent' && !isFirewallWarning,
@@ -774,8 +948,9 @@ export default function GatekeeperPopup({
           flexDirection: 'column',
           padding: '18px 20px',
           boxShadow: 'var(--elevation-3)',
-          border:
-            mode === 'agent-consent' && agentReq?.injectMode === 'raw_lease'
+          border: isHighRiskIntent
+            ? '1px solid rgba(251, 113, 133, 0.55)'
+            : mode === 'agent-consent' && agentReq?.injectMode === 'raw_lease'
               ? '1px solid rgba(239, 68, 68, 0.5)'
               : mode === 'agent-consent' && req?.caller && !req.caller.verified
                 ? '1px solid rgba(245, 158, 11, 0.5)'
@@ -834,6 +1009,11 @@ export default function GatekeeperPopup({
 
         {/* Caller Attribution Badge (compact for non-consent modes) */}
         {req?.caller && mode !== 'agent-consent' && <CallerBadge caller={req.caller} />}
+
+        {/* Advisory Intent Summary (non-agent-consent modes when attached) */}
+        {req?.intentSummary && mode !== 'agent-consent' && (
+          <IntentSummaryPanel intentSummary={req.intentSummary} />
+        )}
 
         {/* MODE 1: Legacy PIN / Passphrase */}
         {mode === 'legacy-pin' && (
@@ -1630,6 +1810,47 @@ export default function GatekeeperPopup({
               >
                 {agentReq.reason}
               </Typography>
+            )}
+
+            {/* Advisory Intent Summary */}
+            {req?.intentSummary && <IntentSummaryPanel intentSummary={req.intentSummary} />}
+
+            {/* Awaiting human touch/consent violet-silver pulse (zero green) */}
+            {!submitting && (
+              <Box
+                data-testid="agent-consent-singularity"
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 1,
+                  py: 0.25,
+                }}
+              >
+                <VoidSingularity
+                  variant="singularity-pulse"
+                  size={28}
+                  tone="spectral"
+                  isDarkMode={isDarkMode}
+                  label={
+                    agentReq.requireTouch
+                      ? 'Awaiting human touch confirmation'
+                      : 'Awaiting human consent decision'
+                  }
+                />
+                <Typography
+                  variant="caption"
+                  sx={{
+                    fontSize: '0.72rem',
+                    color: 'var(--color-on-surface-variant)',
+                    letterSpacing: '0.02em',
+                  }}
+                >
+                  {agentReq.requireTouch
+                    ? 'Awaiting human touch & consent…'
+                    : 'Awaiting human consent…'}
+                </Typography>
+              </Box>
             )}
 
             {!consentArmed && (
