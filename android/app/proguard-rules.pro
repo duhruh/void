@@ -5,5 +5,16 @@
 -keep class org.eclipse.jgit.** { *; }
 -keep class org.apache.sshd.** { *; }
 -dontwarn org.apache.sshd.**
+-dontwarn org.eclipse.jgit.**
 -dontwarn org.ietf.jgss.**
+-dontwarn javax.management.**
+-dontwarn java.lang.management.**
+-dontwarn javax.security.auth.**
+-dontwarn org.bouncycastle.**
+-dontwarn net.i2p.**
+-dontwarn com.jcraft.**
+-dontwarn org.slf4j.**
+-dontwarn edu.umd.cs.findbugs.annotations.**
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
