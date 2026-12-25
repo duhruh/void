@@ -34,3 +34,14 @@ test-results/
 playwright-report/
 
 prds/
+
+# Rust & Android build outputs
+core/target/
+android/.gradle/
+android/build/
+android/**/build/
+android/local.properties
+android/core-hardware/src/main/jniLibs/
+android/app/signing/
+*.jks
+*.keystore
