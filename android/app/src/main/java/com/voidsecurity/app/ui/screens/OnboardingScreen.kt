@@ -1,5 +1,7 @@
 package com.voidsecurity.app.ui.screens
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,6 +96,9 @@ fun OnboardingScreen(
     val tokens = LocalVoidTokens.current
 
     var step by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = step > 0) {
+        step -= 1
+    }
     var isExistingRepo by remember { mutableStateOf(true) }
     var vaultAlias by remember { mutableStateOf("Personal") }
     var remoteUrl by remember { mutableStateOf("") }

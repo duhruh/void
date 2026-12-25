@@ -6,6 +6,8 @@ import com.voidsecurity.app.ui.seasonal.detectActiveHoliday
 import java.time.LocalDate
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +41,26 @@ class VoidDropAndSeasonalTest {
             threw = true
         }
         assertTrue(threw)
+    }
+
+    @Test
+    fun parseDropUrlAcceptsValidDropLinksAndRejectsInvalidUrls() {
+        val keyHex = VoidDropCrypto.generateAesKeyHex()
+        val sid = VoidDropCrypto.generateSessionId()
+        val defaultUrl = VoidDropCrypto.buildDropShareUrl(sid, keyHex)
+        val parsed = VoidDropCrypto.parseDropUrl(defaultUrl)
+        assertNotNull(parsed)
+        assertEquals(sid, parsed?.sessionId)
+        assertEquals(keyHex, parsed?.keyHex)
+
+        val customUrl = "https://drop.example.org/drop.html?db=https%3A%2F%2Frelay.example.org#s=$sid&k=$keyHex"
+        val customParsed = VoidDropCrypto.parseDropUrl(customUrl)
+        assertNotNull(customParsed)
+        assertEquals("https://relay.example.org", customParsed?.signalingUrl)
+
+        assertNull(VoidDropCrypto.parseDropUrl("https://example.com"))
+        assertNull(VoidDropCrypto.parseDropUrl("https://example.com/drop.html#s=short&k=bad"))
+        assertNull(VoidDropCrypto.parseDropUrl("not-a-url"))
     }
 
     @Test

@@ -21,7 +21,7 @@ class VoidApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val keystore = BiometricVaultKeystore(this)
-        val gitRepo = VaultGitRepository()
+        val gitRepo = VaultGitRepository.withHardwareSsh(keystore)
         vaultRepository = VaultRepositoryManager(this, keystore, gitRepo)
 
         AutofillBridgeRegistry.provider = object : AutofillBridgeProvider {
