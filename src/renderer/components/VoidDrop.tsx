@@ -82,6 +82,9 @@ export interface VoidDropPrefillRequest {
   name?: string;
   quickPreset?: boolean;
   sandboxPreset?: boolean;
+  file?: File;
+  fileToken?: FileTokenInfo;
+  redactIntent?: boolean;
 }
 
 interface VoidDropProps {
@@ -323,13 +326,35 @@ export default function VoidDrop({
   const signalingApiKey = activeSignaling.apiKey;
   const iceServersKey = JSON.stringify(activeSignaling.iceServers);
 
-  // Apply prefill request (e.g. from Dashboard "Void Drop" button)
+  // Apply prefill request (e.g. from Dashboard "Void Drop" button or Singularity Footer Bar)
   useEffect(() => {
     if (!prefillRequest || prefillRequest.id === lastPrefillIdRef.current) return;
     lastPrefillIdRef.current = prefillRequest.id;
-    setMode('text');
-    setText(prefillRequest.text);
-    pendingNameRef.current = prefillRequest.name || null;
+    clearPendingPreflight();
+
+    if (prefillRequest.fileToken) {
+      setMode('file');
+      setFile(null);
+      setSelectedFileToken(prefillRequest.fileToken);
+      setText('');
+      pendingNameRef.current = prefillRequest.name || prefillRequest.fileToken.name || null;
+    } else if (prefillRequest.file) {
+      setMode('file');
+      setSelectedFileToken((prev) => {
+        if (prev) {
+          window.fileTokens?.release(prev.token).catch(() => {});
+        }
+        return null;
+      });
+      setFile(prefillRequest.file);
+      setText('');
+      pendingNameRef.current = prefillRequest.name || prefillRequest.file.name || null;
+    } else {
+      setMode('text');
+      setText(prefillRequest.text);
+      pendingNameRef.current = prefillRequest.name || null;
+    }
+
     const useQuickPreset = prefillRequest.quickPreset ?? prefillRequest.sandboxPreset;
     if (useQuickPreset !== false) {
       setLifetime(QUICK_DROP_TTL_MS);
@@ -338,7 +363,7 @@ export default function VoidDrop({
     }
     setFormError(null);
     onPrefillConsumed?.();
-  }, [prefillRequest, onPrefillConsumed]);
+  }, [prefillRequest, onPrefillConsumed, clearPendingPreflight]);
 
   const applyQuickPreset = () => {
     setLifetime(QUICK_DROP_TTL_MS);

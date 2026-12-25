@@ -45,6 +45,7 @@ export interface RepoOnboardingWizardProps {
   open: boolean;
   onClose: () => void;
   onComplete?: (result: RepoOnboardingExecuteResult) => void;
+  initialDirPath?: string;
 }
 
 interface VariableDraftState {
@@ -60,6 +61,7 @@ export default function RepoOnboardingWizard({
   open,
   onClose,
   onComplete,
+  initialDirPath,
 }: RepoOnboardingWizardProps) {
   const [activeStep, setActiveStep] = useState(0);
   const [dirPath, setDirPath] = useState('');
@@ -92,8 +94,11 @@ export default function RepoOnboardingWizard({
   useEffect(() => {
     if (open) {
       resetWizard();
+      if (initialDirPath?.trim()) {
+        setDirPath(initialDirPath.trim());
+      }
     }
-  }, [open, resetWizard]);
+  }, [open, initialDirPath, resetWizard]);
 
   const buildMappings = useCallback((): RepoOnboardingVarMapping[] => {
     if (!scanResult) return [];
@@ -142,19 +147,16 @@ export default function RepoOnboardingWizard({
     });
   }, [scanResult, variableDrafts]);
 
-  const handleSelectDirectory = async () => {
+  const runScanDirectory = async (targetPath: string) => {
     setErrorMessage(null);
-    if (!window.workflows?.selectRepoDirectory || !window.workflows?.repoOnboardingScan) {
+    if (!window.workflows?.repoOnboardingScan) {
       setErrorMessage('Repo onboarding workflow API is unavailable in this environment.');
       return;
     }
-
     try {
-      const selected = await window.workflows.selectRepoDirectory();
-      if (!selected) return;
-      setDirPath(selected);
+      setDirPath(targetPath);
       setIsBusy(true);
-      const result = await window.workflows.repoOnboardingScan(selected);
+      const result = await window.workflows.repoOnboardingScan(targetPath);
       setScanResult(result);
       const initialDrafts: Record<string, VariableDraftState> = {};
       for (const v of result.variables) {
@@ -174,6 +176,22 @@ export default function RepoOnboardingWizard({
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const handleSelectDirectory = async () => {
+    setErrorMessage(null);
+    if (!window.workflows?.selectRepoDirectory || !window.workflows?.repoOnboardingScan) {
+      setErrorMessage('Repo onboarding workflow API is unavailable in this environment.');
+      return;
+    }
+
+    try {
+      const selected = await window.workflows.selectRepoDirectory();
+      if (!selected) return;
+      await runScanDirectory(selected);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -330,15 +348,27 @@ export default function RepoOnboardingWizard({
                   {dirPath || 'No directory selected yet.'}
                 </Typography>
               </Box>
-              <Button
-                variant="contained"
-                startIcon={<FolderOpenIcon />}
-                onClick={handleSelectDirectory}
-                disabled={isBusy}
-                sx={{ textTransform: 'none', borderRadius: '10px', flexShrink: 0 }}
-              >
-                {isBusy ? 'Scanning…' : 'Select Repository'}
-              </Button>
+              <Box sx={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+                {dirPath && !scanResult && (
+                  <Button
+                    variant="contained"
+                    onClick={() => void runScanDirectory(dirPath)}
+                    disabled={isBusy}
+                    sx={{ textTransform: 'none', borderRadius: '10px' }}
+                  >
+                    {isBusy ? 'Scanning…' : 'Scan'}
+                  </Button>
+                )}
+                <Button
+                  variant={dirPath && !scanResult ? 'outlined' : 'contained'}
+                  startIcon={<FolderOpenIcon />}
+                  onClick={handleSelectDirectory}
+                  disabled={isBusy}
+                  sx={{ textTransform: 'none', borderRadius: '10px', flexShrink: 0 }}
+                >
+                  {isBusy ? 'Scanning…' : 'Select Repository'}
+                </Button>
+              </Box>
             </Box>
 
             {scanResult && (

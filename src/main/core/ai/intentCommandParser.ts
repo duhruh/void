@@ -3,7 +3,15 @@ import type { DashboardAction } from '../../../renderer/utils/quickCreate';
 
 export type IntentCommandMode = 'command' | 'suggestion';
 
-export type IntentCommandKind = 'share' | 'lease' | 'audit' | 'redact-drop' | 'ask';
+export type IntentCommandKind =
+  | 'share'
+  | 'lease'
+  | 'audit'
+  | 'redact-drop'
+  | 'ask'
+  | 'scan'
+  | 'cleanup'
+  | 'workflows';
 
 export interface ShareIntentCommand {
   kind: 'share';
@@ -61,12 +69,46 @@ export interface AskIntentCommand {
   confirmationTarget: 'doc-qa';
 }
 
+export type SecurityWorkflowHint = 'email' | 'rotate' | 'pwgen' | 'pq' | 'panic';
+
+export interface ScanIntentCommand {
+  kind: 'scan';
+  mode: IntentCommandMode;
+  raw: string;
+  dirPath?: string;
+  label: string;
+  description: string;
+  confirmationTarget: 'repo-onboarding';
+}
+
+export interface CleanupIntentCommand {
+  kind: 'cleanup';
+  mode: IntentCommandMode;
+  raw: string;
+  label: string;
+  description: string;
+  confirmationTarget: 'vault-cleanup';
+}
+
+export interface WorkflowsIntentCommand {
+  kind: 'workflows';
+  mode: IntentCommandMode;
+  raw: string;
+  workflowHint?: SecurityWorkflowHint;
+  label: string;
+  description: string;
+  confirmationTarget: 'security-workflows';
+}
+
 export type ParsedIntentCommand =
   | ShareIntentCommand
   | LeaseIntentCommand
   | AuditIntentCommand
   | RedactDropIntentCommand
-  | AskIntentCommand;
+  | AskIntentCommand
+  | ScanIntentCommand
+  | CleanupIntentCommand
+  | WorkflowsIntentCommand;
 
 export interface ContextBoostResult {
   /** Paths matching local context, sorted by match score descending (ties preserve original order). */
@@ -381,12 +423,74 @@ function parseAskCommand(raw: string, rest: string, mode: IntentCommandMode): As
   };
 }
 
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function parseScanArgs(raw: string, rest: string, mode: IntentCommandMode): ScanIntentCommand {
+  const cleanedPath = stripOuterQuotes(rest);
+  const dirPath = cleanedPath || undefined;
+  return {
+    kind: 'scan',
+    mode,
+    raw,
+    dirPath,
+    label: dirPath ? `Scan repo: ${dirPath}` : 'Scan a Repo for .env files',
+    description: 'Opens Repo Onboarding Wizard — never modifies files without confirmation',
+    confirmationTarget: 'repo-onboarding',
+  };
+}
+
+function parseCleanupCommand(raw: string, mode: IntentCommandMode): CleanupIntentCommand {
+  return {
+    kind: 'cleanup',
+    mode,
+    raw,
+    label: 'Vault Cleanup & Refactor',
+    description: 'Opens Vault Cleanup modal to review taxonomy suggestions',
+    confirmationTarget: 'vault-cleanup',
+  };
+}
+
+function parseWorkflowsCommand(
+  raw: string,
+  workflowHint: SecurityWorkflowHint | undefined,
+  mode: IntentCommandMode
+): WorkflowsIntentCommand {
+  const labelMap: Record<SecurityWorkflowHint, string> = {
+    email: 'Email Migration Workflow',
+    rotate: 'Rotation Coach Workflow',
+    pwgen: 'Constraint Password Generator',
+    pq: 'Post-Quantum Advisor',
+    panic: 'Incident Panic Mode',
+  };
+  return {
+    kind: 'workflows',
+    mode,
+    raw,
+    workflowHint,
+    label: workflowHint ? labelMap[workflowHint] : 'Guided Security Workflows',
+    description: 'Opens Guided Security Workflows modal',
+    confirmationTarget: 'security-workflows',
+  };
+}
+
 /**
  * Parse explicit `/` intent commands and bare natural-language verb-phrase suggestions.
  *
  * Locked design decision (A1):
- * - Explicit `/` prefix (`/share`, `/lease`, `/audit`, `/redact`, `/ask`) returns `mode: 'command'`.
- * - Bare verb phrases (`share ...`, `lease ...`, `audit ...`, `redact ...`) return `mode: 'suggestion'`
+ * - Explicit `/` prefix (`/share`, `/drop`, `/lease`, `/audit`, `/redact`, `/ask`, `/scan`, `/onboard`,
+ *   `/cleanup`, `/refactor`, `/workflows`, `/rotate`, `/panic`, `/pwgen`, `/pq`) returns `mode: 'command'`.
+ * - Bare verb phrases (`share ...`, `drop ...`, `lease ...`, `audit ...`, `redact ...`, `scan repo ...`,
+ *   `onboard repo ...`, `cleanup vault`, `refactor vault`) return `mode: 'suggestion'`
  *   so callers can surface them as a secondary row without hijacking Enter on a matching secret.
  * - Existing `/new` and `/totp` / `/otp` commands are left to `parseQuickAccessCommand` / `parseTotpModeQuery`.
  */
@@ -412,6 +516,7 @@ export function parseIntentCommand(query: string): ParsedIntentCommand | null {
 
     switch (command) {
       case 'share':
+      case 'drop':
         return parseShareArgs(trimmed, rest, 'command');
       case 'lease':
         return parseLeaseArgs(trimmed, rest, 'command');
@@ -427,13 +532,30 @@ export function parseIntentCommand(query: string): ParsedIntentCommand | null {
       }
       case 'ask':
         return parseAskCommand(trimmed, rest, 'command');
+      case 'scan':
+      case 'onboard':
+        return parseScanArgs(trimmed, rest, 'command');
+      case 'cleanup':
+      case 'refactor':
+        return parseCleanupCommand(trimmed, 'command');
+      case 'workflows':
+      case 'workflow':
+        return parseWorkflowsCommand(trimmed, undefined, 'command');
+      case 'rotate':
+        return parseWorkflowsCommand(trimmed, 'rotate', 'command');
+      case 'panic':
+        return parseWorkflowsCommand(trimmed, 'panic', 'command');
+      case 'pwgen':
+        return parseWorkflowsCommand(trimmed, 'pwgen', 'command');
+      case 'pq':
+        return parseWorkflowsCommand(trimmed, 'pq', 'command');
       default:
         return null;
     }
   }
 
   // Bare natural-language verb-phrase suggestion mode (never hijacks Enter)
-  const shareMatch = /^share\s+(.+)$/i.exec(trimmed);
+  const shareMatch = /^(?:share|drop)\s+(.+)$/i.exec(trimmed);
   if (shareMatch) {
     return parseShareArgs(trimmed, shareMatch[1].trim(), 'suggestion');
   }
@@ -450,6 +572,15 @@ export function parseIntentCommand(query: string): ParsedIntentCommand | null {
 
   if (/^redact(?:\s+(?:and\s+)?drop)?$/i.test(trimmed)) {
     return parseRedactDropCommand(trimmed, 'suggestion');
+  }
+
+  const scanMatch = /^(?:scan|onboard)\s+repo(?:\s+(.+))?$/i.exec(trimmed);
+  if (scanMatch) {
+    return parseScanArgs(trimmed, (scanMatch[1] ?? '').trim(), 'suggestion');
+  }
+
+  if (/^(?:cleanup|refactor)\s+vault$/i.test(trimmed)) {
+    return parseCleanupCommand(trimmed, 'suggestion');
   }
 
   return null;
@@ -497,6 +628,23 @@ export function toDashboardAction(cmd: ParsedIntentCommand): DashboardAction {
         action: 'intent',
         intent: 'ask',
         query: cmd.query || undefined,
+      };
+    case 'scan':
+      return {
+        action: 'intent',
+        intent: 'scan',
+        dirPath: cmd.dirPath,
+      };
+    case 'cleanup':
+      return {
+        action: 'intent',
+        intent: 'cleanup',
+      };
+    case 'workflows':
+      return {
+        action: 'intent',
+        intent: 'workflows',
+        workflowHint: cmd.workflowHint,
       };
   }
 }
