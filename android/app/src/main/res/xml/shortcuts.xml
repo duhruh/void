@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_search"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/tile_quick_search">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.voidsecurity.app"
+            android:targetClass="com.voidsecurity.app.MainActivity">
+            <extra android:name="com.voidsecurity.app.EXTRA_LAUNCH_ACTION" android:value="quick_search" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_create"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/app_name">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.voidsecurity.app"
+            android:targetClass="com.voidsecurity.app.MainActivity">
+            <extra android:name="com.voidsecurity.app.EXTRA_LAUNCH_ACTION" android:value="quick_create" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="pwgen"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/tile_pwgen">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.voidsecurity.app"
+            android:targetClass="com.voidsecurity.app.MainActivity">
+            <extra android:name="com.voidsecurity.app.EXTRA_LAUNCH_ACTION" android:value="pwgen" />
+        </intent>
+    </shortcut>
+</shortcuts>
