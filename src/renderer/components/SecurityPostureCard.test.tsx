@@ -264,4 +264,45 @@ describe('SecurityPostureCard', () => {
       });
     });
   });
+
+  it('opens Ask Crypto & PQ Advisor drawer and launches Migration Wizard action', async () => {
+    const onUpgradeToAgePq = vi.fn();
+    window.workflows = {
+      askCryptoAdvisor: vi.fn().mockResolvedValue({
+        question: 'Should I upgrade my vault to post-quantum encryption?',
+        answer: 'Your vault uses classical encryption. Launch the Migration Wizard to add Age PQ.',
+        source: 'deterministic',
+        aiStatus: 'disabled',
+        findings: [],
+        actions: [
+          {
+            id: 'launch-pq-migration',
+            label: 'Launch PQ Migration Wizard',
+            kind: 'open-migration-wizard',
+            description: 'Non-destructively migrate to Age PQ.',
+            primary: true,
+          },
+        ],
+        privateKeysAccessed: false,
+        generatedAt: 1700000000000,
+      }),
+    } as any;
+
+    render(<SecurityPostureCard open={true} onUpgradeToAgePq={onUpgradeToAgePq} />);
+
+    fireEvent.click(screen.getByTestId('crypto-advisor-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask' }));
+
+    await waitFor(() => {
+      expect(window.workflows?.askCryptoAdvisor).toHaveBeenCalledWith({
+        question: 'Should I upgrade my vault to post-quantum encryption?',
+      });
+    });
+
+    expect(await screen.findByTestId('crypto-advisor-response')).toHaveTextContent(
+      /Launch the Migration Wizard/i
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Launch PQ Migration Wizard' }));
+    expect(onUpgradeToAgePq).toHaveBeenCalledTimes(1);
+  });
 });

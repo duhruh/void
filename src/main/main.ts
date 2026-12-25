@@ -212,6 +212,21 @@ import { ClipboardWatcher } from './firewall/clipboardWatcher';
 import { ContextAwareness } from './firewall/contextAwareness';
 import { sanitizeAiConfig } from './config';
 import { generatePasswordFromArgs } from './core/pwgen';
+import {
+  askCryptoAdvisor,
+  buildEmailMigrationPlan,
+  buildRotationCoachPlan,
+  generateConstraintPassword,
+  runIncidentPanic,
+  type ConstraintPwgenRequest,
+  type CryptoAdvisorRequest,
+  type EmailMigrationEntryInput,
+  type EmailMigrationIpcRequest,
+  type IncidentEntryInput,
+  type IncidentPanicRequest,
+  type RotationCoachEntryInput,
+  type RotationCoachIpcRequest,
+} from './workflows';
 import { GopassBackend } from './backends/gopassBackend';
 import { AgeGitBackend, AGE_RECIPIENTS_FILENAME } from './backends/ageGitBackend';
 import {
@@ -1708,7 +1723,7 @@ function createPwgenWindow(useDevServer: boolean) {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'window');
   pwgenWindow = new BrowserWindow({
     width: 400,
-    height: 220,
+    height: 268,
     frame: false,
     resizable: false,
     alwaysOnTop: true,
@@ -2947,8 +2962,8 @@ function setupIpcHandlers() {
     }
   );
 
-  ipcMain.handle('security:posture-audit', async () => {
-    return runSecurityPostureAudit(currentConfig, {
+  const runCurrentSecurityPostureAudit = () =>
+    runSecurityPostureAudit(currentConfig, {
       getAgeVaults: async () => {
         const mounted = vaultRegistry.listVaults().filter((v) => v.kind === 'void-native' || v.kind === 'age-git');
         const results = await Promise.all(
@@ -2974,6 +2989,9 @@ function setupIpcHandlers() {
         return res.slots;
       },
     });
+
+  ipcMain.handle('security:posture-audit', async () => {
+    return runCurrentSecurityPostureAudit();
   });
 
   ipcMain.handle('security:harden-gpg-agent-ttl', async () => {
@@ -5516,6 +5534,270 @@ function setupIpcHandlers() {
     const origin = originBridge.reportOrigin(report);
     return { accepted: origin !== null, origin };
   });
+
+  // Guided Security Workflows (RFC 0002 M10 / #97)
+  const listEntriesForWorkflows = async (
+    vaultId?: string,
+    options?: { includeSecret?: boolean }
+  ): Promise<
+    Array<{
+      id: string;
+      path: string;
+      vaultId: string;
+      type: VaultEntry['type'];
+      tags: string[];
+      brokerable: boolean;
+      updatedAt: number;
+      metadata: Record<string, string>;
+      secret?: string;
+      classicalOnlyHistory: boolean;
+    }>
+  > => {
+    const allVaults = vaultRegistry.listVaults();
+    const targetVaults = vaultId ? allVaults.filter((v) => v.id === vaultId) : allVaults;
+    const results: Array<{
+      id: string;
+      path: string;
+      vaultId: string;
+      type: VaultEntry['type'];
+      tags: string[];
+      brokerable: boolean;
+      updatedAt: number;
+      metadata: Record<string, string>;
+      secret?: string;
+      classicalOnlyHistory: boolean;
+    }> = [];
+
+    for (const v of targetVaults) {
+      let backend;
+      try {
+        backend = vaultRegistry.get(v.id);
+      } catch {
+        continue;
+      }
+      const classicalOnlyHistory = !backend.supportsNativePQ;
+      let summaries;
+      try {
+        summaries = await backend.list();
+      } catch {
+        continue;
+      }
+      for (const summary of summaries) {
+        try {
+          const entry = await backend.get(summary.id, {
+            caller: 'void-security-workflows',
+            purpose: options?.includeSecret ? 'in-ram-reuse-check' : 'metadata-workflow-scan',
+            userInitiated: true,
+          });
+          results.push({
+            id: entry.id,
+            path: entry.path,
+            vaultId: v.id,
+            type: entry.type,
+            tags: entry.tags ?? [],
+            brokerable: Boolean(entry.brokerable),
+            updatedAt: entry.updatedAt,
+            metadata: entry.metadata ?? {},
+            ...(options?.includeSecret ? { secret: entry.secret } : {}),
+            classicalOnlyHistory,
+          });
+        } catch {
+          // Skip entries that fail to decrypt/read so workflow remains resilient.
+          results.push({
+            id: summary.id,
+            path: summary.path,
+            vaultId: v.id,
+            type: summary.type,
+            tags: summary.tags ?? [],
+            brokerable: Boolean(summary.brokerable),
+            updatedAt: summary.updatedAt,
+            metadata: {},
+            classicalOnlyHistory,
+          });
+        }
+      }
+    }
+    return results;
+  };
+
+  ipcMain.handle(
+    'workflows:email-migration',
+    async (_, req: EmailMigrationIpcRequest) => {
+      if (!req || typeof req.target !== 'string') {
+        throw new Error('target email or domain is required.');
+      }
+      const entries = await listEntriesForWorkflows(req.vaultId, { includeSecret: false });
+      const safeEntries: Array<EmailMigrationEntryInput & Record<string, unknown>> = entries.map(
+        (e) => ({
+          id: e.id,
+          path: e.path,
+          vaultId: e.vaultId,
+          type: e.type,
+          tags: e.tags,
+          brokerable: e.brokerable,
+          updatedAt: e.updatedAt,
+          metadata: e.metadata,
+        })
+      );
+      return buildEmailMigrationPlan(safeEntries, {
+        target: req.target,
+        newEmail: req.newEmail,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'workflows:rotation-coach',
+    async (_, req?: RotationCoachIpcRequest) => {
+      const rawEntries = await listEntriesForWorkflows(req?.vaultId, { includeSecret: true });
+      const coachEntries: RotationCoachEntryInput[] = rawEntries.map((e) => {
+        const hostnames: string[] = [];
+        for (const [k, v] of Object.entries(e.metadata)) {
+          if (/(url|uri|host|domain|site)/i.test(k) && typeof v === 'string' && v.trim()) {
+            try {
+              const parsed = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`);
+              if (parsed.hostname) hostnames.push(parsed.hostname.toLowerCase());
+            } catch {
+              // Ignore unparseable host values.
+            }
+          }
+        }
+        return {
+          id: e.id,
+          path: e.path,
+          vaultId: e.vaultId,
+          type: e.type,
+          tags: e.tags,
+          brokerable: e.brokerable,
+          updatedAt: e.updatedAt,
+          hostnames,
+          secret: e.secret,
+          classicalOnlyHistory: e.classicalOnlyHistory,
+        };
+      });
+      return buildRotationCoachPlan(coachEntries, {
+        aiOrchestrator,
+        useAi: Boolean(req?.useAi),
+        allowCloud: Boolean(req?.allowCloud),
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'workflows:constraint-pwgen',
+    async (_, req: ConstraintPwgenRequest) => {
+      if (!req || typeof req.prompt !== 'string') {
+        return {
+          ok: false,
+          code: 'EMPTY_PROMPT',
+          error: 'Enter a password constraint.',
+        };
+      }
+      return generateConstraintPassword(req.prompt, {
+        aiOrchestrator,
+        useAi: Boolean(req.useAi),
+        allowCloud: Boolean(req.allowCloud),
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'workflows:crypto-advisor',
+    async (_, req: CryptoAdvisorRequest) => {
+      if (!req || typeof req.question !== 'string' || !req.question.trim()) {
+        throw new Error('question is required.');
+      }
+      const postureReport = await runCurrentSecurityPostureAudit().catch(() => null);
+
+      const defaultVaultId = req.vaultId ?? vaultRegistry.getDefault()?.id;
+      const defaultVaultCfg = defaultVaultId ? resolveVaultConfigForIndex(defaultVaultId) : undefined;
+      let vcsStatus = null;
+      if (defaultVaultCfg?.path) {
+        try {
+          const adapter = await detectVcsAdapter(defaultVaultCfg.path);
+          if (adapter) {
+            vcsStatus = await adapter.status(defaultVaultCfg.path);
+          }
+        } catch {
+          vcsStatus = null;
+        }
+      }
+
+      let cryptoHealth = null;
+      if (defaultVaultId) {
+        try {
+          const backend = vaultRegistry.get(defaultVaultId);
+          cryptoHealth = {
+            provider: backend.supportsNativePQ ? ('age' as const) : ('openpgp' as const),
+            available: true,
+            supportsPQ: Boolean(backend.supportsNativePQ),
+            checks: [],
+          };
+        } catch {
+          cryptoHealth = null;
+        }
+      } else if (postureReport) {
+        cryptoHealth = {
+          provider: postureReport.algorithms.hasPostQuantum ? ('age' as const) : ('openpgp' as const),
+          available: postureReport.algorithms.available,
+          supportsPQ: Boolean(postureReport.algorithms.hasPostQuantum && !postureReport.algorithms.hasClassicalOnly),
+          checks: [],
+        };
+      }
+
+      return askCryptoAdvisor(
+        {
+          question: req.question,
+          cryptoHealth,
+          vcsStatus,
+          postureReport,
+        },
+        {
+          aiOrchestrator,
+          useAi: Boolean(req.useAi),
+          allowCloud: Boolean(req.allowCloud),
+        }
+      );
+    }
+  );
+
+  ipcMain.handle(
+    'workflows:incident-panic',
+    async (_, req?: IncidentPanicRequest) => {
+      return runIncidentPanic(
+        {
+          listActiveLeases: () => leaseManager.listActive(),
+          purgeAllLeases: () => leaseManager.purgeAll(),
+          purgeClipboard: () => {
+            const cleared = clipboardSecurity.purgeIfOwned();
+            try {
+              clipboard.clear();
+            } catch {
+              return cleared;
+            }
+            return true;
+          },
+          purgeInMemoryCaches: () => {
+            handleSecurityLockOrSuspend();
+          },
+          listEntries: async (): Promise<IncidentEntryInput[]> => {
+            const entries = await listEntriesForWorkflows(req?.vaultId, { includeSecret: false });
+            return entries.map((e) => ({
+              id: e.id,
+              path: e.path,
+              vaultId: e.vaultId,
+              type: e.type,
+              tags: e.tags,
+              brokerable: e.brokerable,
+              updatedAt: e.updatedAt,
+              metadata: e.metadata,
+            }));
+          },
+        },
+        req
+      );
+    }
+  );
 
   // Guided workflows (Repo Onboarding for AI Agents)
   const approvedRepoDirectories = new Set<string>();

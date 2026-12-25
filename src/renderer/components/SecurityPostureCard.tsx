@@ -5,6 +5,7 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -30,11 +31,15 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
 import TouchAppIcon from '@mui/icons-material/TouchAppOutlined';
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined';
 import UpgradeIcon from '@mui/icons-material/UpgradeOutlined';
+import PsychologyIcon from '@mui/icons-material/PsychologyOutlined';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
+import ExpandLessIcon from '@mui/icons-material/ExpandLessOutlined';
 import type {
   PostureAction,
   PostureSeverity,
   SecurityPostureReport,
 } from '../../main/securityPosture';
+import type { CryptoAdvisorAction, CryptoAdvisorResponse } from '../../main/workflows/cryptoAdvisor';
 
 interface SecurityPostureCardProps {
   open: boolean;
@@ -116,6 +121,45 @@ export default function SecurityPostureCard({
   const [adminPin, setAdminPin] = useState('');
   const [touchError, setTouchError] = useState('');
   const [touchSubmitting, setTouchSubmitting] = useState(false);
+
+  // Crypto & PQ Migration Advisor state
+  const [advisorOpen, setAdvisorOpen] = useState(false);
+  const [advisorQuestion, setAdvisorQuestion] = useState('Should I upgrade my vault to post-quantum encryption?');
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorError, setAdvisorError] = useState('');
+  const [advisorResponse, setAdvisorResponse] = useState<CryptoAdvisorResponse | null>(null);
+
+  const handleAskAdvisor = async () => {
+    const q = advisorQuestion.trim();
+    if (!q) {
+      setAdvisorError('Enter a question about your crypto posture or VCS status.');
+      return;
+    }
+    if (!window.workflows?.askCryptoAdvisor) {
+      setAdvisorError('Crypto & PQ Advisor is unavailable.');
+      return;
+    }
+    setAdvisorLoading(true);
+    setAdvisorError('');
+    try {
+      const res = await window.workflows.askCryptoAdvisor({ question: q });
+      setAdvisorResponse(res);
+    } catch (err: any) {
+      setAdvisorError(err?.message || 'Failed to query Crypto & PQ Advisor.');
+    } finally {
+      setAdvisorLoading(false);
+    }
+  };
+
+  const handleAdvisorAction = (action: CryptoAdvisorAction) => {
+    if (action.kind === 'open-migration-wizard') {
+      onUpgradeToAgePq?.();
+    } else if (action.kind === 'open-identity-manager') {
+      onOpenIdentityManager?.();
+    } else if (action.kind === 'refresh-posture') {
+      runAudit();
+    }
+  };
 
   const runAudit = useCallback(async () => {
     if (!window.security?.getPostureAudit) {
@@ -524,6 +568,108 @@ export default function SecurityPostureCard({
           })}
         </Box>
       )}
+
+      {/* Ask Crypto & PQ Advisor drawer */}
+      <Box
+        data-testid="crypto-advisor-section"
+        sx={{
+          border: '1px solid var(--color-surface-variant)',
+          borderRadius: '12px',
+          backgroundColor: 'var(--color-surface)',
+          overflow: 'hidden',
+        }}
+      >
+        <Button
+          fullWidth
+          onClick={() => setAdvisorOpen((prev) => !prev)}
+          startIcon={<PsychologyIcon fontSize="small" sx={{ color: 'var(--color-primary)' }} />}
+          endIcon={advisorOpen ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
+          data-testid="crypto-advisor-toggle"
+          sx={{
+            justifyContent: 'space-between',
+            textTransform: 'none',
+            fontWeight: 600,
+            fontSize: '0.82rem',
+            px: 1.5,
+            py: 1,
+            color: 'var(--color-on-surface)',
+          }}
+        >
+          Ask Crypto &amp; PQ Advisor
+        </Button>
+        <Collapse in={advisorOpen}>
+          <Box sx={{ px: 1.5, pb: 1.5, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+              Answers strictly from structured health reports and VCS status — zero private keys or secret payloads.
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1 }}>
+              <TextField
+                size="small"
+                fullWidth
+                label="Ask a crypto or PQ question"
+                value={advisorQuestion}
+                onChange={(e) => setAdvisorQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !advisorLoading) {
+                    handleAskAdvisor();
+                  }
+                }}
+              />
+              <Button
+                size="small"
+                variant="contained"
+                disabled={advisorLoading}
+                onClick={handleAskAdvisor}
+                sx={{ textTransform: 'none', borderRadius: '8px', flexShrink: 0 }}
+              >
+                {advisorLoading ? <CircularProgress size={14} /> : 'Ask'}
+              </Button>
+            </Box>
+            {advisorError && (
+              <Alert severity="error" sx={{ py: 0.25 }}>
+                <Typography variant="caption">{advisorError}</Typography>
+              </Alert>
+            )}
+            {advisorResponse && (
+              <Box
+                data-testid="crypto-advisor-response"
+                sx={{
+                  p: 1.25,
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(103, 80, 164, 0.05)',
+                  border: '1px solid var(--color-surface-variant)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 1,
+                }}
+              >
+                <Typography variant="caption" sx={{ whiteSpace: 'pre-wrap', color: 'var(--color-on-surface)' }}>
+                  {advisorResponse.answer}
+                </Typography>
+                {advisorResponse.actions.length > 0 && (
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    {advisorResponse.actions.map((action) => (
+                      <Button
+                        key={action.id}
+                        size="small"
+                        variant={action.primary ? 'contained' : 'outlined'}
+                        disabled={
+                          (action.kind === 'open-migration-wizard' && !onUpgradeToAgePq) ||
+                          (action.kind === 'open-identity-manager' && !onOpenIdentityManager)
+                        }
+                        onClick={() => handleAdvisorAction(action)}
+                        sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      >
+                        {action.label}
+                      </Button>
+                    ))}
+                  </Box>
+                )}
+              </Box>
+            )}
+          </Box>
+        </Collapse>
+      </Box>
 
       <Dialog
         open={touchDialogOpen}
