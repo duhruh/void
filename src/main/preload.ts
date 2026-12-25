@@ -90,6 +90,18 @@ import type {
   TaxonomyPlan,
 } from './core/ai/taxonomyService';
 import type {
+  ConstraintPwgenRequest,
+  ConstraintPwgenResult,
+  CryptoAdvisorRequest,
+  CryptoAdvisorResponse,
+  EmailMigrationIpcRequest,
+  EmailMigrationPlan,
+  IncidentPanicReport,
+  IncidentPanicRequest,
+  RotationCoachIpcRequest,
+  RotationCoachPlan,
+} from './workflows';
+import type {
   MicroModelProgressEvent,
   MicroModelStatus,
 } from './core/ai/modelDownloader';
@@ -901,4 +913,21 @@ contextBridge.exposeInMainWorld('firewall', {
     report: BrowserOriginReport
   ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }> =>
     ipcRenderer.invoke('firewall:report-origin', report),
+});
+
+contextBridge.exposeInMainWorld('workflows', {
+  emailMigration: (req: EmailMigrationIpcRequest): Promise<EmailMigrationPlan> =>
+    ipcRenderer.invoke('workflows:email-migration', req),
+  rotationCoach: (req?: RotationCoachIpcRequest): Promise<RotationCoachPlan> =>
+    req !== undefined
+      ? ipcRenderer.invoke('workflows:rotation-coach', req)
+      : ipcRenderer.invoke('workflows:rotation-coach'),
+  constraintPwgen: (req: ConstraintPwgenRequest): Promise<ConstraintPwgenResult> =>
+    ipcRenderer.invoke('workflows:constraint-pwgen', req),
+  askCryptoAdvisor: (req: CryptoAdvisorRequest): Promise<CryptoAdvisorResponse> =>
+    ipcRenderer.invoke('workflows:crypto-advisor', req),
+  runIncidentPanic: (req?: IncidentPanicRequest): Promise<IncidentPanicReport> =>
+    req !== undefined
+      ? ipcRenderer.invoke('workflows:incident-panic', req)
+      : ipcRenderer.invoke('workflows:incident-panic'),
 });

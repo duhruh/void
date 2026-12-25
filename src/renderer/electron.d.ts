@@ -89,6 +89,18 @@ import type {
 } from '../main/core/ai/semanticIndexManager';
 import type { DocQaSessionSnapshot } from '../main/core/ai/docQaService';
 import type {
+  ConstraintPwgenRequest,
+  ConstraintPwgenResult,
+  CryptoAdvisorRequest,
+  CryptoAdvisorResponse,
+  EmailMigrationIpcRequest,
+  EmailMigrationPlan,
+  IncidentPanicReport,
+  IncidentPanicRequest,
+  RotationCoachIpcRequest,
+  RotationCoachPlan,
+} from '../main/workflows';
+import type {
   MicroModelProgressEvent,
   MicroModelStatus,
 } from '../main/core/ai/modelDownloader';
@@ -456,6 +468,13 @@ declare global {
       reportOrigin(
         report: BrowserOriginReport
       ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }>;
+    };
+    workflows?: {
+      emailMigration(req: EmailMigrationIpcRequest): Promise<EmailMigrationPlan>;
+      rotationCoach(req?: RotationCoachIpcRequest): Promise<RotationCoachPlan>;
+      constraintPwgen(req: ConstraintPwgenRequest): Promise<ConstraintPwgenResult>;
+      askCryptoAdvisor(req: CryptoAdvisorRequest): Promise<CryptoAdvisorResponse>;
+      runIncidentPanic(req?: IncidentPanicRequest): Promise<IncidentPanicReport>;
     };
   }
 }

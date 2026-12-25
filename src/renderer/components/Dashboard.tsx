@@ -49,6 +49,7 @@ import CloseIcon from '@mui/icons-material/CloseOutlined';
 import UnfoldLessIcon from '@mui/icons-material/UnfoldLessOutlined';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
 import CleaningServicesIcon from '@mui/icons-material/CleaningServicesOutlined';
+import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafetyOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
@@ -83,6 +84,7 @@ import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import VaultCleanupModal from './VaultCleanupModal';
+import SecurityWorkflowsModal from './SecurityWorkflowsModal';
 import type { MoveOperation, VaultDescriptor } from '../../main/core/types';
 import Chip from '@mui/material/Chip';
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
@@ -188,6 +190,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const secretIdByPathRef = React.useRef<Record<string, string>>(secretIdByPath);
   secretIdByPathRef.current = secretIdByPath;
   const [vaultCleanupOpen, setVaultCleanupOpen] = useState(false);
+  const [securityWorkflowsOpen, setSecurityWorkflowsOpen] = useState(false);
 
   // Binary/File State
   const [binaryBase64, setBinaryBase64] = useState<string | null>(null);
@@ -2468,7 +2471,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Tooltip>
         </Box>
 
-        <Box sx={{ px: 2, pb: 1.25 }}>
+        <Box sx={{ px: 2, pb: 1.25, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
           <Button
             size="small"
             fullWidth
@@ -2484,6 +2487,22 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             }}
           >
             Vault Cleanup
+          </Button>
+          <Button
+            size="small"
+            fullWidth
+            variant="outlined"
+            startIcon={<HealthAndSafetyIcon fontSize="small" />}
+            onClick={() => setSecurityWorkflowsOpen(true)}
+            data-testid="open-security-workflows-btn"
+            sx={{
+              textTransform: 'none',
+              borderRadius: '8px',
+              fontSize: '12px',
+              py: '4px',
+            }}
+          >
+            Security Workflows
           </Button>
         </Box>
 
@@ -3689,6 +3708,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         onApplied={async () => {
           await loadSecretsList(selectedStore);
         }}
+        onNotify={(msg) => showToast(msg)}
+      />
+
+      {/* GUIDED SECURITY WORKFLOWS MODAL (M10 / #97) */}
+      <SecurityWorkflowsModal
+        open={securityWorkflowsOpen}
+        onClose={() => setSecurityWorkflowsOpen(false)}
+        vaultId={
+          dataSourceVault?.id ??
+          (selectedStore !== 'all' ? selectedStore : vaults.find((v) => v.isDefault)?.id ?? vaults[0]?.id)
+        }
+        vaultAlias={
+          dataSourceVault?.alias ??
+          vaults.find((v) => v.id === selectedStore || v.isDefault)?.alias
+        }
         onNotify={(msg) => showToast(msg)}
       />
 

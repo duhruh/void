@@ -25,6 +25,8 @@ export interface PasswordOptions {
   useDigits?: boolean;
   useSymbols?: boolean;
   avoidAmbiguous?: boolean;
+  excludedChars?: string;
+  allowedSymbols?: string;
 }
 
 export interface PassphraseOptions {
@@ -75,17 +77,34 @@ function fisherYatesShuffle<T>(items: T[]): T[] {
 export function generateCsprngPassword(options: PasswordOptions = {}): string {
   const length = clampInt(options.length ?? DEFAULT_LENGTH, MIN_LENGTH, MAX_LENGTH, DEFAULT_LENGTH);
   const avoidAmbiguous = Boolean(options.avoidAmbiguous);
+  const hasExplicitExclusions =
+    typeof options.excludedChars === 'string' && options.excludedChars.length > 0;
+  const excludedSet = hasExplicitExclusions ? new Set(options.excludedChars!.split('')) : null;
+  const symbolPool =
+    typeof options.allowedSymbols === 'string' ? options.allowedSymbols : SYMBOL_CHARS;
 
-  const filter = (s: string) => (avoidAmbiguous ? stripAmbiguous(s) : s);
+  const filter = (s: string) => {
+    let out = avoidAmbiguous ? stripAmbiguous(s) : s;
+    if (excludedSet) {
+      out = out
+        .split('')
+        .filter((ch) => !excludedSet.has(ch))
+        .join('');
+    }
+    return out;
+  };
 
   const classes: string[] = [];
   if (options.useLower !== false) classes.push(filter(LOWER_CHARS));
   if (options.useUpper !== false) classes.push(filter(UPPER_CHARS));
   if (options.useDigits !== false) classes.push(filter(DIGIT_CHARS));
-  if (options.useSymbols === true) classes.push(filter(SYMBOL_CHARS));
+  if (options.useSymbols === true) classes.push(filter(symbolPool));
 
   const validClasses = classes.filter((c) => c.length > 0);
   if (validClasses.length === 0) {
+    if (hasExplicitExclusions || typeof options.allowedSymbols === 'string') {
+      throw new Error('Password constraints leave no available character classes.');
+    }
     validClasses.push(filter(LOWER_CHARS) || LOWER_CHARS);
   }
 
