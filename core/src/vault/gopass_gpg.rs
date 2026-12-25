@@ -104,12 +104,12 @@ mod tests {
         std::fs::write(root.join("work/.gpg-id"), "# comment\n0xWORKKEY\n").unwrap();
         std::fs::write(root.join("work/nested/db.gpg"), b"cipher").unwrap();
         std::fs::create_dir_all(root.join("websites/github.com")).unwrap();
-        std::fs::write(root.join("websites/github.com/david.gpg"), b"cipher").unwrap();
+        std::fs::write(root.join("websites/github.com/alex.gpg"), b"cipher").unwrap();
 
         let ids = resolve_gpg_ids(root, &root.join("work/nested")).unwrap();
         assert_eq!(ids, vec!["0xWORKKEY"]);
 
         let entries = list_gpg_entries(root).unwrap();
-        assert_eq!(entries, vec!["websites/github.com/david", "work/nested/db"]);
+        assert_eq!(entries, vec!["websites/github.com/alex", "work/nested/db"]);
     }
 }

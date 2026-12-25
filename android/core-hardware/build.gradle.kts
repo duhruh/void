@@ -32,7 +32,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.yubikit.android)
+    api(libs.yubikit.android)
     implementation(libs.yubikit.piv)
     implementation(libs.yubikit.fido)
     implementation(libs.yubikit.openpgp)

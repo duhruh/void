@@ -145,7 +145,7 @@ mod tests {
         assert!(!is_valid_uuid("../etc/passwd"));
         assert!(!is_valid_uuid("0f3a9c124b5e4c1a9f8e1234567890ab"));
 
-        assert_eq!(sanitize_logical_path("/websites/github.com/david/").unwrap(), "websites/github.com/david");
+        assert_eq!(sanitize_logical_path("/websites/github.com/alex/").unwrap(), "websites/github.com/alex");
         assert!(sanitize_logical_path("websites/../secret").is_err());
         assert!(sanitize_logical_path(".git/config").is_err());
     }

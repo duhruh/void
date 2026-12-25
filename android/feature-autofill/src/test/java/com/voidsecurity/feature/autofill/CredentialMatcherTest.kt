@@ -7,10 +7,10 @@ import org.junit.Test
 class CredentialMatcherTest {
 
     private val entries = listOf(
-        AutofillCandidate("v1", "1", "websites/github.com/david", "github.com", "david", "https://github.com"),
+        AutofillCandidate("v1", "1", "websites/github.com/alex", "github.com", "alex", "https://github.com"),
         AutofillCandidate("v1", "2", "websites/stripe.com/ops", "stripe.com", "ops@example.com", "https://dashboard.stripe.com"),
-        AutofillCandidate("v1", "3", "work/slack", "slack", "david", null, "androidapp://com.Slack"),
-        AutofillCandidate("v1", "4", "websites/chase.com/personal", "chase.com", "david", "https://www.chase.com"),
+        AutofillCandidate("v1", "3", "work/slack", "slack", "alex", null, "androidapp://com.Slack"),
+        AutofillCandidate("v1", "4", "websites/chase.com/personal", "chase.com", "alex", "https://www.chase.com"),
     )
 
     @Test
@@ -25,7 +25,7 @@ class CredentialMatcherTest {
         )
         val matches = CredentialMatcher.match(req, entries)
         assertEquals(1, matches.size)
-        assertEquals("websites/github.com/david", matches.first().candidate.path)
+        assertEquals("websites/github.com/alex", matches.first().candidate.path)
         assertEquals(100, matches.first().score)
     }
 

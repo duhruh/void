@@ -211,14 +211,14 @@ mod tests {
 
     #[test]
     fn parse_and_serialize_gopass_roundtrip() {
-        let raw = "s3cr3t!\nusername: david\nurl: https://github.com\notpauth://totp/GitHub:david?secret=JBSWY3DPEHPK3PXP\nRecovery note line 1\nLine 2";
+        let raw = "s3cr3t!\nusername: alex\nurl: https://github.com\notpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP\nRecovery note line 1\nLine 2";
         let parsed = parse_gopass_secret(raw);
         assert_eq!(parsed.password, "s3cr3t!");
-        assert_eq!(parsed.metadata.get("username").map(String::as_str), Some("david"));
+        assert_eq!(parsed.metadata.get("username").map(String::as_str), Some("alex"));
         assert_eq!(parsed.metadata.get("url").map(String::as_str), Some("https://github.com"));
         assert_eq!(
             parsed.totp_uri.as_deref(),
-            Some("otpauth://totp/GitHub:david?secret=JBSWY3DPEHPK3PXP")
+            Some("otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP")
         );
         assert_eq!(parsed.raw_body, "Recovery note line 1\nLine 2");
 

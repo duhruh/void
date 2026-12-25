@@ -32,10 +32,13 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -72,6 +75,8 @@ fun VaultHomeScreen(
     onOpenVoidDrop: () -> Unit,
     onOpenSettings: () -> Unit,
     onSyncAll: () -> Unit,
+    onAddVault: () -> Unit = {},
+    statusBanner: String? = null,
 ) {
     val tokens = LocalVoidTokens.current
     val slashCmd = if (searchQuery.trim().startsWith("/")) {
@@ -222,6 +227,25 @@ fun VaultHomeScreen(
                 }
             }
 
+            if (!statusBanner.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VoidColors.VioletCore.copy(alpha = 0.14f))
+                        .border(1.dp, VoidColors.VioletSoft.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        statusBanner,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VoidColors.ObsidianTextPrimary,
+                    )
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
             // Multi-vault switcher chips
             Row(
@@ -244,16 +268,73 @@ fun VaultHomeScreen(
                         onClick = { onSelectVault(vault.id) },
                     )
                 }
+                VaultChip(
+                    label = "+ Vault",
+                    selected = false,
+                    isPq = false,
+                    onClick = onAddVault,
+                )
             }
 
             Spacer(Modifier.height(14.dp))
-            // Entries list
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 96.dp),
-            ) {
-                items(filtered, key = { it.id }) { entry ->
-                    VaultEntryRow(entry = entry, onClick = { onOpenEntry(entry) })
+            // Entries list or clean empty state
+            if (filtered.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(tokens.glassBg)
+                        .border(1.dp, tokens.borderHair, RoundedCornerShape(22.dp))
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    VoidAnimatedLogo(size = 48.dp, pulseActive = true)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (searchQuery.isNotBlank()) "No matching secrets" else "No secrets yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (searchQuery.isNotBlank()) {
+                            "Try another search or use /new domain user."
+                        } else {
+                            "Create your first encrypted entry or sync from your Git remote."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSoft,
+                    )
+                    if (searchQuery.isBlank()) {
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { onOpenQuickCreate("", "") },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VoidColors.VioletCore,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Create Secret")
+                            }
+                            OutlinedButton(
+                                onClick = onSyncAll,
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Sync Remote")
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                ) {
+                    items(filtered, key = { it.id }) { entry ->
+                        VaultEntryRow(entry = entry, onClick = { onOpenEntry(entry) })
+                    }
                 }
             }
         }

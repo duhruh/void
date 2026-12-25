@@ -38,8 +38,8 @@ class SyncModuleTest {
     @Test
     fun buildsCorrectGitHubDeepLinks() {
         assertEquals(
-            "https://github.com/duhruh/passwords/settings/keys/new",
-            OpenSshKeyEncoder.buildGitHubKeyDeepLink("duhruh/passwords"),
+            "https://github.com/example/passwords/settings/keys/new",
+            OpenSshKeyEncoder.buildGitHubKeyDeepLink("example/passwords"),
         )
         assertEquals(
             "https://github.com/settings/ssh/new",
@@ -74,7 +74,7 @@ class SyncModuleTest {
             val token = "gho_super_secret_ephemeral_token".toCharArray()
             val key = client.installDeployKeyAndDiscardToken(
                 accessToken = token,
-                repoFullName = "duhruh/passwords",
+                repoFullName = "example/passwords",
                 title = "Void Android",
                 publicKeyOpenSsh = "ecdsa-sha2-nistp256 AAAAtest void",
             )
@@ -106,5 +106,23 @@ class SyncModuleTest {
         val (isClean, dirtyCount) = gitRepo.getStatusSummary(cloneDir)
         assertTrue(isClean)
         assertEquals(0, dirtyCount)
+    }
+
+    @Test
+    fun jgitInitRepositoryConfiguresOriginAndCommits() = runTest {
+        val repoDir = File(tempFolder.root, "fresh-vault")
+        val gitRepo = VaultGitRepository()
+        val initialized = gitRepo.initRepository(repoDir, "git@github.com:example/vault.git")
+        assertTrue(File(initialized, ".git").exists())
+
+        File(initialized, "vault.json").writeText("""{"format":"void-native","version":1}""")
+        val commitId = gitRepo.commitAll(initialized, "void: init vault")
+        assertEquals(40, commitId.length)
+
+        Git.open(initialized).use { git ->
+            val origins = git.remoteList().call().filter { it.name == "origin" }
+            assertEquals(1, origins.size)
+            assertEquals("git@github.com:example/vault.git", origins.first().urIs.first().toString())
+        }
     }
 }

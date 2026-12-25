@@ -290,11 +290,11 @@ mod tests {
             QuickCreateType::Website,
             Some("work"),
             "www.stripe.com",
-            "david@example.com",
+            "alex@example.com",
             None,
         );
-        assert_eq!(web.path, "work/websites/stripe.com/david@example.com");
-        assert_eq!(web.metadata.get("username").map(String::as_str), Some("david@example.com"));
+        assert_eq!(web.path, "work/websites/stripe.com/alex@example.com");
+        assert_eq!(web.metadata.get("username").map(String::as_str), Some("alex@example.com"));
         assert_eq!(web.metadata.get("url").map(String::as_str), Some("https://stripe.com"));
 
         let pin = build_quick_create_secret(QuickCreateType::Pin, None, "Chase", "ATM", None);
@@ -306,14 +306,14 @@ mod tests {
     #[test]
     fn parse_instant_create_command() {
         assert_eq!(
-            parse_quick_access_command("/new github.com david"),
+            parse_quick_access_command("/new github.com alex"),
             Some(QuickAccessCommand::InstantCreate {
                 domain: "github.com".into(),
                 url: "https://github.com".into(),
-                username: "david".into(),
-                path: "websites/github.com/david".into(),
-                label: "Instant Create github.com / david".into(),
-                description: "Creates websites/github.com/david (24 chars, no symbols) • Copies & syncs".into(),
+                username: "alex".into(),
+                path: "websites/github.com/alex".into(),
+                label: "Instant Create github.com / alex".into(),
+                description: "Creates websites/github.com/alex (24 chars, no symbols) • Copies & syncs".into(),
             })
         );
         assert!(matches!(

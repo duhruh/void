@@ -10,6 +10,7 @@ import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
 import org.eclipse.jgit.transport.SshSessionFactory
 import org.eclipse.jgit.transport.SshTransport
+import org.eclipse.jgit.transport.URIish
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
 
 @Serializable
@@ -45,6 +46,30 @@ class VaultGitRepository(
                 transport.sshSessionFactory = sshSessionFactoryProvider.invoke()
             }
         }
+    }
+
+    suspend fun initRepository(
+        targetDir: File,
+        remoteUrl: String? = null,
+    ): File = withContext(Dispatchers.IO) {
+        targetDir.mkdirs()
+        val git = if (File(targetDir, ".git").exists()) {
+            Git.open(targetDir)
+        } else {
+            Git.init().setDirectory(targetDir).call()
+        }
+        git.use { repo ->
+            if (!remoteUrl.isNullOrBlank()) {
+                val hasOrigin = repo.remoteList().call().any { it.name == "origin" }
+                if (!hasOrigin) {
+                    repo.remoteAdd()
+                        .setName("origin")
+                        .setUri(URIish(remoteUrl.trim()))
+                        .call()
+                }
+            }
+        }
+        targetDir
     }
 
     suspend fun cloneRepository(

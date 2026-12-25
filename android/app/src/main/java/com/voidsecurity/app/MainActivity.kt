@@ -12,11 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,10 +28,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.fragment.app.FragmentActivity
 import com.voidsecurity.app.data.AppScreen
-import com.voidsecurity.app.data.DemoVaultFixtures
+import com.voidsecurity.app.data.DebugPreviewFixtures
 import com.voidsecurity.app.data.GatekeeperRequest
+import com.voidsecurity.app.data.MountedVaultUi
+import com.voidsecurity.app.data.PersistedVaultConfig
+import com.voidsecurity.app.data.VaultDecryptResult
 import com.voidsecurity.app.data.VaultEntryUi
+import com.voidsecurity.app.data.VaultRepositoryManager
+import com.voidsecurity.app.data.VaultSetupResult
+import com.voidsecurity.app.data.VaultWriteResult
 import com.voidsecurity.app.data.VoidSettingsState
+import com.voidsecurity.app.data.resolveInitialScreen
 import com.voidsecurity.app.security.ScreenLockReceiver
 import com.voidsecurity.app.security.VolatileSecretCache
 import com.voidsecurity.app.security.VoidClipboardManager
@@ -45,6 +49,7 @@ import com.voidsecurity.app.system.EXTRA_LAUNCH_ACTION
 import com.voidsecurity.app.ui.components.NfcGatekeeperSheetContent
 import com.voidsecurity.app.ui.screens.AutofillInlinePreviewScreen
 import com.voidsecurity.app.ui.screens.OnboardingScreen
+import com.voidsecurity.app.ui.screens.OnboardingSubmission
 import com.voidsecurity.app.ui.screens.PwgenSheetContent
 import com.voidsecurity.app.ui.screens.QuickCreateSheetContent
 import com.voidsecurity.app.ui.screens.SecretDetailScreen
@@ -56,12 +61,16 @@ import com.voidsecurity.app.ui.theme.VoidThemeMode
 import com.voidsecurity.core.hardware.AppletKind
 import com.voidsecurity.core.hardware.BiometricCapability
 import com.voidsecurity.core.hardware.BiometricVaultKeystore
+import com.voidsecurity.core.hardware.YubiKeyDiscoveryResult
 import com.voidsecurity.core.hardware.YubiKeyTransportManager
+import com.voidsecurity.core.sync.GitHubDeviceFlowClient
 import com.voidsecurity.core.sync.OpenSshKeyEncoder
+import com.yubico.yubikit.core.YubiKeyDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import uniffi.void_core.pwgenPassword
 
 class MainActivity : FragmentActivity() {
@@ -70,20 +79,25 @@ class MainActivity : FragmentActivity() {
     private lateinit var clipboardManager: VoidClipboardManager
     private lateinit var keystore: BiometricVaultKeystore
     private lateinit var transportManager: YubiKeyTransportManager
+    private lateinit var vaultRepo: VaultRepositoryManager
     private val secretCache = VolatileSecretCache(defaultTtlMs = 45_000L)
     private lateinit var screenLockReceiver: ScreenLockReceiver
 
     private val demoScreenState = mutableStateOf<String?>(null)
     private val launchActionState = mutableStateOf<String?>(null)
+    private val lastDiscoveryState = mutableStateOf<YubiKeyDiscoveryResult?>(null)
+    private val pendingHardwareAction = mutableStateOf<((YubiKeyDevice, String) -> Unit)?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Default to FLAG_SECURE (screen-capture & recents protection) from frame zero.
-        val demoScreen = intent?.getStringExtra(EXTRA_DEMO_SCREEN)
-        demoScreenState.value = demoScreen
+        val rawDemo = intent?.getStringExtra(EXTRA_DEMO_SCREEN)
+        val allowDemo = BuildConfig.DEBUG && !rawDemo.isNullOrBlank()
+        demoScreenState.value = if (allowDemo) rawDemo else null
         launchActionState.value = intent?.getStringExtra(EXTRA_LAUNCH_ACTION)
-        if (demoScreen.isNullOrBlank()) {
+
+        // Default to FLAG_SECURE (screen-capture & recents protection) for all real launches.
+        if (!allowDemo) {
             window.setFlags(
                 WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE,
@@ -99,6 +113,7 @@ class MainActivity : FragmentActivity() {
         clipboardManager = VoidClipboardManager(this, appScope)
         keystore = BiometricVaultKeystore(this)
         transportManager = YubiKeyTransportManager(this)
+        vaultRepo = (application as VoidApplication).vaultRepository
         screenLockReceiver = ScreenLockReceiver {
             secretCache.wipeAll()
             keystore.lockNow()
@@ -110,16 +125,49 @@ class MainActivity : FragmentActivity() {
         val hardwareSshKey = runCatching {
             val kp = keystore.getOrCreateHardwareSshKeyPair(requireAuth = false)
             OpenSshKeyEncoder.encodePublicKey(kp.public, "void-android")
-        }.getOrDefault("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY… void-android")
+        }.getOrDefault("")
 
         setContent {
             VoidRootApp(
+                isDemoPreview = allowDemo,
                 demoScreen = demoScreenState.value,
                 launchAction = launchActionState.value,
                 biometricSummary = bioCapability.statusDescription,
                 hardwareSshKey = hardwareSshKey,
+                vaultRepo = vaultRepo,
+                transportManager = transportManager,
                 clipboardManager = clipboardManager,
                 secretCache = secretCache,
+                yubiKeyDiscovery = lastDiscoveryState.value,
+                onClearDiscovery = { lastDiscoveryState.value = null },
+                onStartYubiKeyDiscovery = { onDone ->
+                    pendingHardwareAction.value = { device, label ->
+                        val discovered = transportManager.discoverAllApplets(device, label)
+                        runOnUiThread {
+                            lastDiscoveryState.value = discovered
+                            transportManager.stopListening(this@MainActivity)
+                            pendingHardwareAction.value = null
+                            onDone(discovered)
+                        }
+                    }
+                    transportManager.startListening(this@MainActivity) { device, label ->
+                        pendingHardwareAction.value?.invoke(device, label)
+                    }
+                },
+                onAwaitYubiKeyForDecrypt = { handler ->
+                    pendingHardwareAction.value = { device, _ ->
+                        pendingHardwareAction.value = null
+                        transportManager.stopListening(this@MainActivity)
+                        handler(device)
+                    }
+                    transportManager.startListening(this@MainActivity) { device, label ->
+                        pendingHardwareAction.value?.invoke(device, label)
+                    }
+                },
+                onStopYubiKeyListening = {
+                    pendingHardwareAction.value = null
+                    transportManager.stopListening(this@MainActivity)
+                },
                 onOpenUrl = { url ->
                     runCatching {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -139,17 +187,25 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val nextDemo = intent.getStringExtra(EXTRA_DEMO_SCREEN)
-        demoScreenState.value = nextDemo
+        val rawDemo = intent.getStringExtra(EXTRA_DEMO_SCREEN)
+        val allowDemo = BuildConfig.DEBUG && !rawDemo.isNullOrBlank()
+        demoScreenState.value = if (allowDemo) rawDemo else null
         launchActionState.value = intent.getStringExtra(EXTRA_LAUNCH_ACTION)
-        if (nextDemo.isNullOrBlank()) {
+        if (!allowDemo) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
+    override fun onPause() {
+        transportManager.stopListening(this)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        pendingHardwareAction.value = null
+        transportManager.stopListening(this)
         screenLockReceiver.unregister(this)
         secretCache.wipeAll()
         appScope.cancel()
@@ -157,56 +213,109 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun extractGitHubRepoSlug(remoteUrl: String): String? {
+    val trimmed = remoteUrl.trim()
+    val ssh = Regex("""git@github\.com:([^/]+/[^/]+?)(?:\.git)?$""").find(trimmed)
+    if (ssh != null) return ssh.groupValues[1]
+    val https = Regex("""https://github\.com/([^/]+/[^/]+?)(?:\.git)?/?$""").find(trimmed)
+    return https?.groupValues?.get(1)
+}
+
 @Composable
 private fun VoidRootApp(
+    isDemoPreview: Boolean,
     demoScreen: String?,
     launchAction: String?,
     biometricSummary: String,
     hardwareSshKey: String,
+    vaultRepo: VaultRepositoryManager,
+    transportManager: YubiKeyTransportManager,
     clipboardManager: VoidClipboardManager,
     secretCache: VolatileSecretCache,
+    yubiKeyDiscovery: YubiKeyDiscoveryResult?,
+    onClearDiscovery: () -> Unit,
+    onStartYubiKeyDiscovery: ((YubiKeyDiscoveryResult) -> Unit) -> Unit,
+    onAwaitYubiKeyForDecrypt: ((YubiKeyDevice) -> Unit) -> Unit,
+    onStopYubiKeyListening: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onToggleFlagSecure: (Boolean) -> Unit,
 ) {
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val clipboardRemaining by clipboardManager.remainingSeconds.collectAsState()
+
     var themeMode by remember { mutableStateOf(VoidThemeMode.DARK) }
     var settings by remember { mutableStateOf(VoidSettingsState()) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedVaultId by remember { mutableStateOf<String?>(null) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    val vaults = remember { DemoVaultFixtures.vaults }
-    val entries = remember { mutableStateListOf<VaultEntryUi>().apply { addAll(DemoVaultFixtures.entries) } }
+    val persistedVaults = remember { mutableStateListOf<PersistedVaultConfig>() }
+    val vaults = remember { mutableStateListOf<MountedVaultUi>() }
+    val entries = remember { mutableStateListOf<VaultEntryUi>() }
 
-    var activeScreen by remember(demoScreen) {
+    // Seed data strictly from real persisted vaults, or DebugPreviewFixtures ONLY in debug screenshot mode.
+    val initialLoaded = remember(isDemoPreview) {
+        if (isDemoPreview) {
+            vaults.clear()
+            vaults.addAll(DebugPreviewFixtures.vaults)
+            entries.clear()
+            entries.addAll(DebugPreviewFixtures.entries)
+            true
+        } else {
+            persistedVaults.clear()
+            persistedVaults.addAll(vaultRepo.listVaultConfigs())
+            vaults.clear()
+            vaults.addAll(persistedVaults.map { it.toUi(0) })
+            persistedVaults.isNotEmpty()
+        }
+    }
+
+    var activeScreen by remember(demoScreen, isDemoPreview) {
         mutableStateOf(
-            when (demoScreen) {
-                "git-onboarding" -> AppScreen.ONBOARDING
-                "secret-detail" -> AppScreen.SECRET_DETAIL
-                "void-drop" -> AppScreen.VOID_DROP
-                "autofill-inline" -> AppScreen.AUTOFILL_PREVIEW
-                "settings" -> AppScreen.SETTINGS
-                else -> AppScreen.VAULT_HOME
-            },
+            resolveInitialScreen(
+                hasVaults = initialLoaded,
+                isDebugBuild = BuildConfig.DEBUG,
+                demoScreen = demoScreen,
+            ),
         )
     }
+
     var selectedEntry by remember(demoScreen) { mutableStateOf<VaultEntryUi?>(entries.firstOrNull()) }
     var decryptedPassword by remember(demoScreen) {
-        mutableStateOf(if (demoScreen == "secret-detail") entries.firstOrNull()?.secretPreview else null)
+        mutableStateOf(if (isDemoPreview && demoScreen == "secret-detail") entries.firstOrNull()?.secretPreview else null)
     }
+    var decryptedMetadata by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var decryptedNotes by remember { mutableStateOf("") }
+    var decryptedTotpUri by remember { mutableStateOf<String?>(null) }
+
     var showQuickCreate by remember(demoScreen, launchAction) {
-        mutableStateOf(demoScreen == "quick-create" || launchAction == ACTION_QUICK_CREATE)
+        mutableStateOf((isDemoPreview && demoScreen == "quick-create") || launchAction == ACTION_QUICK_CREATE)
     }
-    var quickCreateDomain by remember(demoScreen) { mutableStateOf(if (demoScreen == "quick-create") "github.com" else "") }
-    var quickCreateUser by remember(demoScreen) { mutableStateOf(if (demoScreen == "quick-create") "david@duhruh.com" else "") }
+    var quickCreateDomain by remember(demoScreen) {
+        mutableStateOf(if (isDemoPreview && demoScreen == "quick-create") "github.com" else "")
+    }
+    var quickCreateUser by remember(demoScreen) {
+        mutableStateOf(if (isDemoPreview && demoScreen == "quick-create") "alex@example.com" else "")
+    }
     var showPwgen by remember(launchAction) { mutableStateOf(launchAction == ACTION_PWGEN) }
+
+    var onboardingBusy by remember { mutableStateOf(false) }
+    var onboardingError by remember { mutableStateOf<String?>(null) }
+    var deviceCode by remember(demoScreen) {
+        mutableStateOf(if (isDemoPreview && demoScreen == "git-onboarding") "VOID-48K9" else null)
+    }
+    var githubStatus by remember { mutableStateOf<String?>(null) }
+
+    val githubClientId = BuildConfig.VOID_GITHUB_CLIENT_ID
+    val githubDeviceFlowAvailable = githubClientId.isNotBlank()
+
     var gatekeeperRequest by remember(demoScreen) {
         mutableStateOf(
-            if (demoScreen == "nfc-gatekeeper") {
+            if (isDemoPreview && demoScreen == "nfc-gatekeeper") {
                 GatekeeperRequest(
                     entryTitle = "github.com",
-                    entryPath = "websites/github.com/david",
+                    entryPath = "websites/github.com/alex",
                     applet = AppletKind.PIV,
                     vaultKindLabel = "void-native",
                     slotOrFingerprint = "Slot 82 · age1yubikey1qgg82…",
@@ -218,10 +327,36 @@ private fun VoidRootApp(
             },
         )
     }
-    var deviceCode by remember(demoScreen) {
-        mutableStateOf(if (demoScreen == "git-onboarding") "VOID-48K9" else null)
+    val fixedDemoTotpTs = if (isDemoPreview && demoScreen == "secret-detail") 1735140012L else null
+
+    fun refreshRealVaults() {
+        if (isDemoPreview) return
+        scope.launch {
+            val configs = vaultRepo.listVaultConfigs()
+            persistedVaults.clear()
+            persistedVaults.addAll(configs)
+            val allEntries = mutableListOf<VaultEntryUi>()
+            val uiVaults = mutableListOf<MountedVaultUi>()
+            for (cfg in configs) {
+                val res = vaultRepo.loadEntries(cfg)
+                allEntries.addAll(res.entries)
+                uiVaults.add(cfg.toUi(res.entries.size))
+                if (res.notice != null) statusBanner = res.notice
+            }
+            vaults.clear()
+            vaults.addAll(uiVaults)
+            entries.clear()
+            entries.addAll(allEntries)
+        }
     }
-    val fixedDemoTotpTs = if (demoScreen == "secret-detail") 1735140012L else null
+
+    // Load real entries from disk on first non-demo launch.
+    remember(isDemoPreview) {
+        if (!isDemoPreview && persistedVaults.isNotEmpty()) {
+            refreshRealVaults()
+        }
+        Unit
+    }
 
     VoidTheme(themeMode = themeMode) {
         Surface(
@@ -229,231 +364,495 @@ private fun VoidRootApp(
             color = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onBackground,
         ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .systemBarsPadding()
-                .background(MaterialTheme.colorScheme.background),
-        ) {
-            when (activeScreen) {
-                AppScreen.ONBOARDING -> OnboardingScreen(
-                    hardwareSshPublicKey = hardwareSshKey,
-                    deviceCode = deviceCode,
-                    biometricSummary = biometricSummary,
-                    onConnectGitHub = {
-                        deviceCode = "VOID-48K9"
-                        onOpenUrl("https://github.com/login/device")
-                    },
-                    onCopySshKey = {
-                        clipboardManager.copySecret("SSH Public Key", hardwareSshKey, 0)
-                    },
-                    onOpenGitHubKeyPage = {
-                        onOpenUrl(OpenSshKeyEncoder.buildGitHubKeyDeepLink(null))
-                    },
-                    onTapYubiKeyDiscover = {
-                        gatekeeperRequest = GatekeeperRequest(
-                            entryTitle = "YubiKey Discovery",
-                            entryPath = "PIV (82–95) · FIDO2 hmac · OpenPGP DEC",
-                            applet = AppletKind.PIV,
-                            vaultKindLabel = "Triple-Applet",
-                            slotOrFingerprint = "Single tap inspects all 3 applets",
-                            remainingPinAttempts = 3,
-                            biometricReady = true,
-                            onConfirm = { gatekeeperRequest = null },
-                        )
-                    },
-                    onFinishSetup = { activeScreen = AppScreen.VAULT_HOME },
-                )
-
-                AppScreen.VAULT_HOME -> VaultHomeScreen(
-                    vaults = vaults,
-                    selectedVaultId = selectedVaultId,
-                    entries = entries,
-                    searchQuery = searchQuery,
-                    clipboardRemainingSec = clipboardRemaining,
-                    onSearchChange = { searchQuery = it },
-                    onSelectVault = { selectedVaultId = it },
-                    onOpenEntry = { entry ->
-                        selectedEntry = entry
-                        decryptedPassword = secretCache.get(entry.id)
-                        activeScreen = AppScreen.SECRET_DETAIL
-                    },
-                    onInstantCreate = { domain, username, path ->
-                        val generated = runCatching {
-                            pwgenPassword(24u, true, true, true, false, false)
-                        }.getOrDefault("vK9mP2xQ7nR4wL8zT1cF6hB3")
-                        val newEntry = VaultEntryUi(
-                            id = "e-${System.currentTimeMillis()}",
-                            vaultId = selectedVaultId ?: vaults.first().id,
-                            path = path,
-                            folder = "websites",
-                            title = domain,
-                            username = username,
-                            url = "https://$domain",
-                            hasTotp = false,
-                            secretPreview = generated,
-                            metadata = mapOf("username" to username, "url" to "https://$domain"),
-                        )
-                        entries.add(0, newEntry)
-                        secretCache.put(newEntry.id, generated)
-                        clipboardManager.copySecret("Password ($domain)", generated, settings.clipboardPurgeSeconds)
-                        searchQuery = ""
-                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    },
-                    onOpenQuickCreate = { domain, user ->
-                        quickCreateDomain = domain
-                        quickCreateUser = user
-                        showQuickCreate = true
-                    },
-                    onOpenPwgen = { showPwgen = true },
-                    onOpenVoidDrop = { activeScreen = AppScreen.VOID_DROP },
-                    onOpenSettings = { activeScreen = AppScreen.SETTINGS },
-                    onSyncAll = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
-                )
-
-                AppScreen.SECRET_DETAIL -> {
-                    val entry = selectedEntry ?: entries.first()
-                    SecretDetailScreen(
-                        entry = entry,
-                        decryptedPassword = decryptedPassword,
-                        onBack = { activeScreen = AppScreen.VAULT_HOME },
-                        onUnlockWithYubiKey = {
-                            gatekeeperRequest = GatekeeperRequest(
-                                entryTitle = entry.title,
-                                entryPath = entry.path,
-                                applet = entry.requiredApplet,
-                                vaultKindLabel = vaults.firstOrNull { it.id == entry.vaultId }?.kind?.badge ?: "void-native",
-                                slotOrFingerprint = entry.metadata["recipient"] ?: entry.metadata["card"] ?: "Hardware Key Slot",
-                                remainingPinAttempts = 3,
-                                biometricReady = true,
-                                waitingForFido2Touch = entry.requiredApplet == AppletKind.FIDO2,
-                                onConfirm = {
-                                    val pw = entry.secretPreview ?: "decrypted-in-ram"
-                                    secretCache.put(entry.id, pw)
-                                    decryptedPassword = pw
-                                    gatekeeperRequest = null
-                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                },
-                            )
-                        },
-                        onCopy = { label, value ->
-                            clipboardManager.copySecret(label, value, settings.clipboardPurgeSeconds)
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        },
-                        onEdit = {
-                            quickCreateDomain = entry.title
-                            quickCreateUser = entry.username.orEmpty()
-                            showQuickCreate = true
-                        },
-                        onDelete = {
-                            entries.removeAll { it.id == entry.id }
-                            secretCache.wipeAll()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .background(MaterialTheme.colorScheme.background),
+            ) {
+                when (activeScreen) {
+                    AppScreen.ONBOARDING -> OnboardingScreen(
+                        hardwareSshPublicKey = hardwareSshKey.ifBlank { "Unavailable on this device" },
+                        githubDeviceFlowAvailable = githubDeviceFlowAvailable,
+                        deviceCode = deviceCode,
+                        githubStatus = githubStatus,
+                        biometricSummary = biometricSummary,
+                        yubiKeyDiscovery = yubiKeyDiscovery,
+                        isBusy = onboardingBusy,
+                        errorMessage = onboardingError,
+                        canDismiss = vaults.isNotEmpty() && !isDemoPreview,
+                        onDismiss = {
+                            onStopYubiKeyListening()
+                            onboardingError = null
                             activeScreen = AppScreen.VAULT_HOME
                         },
-                        onOpenAttachment = {
-                            activeScreen = AppScreen.VOID_DROP
+                        onConnectGitHub = { remoteUrl ->
+                            if (!githubDeviceFlowAvailable) {
+                                githubStatus = "Copy the SSH key above and add it under Deploy Keys."
+                                return@OnboardingScreen
+                            }
+                            val slug = extractGitHubRepoSlug(remoteUrl)
+                            if (slug == null) {
+                                onboardingError = "Enter a GitHub repository URL to auto-add a Deploy Key."
+                                return@OnboardingScreen
+                            }
+                            onboardingError = null
+                            scope.launch {
+                                runCatching {
+                                    val client = GitHubDeviceFlowClient(clientId = githubClientId)
+                                    val code = client.startDeviceFlow(accountWideKey = false)
+                                    deviceCode = code.userCode
+                                    githubStatus = "Approve in browser to install Deploy Key."
+                                    onOpenUrl(code.verificationUri)
+                                    val token = client.awaitAuthorization(code)
+                                    client.installDeployKeyAndDiscardToken(
+                                        accessToken = token,
+                                        repoFullName = slug,
+                                        title = "Void Android",
+                                        publicKeyOpenSsh = hardwareSshKey,
+                                    )
+                                    githubStatus = "Deploy Key installed and OAuth token discarded."
+                                    deviceCode = null
+                                }.onFailure { err ->
+                                    onboardingError = err.message ?: "GitHub Device Flow failed."
+                                }
+                            }
                         },
-                        fixedTotpUnixSeconds = fixedDemoTotpTs,
-                    )
-                }
-
-                AppScreen.VOID_DROP -> VoidDropScreen(
-                    onBack = { activeScreen = AppScreen.VAULT_HOME },
-                    onScanDesktopQr = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
-                    onCreateDrop = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
-                )
-
-                AppScreen.AUTOFILL_PREVIEW -> AutofillInlinePreviewScreen(
-                    onBack = { activeScreen = AppScreen.VAULT_HOME },
-                )
-
-                AppScreen.SETTINGS -> SettingsScreen(
-                    settings = settings,
-                    themeMode = themeMode,
-                    onBack = { activeScreen = AppScreen.VAULT_HOME },
-                    onUpdateSettings = { next ->
-                        settings = next
-                        onToggleFlagSecure(next.flagSecureEnabled)
-                    },
-                    onCycleTheme = {
-                        val all = VoidThemeMode.entries
-                        themeMode = all[(all.indexOf(themeMode) + 1) % all.size]
-                    },
-                )
-            }
-
-            // Glassmorphic Void NFC Gatekeeper Overlay (renders directly when active)
-            gatekeeperRequest?.let { req ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xA608070D)),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    NfcGatekeeperSheetContent(
-                        request = req,
-                        onBiometricUnlock = {
-                            req.onConfirm(null)
-                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        onCopySshKey = {
+                            if (hardwareSshKey.isNotBlank()) {
+                                clipboardManager.copySecret("SSH Public Key", hardwareSshKey, 0)
+                                githubStatus = "Public SSH key copied."
+                            }
                         },
-                        onCancel = { gatekeeperRequest = null },
+                        onOpenGitHubKeyPage = { remoteUrl ->
+                            onOpenUrl(OpenSshKeyEncoder.buildGitHubKeyDeepLink(extractGitHubRepoSlug(remoteUrl)))
+                        },
+                        onTapYubiKeyDiscover = {
+                            onboardingError = null
+                            onStartYubiKeyDiscovery {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                            }
+                        },
+                        onSubmit = { sub: OnboardingSubmission ->
+                            onboardingBusy = true
+                            onboardingError = null
+                            scope.launch {
+                                val result = if (sub.isExistingRepo) {
+                                    vaultRepo.cloneExistingVault(
+                                        alias = sub.alias,
+                                        remoteUrl = sub.remoteUrl,
+                                        httpsToken = sub.httpsToken.ifBlank { null },
+                                        preferredKind = sub.kind,
+                                        useYubiKey = sub.useYubiKey,
+                                        discovery = yubiKeyDiscovery,
+                                        importedAgeIdentity = sub.importedAgeIdentity.ifBlank { null },
+                                        manualGpgKeyId = sub.manualRecipientOrGpgId.ifBlank { null },
+                                    )
+                                } else {
+                                    vaultRepo.createNewVault(
+                                        alias = sub.alias,
+                                        kind = sub.kind,
+                                        remoteUrl = sub.remoteUrl,
+                                        httpsToken = sub.httpsToken.ifBlank { null },
+                                        useYubiKey = sub.useYubiKey,
+                                        discovery = yubiKeyDiscovery,
+                                        manualRecipientOrGpgId = sub.manualRecipientOrGpgId.ifBlank { null },
+                                        importedAgeIdentity = sub.importedAgeIdentity.ifBlank { null },
+                                    )
+                                }
+                                onboardingBusy = false
+                                when (result) {
+                                    is VaultSetupResult.Success -> {
+                                        onStopYubiKeyListening()
+                                        onClearDiscovery()
+                                        statusBanner = result.notice
+                                        selectedVaultId = result.config.id
+                                        refreshRealVaults()
+                                        activeScreen = AppScreen.VAULT_HOME
+                                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                    }
+                                    is VaultSetupResult.Failure -> {
+                                        onboardingError = result.message
+                                    }
+                                }
+                            }
+                        },
                     )
-                }
-            }
 
-            // Quick Create Overlay
-            if (showQuickCreate) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xA608070D)),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    QuickCreateSheetContent(
-                        initialDomain = quickCreateDomain,
-                        initialUsername = quickCreateUser,
-                        existingPaths = entries.map { it.path }.toSet(),
-                        onSave = { path, pw, meta ->
-                            val newEntry = VaultEntryUi(
-                                id = "e-${System.currentTimeMillis()}",
-                                vaultId = selectedVaultId ?: vaults.first().id,
-                                path = path,
-                                folder = path.substringBefore('/'),
-                                title = quickCreateDomain.ifBlank { path.substringAfterLast('/') },
-                                username = meta["username"],
-                                url = meta["url"],
-                                hasTotp = false,
-                                secretPreview = pw,
-                                metadata = meta,
+                    AppScreen.VAULT_HOME -> VaultHomeScreen(
+                        vaults = vaults,
+                        selectedVaultId = selectedVaultId,
+                        entries = entries,
+                        searchQuery = searchQuery,
+                        clipboardRemainingSec = clipboardRemaining,
+                        statusBanner = statusBanner,
+                        onSearchChange = { searchQuery = it },
+                        onSelectVault = { selectedVaultId = it },
+                        onOpenEntry = { entry ->
+                            selectedEntry = entry
+                            decryptedPassword = secretCache.get(entry.id)
+                            decryptedMetadata = entry.metadata
+                            decryptedNotes = entry.notes
+                            decryptedTotpUri = entry.totpUri
+                            activeScreen = AppScreen.SECRET_DETAIL
+                            if (!isDemoPreview && decryptedPassword == null) {
+                                val vault = persistedVaults.firstOrNull { it.id == entry.vaultId }
+                                if (vault != null && !vault.useYubiKey) {
+                                    scope.launch {
+                                        when (val dec = vaultRepo.decryptEntrySoftware(vault, entry)) {
+                                            is VaultDecryptResult.Success -> {
+                                                secretCache.put(entry.id, dec.password)
+                                                decryptedPassword = dec.password
+                                                decryptedMetadata = dec.metadata
+                                                decryptedNotes = dec.notes
+                                                decryptedTotpUri = dec.totpUri
+                                            }
+                                            is VaultDecryptResult.NeedsYubiKey, is VaultDecryptResult.Failure -> Unit
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onInstantCreate = { domain, username, path ->
+                            val generated = runCatching {
+                                pwgenPassword(24u, true, true, true, false, false)
+                            }.getOrDefault("vK9mP2xQ7nR4wL8zT1cF6hB3")
+                            if (isDemoPreview) {
+                                val newEntry = VaultEntryUi(
+                                    id = "e-${System.currentTimeMillis()}",
+                                    vaultId = selectedVaultId ?: vaults.first().id,
+                                    path = path,
+                                    folder = "websites",
+                                    title = domain,
+                                    username = username,
+                                    url = "https://$domain",
+                                    hasTotp = false,
+                                    secretPreview = generated,
+                                    metadata = mapOf("username" to username, "url" to "https://$domain"),
+                                )
+                                entries.add(0, newEntry)
+                                secretCache.put(newEntry.id, generated)
+                                clipboardManager.copySecret("Password ($domain)", generated, settings.clipboardPurgeSeconds)
+                                searchQuery = ""
+                                return@VaultHomeScreen
+                            }
+                            val targetVault = persistedVaults.firstOrNull { it.id == selectedVaultId }
+                                ?: persistedVaults.firstOrNull()
+                            if (targetVault == null) {
+                                activeScreen = AppScreen.ONBOARDING
+                                return@VaultHomeScreen
+                            }
+                            scope.launch {
+                                when (val res = vaultRepo.createEntry(
+                                    vault = targetVault,
+                                    path = path,
+                                    password = generated,
+                                    metadata = mapOf("username" to username, "url" to "https://$domain"),
+                                )) {
+                                    is VaultWriteResult.Success -> {
+                                        clipboardManager.copySecret("Password ($domain)", generated, settings.clipboardPurgeSeconds)
+                                        statusBanner = res.notice ?: "Created $path."
+                                        searchQuery = ""
+                                        refreshRealVaults()
+                                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                    }
+                                    is VaultWriteResult.Failure -> {
+                                        statusBanner = res.message
+                                    }
+                                }
+                            }
+                        },
+                        onOpenQuickCreate = { domain, user ->
+                            quickCreateDomain = domain
+                            quickCreateUser = user
+                            showQuickCreate = true
+                        },
+                        onOpenPwgen = { showPwgen = true },
+                        onOpenVoidDrop = { activeScreen = AppScreen.VOID_DROP },
+                        onOpenSettings = { activeScreen = AppScreen.SETTINGS },
+                        onAddVault = {
+                            onboardingError = null
+                            activeScreen = AppScreen.ONBOARDING
+                        },
+                        onSyncAll = {
+                            if (isDemoPreview) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                            } else {
+                                scope.launch {
+                                    statusBanner = vaultRepo.syncAllVaults()
+                                    refreshRealVaults()
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }
+                            }
+                        },
+                    )
+
+                    AppScreen.SECRET_DETAIL -> {
+                        val entry = (selectedEntry ?: entries.firstOrNull())?.copy(
+                            metadata = if (decryptedMetadata.isNotEmpty()) decryptedMetadata else (selectedEntry?.metadata ?: emptyMap()),
+                            notes = decryptedNotes.ifEmpty { selectedEntry?.notes.orEmpty() },
+                            totpUri = decryptedTotpUri ?: selectedEntry?.totpUri,
+                        )
+                        if (entry == null) {
+                            activeScreen = AppScreen.VAULT_HOME
+                        } else {
+                            SecretDetailScreen(
+                                entry = entry,
+                                decryptedPassword = decryptedPassword,
+                                onBack = { activeScreen = AppScreen.VAULT_HOME },
+                                onUnlockWithYubiKey = {
+                                    val vault = persistedVaults.firstOrNull { it.id == entry.vaultId }
+                                    gatekeeperRequest = GatekeeperRequest(
+                                        entryTitle = entry.title,
+                                        entryPath = entry.path,
+                                        applet = entry.requiredApplet,
+                                        vaultKindLabel = vaults.firstOrNull { it.id == entry.vaultId }?.kind?.badge ?: "void-native",
+                                        slotOrFingerprint = entry.metadata["recipient"] ?: entry.metadata["card"] ?: "Hardware Key Slot",
+                                        remainingPinAttempts = 3,
+                                        biometricReady = true,
+                                        waitingForFido2Touch = entry.requiredApplet == AppletKind.FIDO2,
+                                        onConfirm = { enteredPin ->
+                                            if (isDemoPreview || vault == null) {
+                                                val pw = entry.secretPreview ?: "decrypted-in-ram"
+                                                secretCache.put(entry.id, pw)
+                                                decryptedPassword = pw
+                                                gatekeeperRequest = null
+                                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                return@GatekeeperRequest
+                                            }
+                                            if (!vault.useYubiKey) {
+                                                scope.launch {
+                                                    when (val dec = vaultRepo.decryptEntrySoftware(vault, entry)) {
+                                                        is VaultDecryptResult.Success -> {
+                                                            secretCache.put(entry.id, dec.password)
+                                                            decryptedPassword = dec.password
+                                                            decryptedMetadata = dec.metadata
+                                                            decryptedNotes = dec.notes
+                                                            decryptedTotpUri = dec.totpUri
+                                                            gatekeeperRequest = null
+                                                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                        }
+                                                        is VaultDecryptResult.Failure -> {
+                                                            statusBanner = dec.message
+                                                            gatekeeperRequest = null
+                                                        }
+                                                        is VaultDecryptResult.NeedsYubiKey -> {
+                                                            statusBanner = dec.detail
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                val pinBytes = (enteredPin ?: "").toByteArray(Charsets.UTF_8)
+                                                onAwaitYubiKeyForDecrypt { device ->
+                                                    scope.launch {
+                                                        when (val dec = vaultRepo.decryptEntryWithYubiKey(vault, entry, device, transportManager, pinBytes)) {
+                                                            is VaultDecryptResult.Success -> {
+                                                                secretCache.put(entry.id, dec.password)
+                                                                decryptedPassword = dec.password
+                                                                decryptedMetadata = dec.metadata
+                                                                decryptedNotes = dec.notes
+                                                                decryptedTotpUri = dec.totpUri
+                                                                gatekeeperRequest = null
+                                                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                            }
+                                                            is VaultDecryptResult.Failure -> {
+                                                                statusBanner = dec.message
+                                                                gatekeeperRequest = null
+                                                            }
+                                                            is VaultDecryptResult.NeedsYubiKey -> {
+                                                                statusBanner = dec.detail
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                },
+                                onCopy = { label, value ->
+                                    clipboardManager.copySecret(label, value, settings.clipboardPurgeSeconds)
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                },
+                                onEdit = {
+                                    quickCreateDomain = entry.title
+                                    quickCreateUser = entry.username.orEmpty()
+                                    showQuickCreate = true
+                                },
+                                onDelete = {
+                                    if (isDemoPreview) {
+                                        entries.removeAll { it.id == entry.id }
+                                        secretCache.wipeAll()
+                                        activeScreen = AppScreen.VAULT_HOME
+                                    } else {
+                                        val vault = persistedVaults.firstOrNull { it.id == entry.vaultId }
+                                        if (vault != null) {
+                                            scope.launch {
+                                                when (val res = vaultRepo.deleteEntry(vault, entry)) {
+                                                    is VaultWriteResult.Success -> {
+                                                        statusBanner = res.notice ?: "Deleted ${entry.path}."
+                                                        secretCache.wipeAll()
+                                                        refreshRealVaults()
+                                                        activeScreen = AppScreen.VAULT_HOME
+                                                    }
+                                                    is VaultWriteResult.Failure -> {
+                                                        statusBanner = res.message
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenAttachment = { activeScreen = AppScreen.VOID_DROP },
+                                fixedTotpUnixSeconds = fixedDemoTotpTs,
                             )
-                            entries.add(0, newEntry)
-                            secretCache.put(newEntry.id, pw)
-                            clipboardManager.copySecret("Password", pw, settings.clipboardPurgeSeconds)
-                            showQuickCreate = false
-                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        },
-                        onDismiss = { showQuickCreate = false },
-                    )
-                }
-            }
+                        }
+                    }
 
-            // Password Generator Overlay
-            if (showPwgen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xA608070D)),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    PwgenSheetContent(
-                        onCopy = { pw ->
-                            clipboardManager.copySecret("Generated Password", pw, settings.clipboardPurgeSeconds)
+                    AppScreen.VOID_DROP -> VoidDropScreen(
+                        onBack = { activeScreen = AppScreen.VAULT_HOME },
+                        onScanDesktopQr = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
+                        onCreateDrop = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
+                    )
+
+                    AppScreen.AUTOFILL_PREVIEW -> AutofillInlinePreviewScreen(
+                        onBack = { activeScreen = AppScreen.VAULT_HOME },
+                    )
+
+                    AppScreen.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        themeMode = themeMode,
+                        mountedVaults = vaults,
+                        hardwareSshPublicKey = hardwareSshKey,
+                        onBack = { activeScreen = AppScreen.VAULT_HOME },
+                        onUpdateSettings = { next ->
+                            settings = next
+                            onToggleFlagSecure(next.flagSecureEnabled)
                         },
-                        onDismiss = { showPwgen = false },
+                        onCycleTheme = {
+                            val all = VoidThemeMode.entries
+                            themeMode = all[(all.indexOf(themeMode) + 1) % all.size]
+                        },
+                        onAddVault = {
+                            onboardingError = null
+                            activeScreen = AppScreen.ONBOARDING
+                        },
+                        onRemoveVault = { id ->
+                            if (!isDemoPreview) {
+                                vaultRepo.removeVault(id)
+                                if (selectedVaultId == id) selectedVaultId = null
+                                refreshRealVaults()
+                                if (!vaultRepo.hasConfiguredVaults()) {
+                                    activeScreen = AppScreen.ONBOARDING
+                                }
+                            }
+                        },
+                        onCopySshKey = {
+                            if (hardwareSshKey.isNotBlank()) {
+                                clipboardManager.copySecret("SSH Public Key", hardwareSshKey, 0)
+                            }
+                        },
                     )
                 }
+
+                // Glassmorphic Void NFC Gatekeeper Overlay
+                gatekeeperRequest?.let { req ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xA608070D)),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        NfcGatekeeperSheetContent(
+                            request = req,
+                            onBiometricUnlock = {
+                                req.onConfirm(null)
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                            },
+                            onCancel = {
+                                onStopYubiKeyListening()
+                                gatekeeperRequest = null
+                            },
+                        )
+                    }
+                }
+
+                // Quick Create Overlay
+                if (showQuickCreate) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xA608070D)),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        QuickCreateSheetContent(
+                            initialDomain = quickCreateDomain,
+                            initialUsername = quickCreateUser,
+                            existingPaths = entries.map { it.path }.toSet(),
+                            onSave = { path, pw, meta ->
+                                if (isDemoPreview) {
+                                    val newEntry = VaultEntryUi(
+                                        id = "e-${System.currentTimeMillis()}",
+                                        vaultId = selectedVaultId ?: vaults.first().id,
+                                        path = path,
+                                        folder = path.substringBefore('/'),
+                                        title = quickCreateDomain.ifBlank { path.substringAfterLast('/') },
+                                        username = meta["username"],
+                                        url = meta["url"],
+                                        hasTotp = false,
+                                        secretPreview = pw,
+                                        metadata = meta,
+                                    )
+                                    entries.add(0, newEntry)
+                                    secretCache.put(newEntry.id, pw)
+                                    clipboardManager.copySecret("Password", pw, settings.clipboardPurgeSeconds)
+                                    showQuickCreate = false
+                                    return@QuickCreateSheetContent
+                                }
+                                val targetVault = persistedVaults.firstOrNull { it.id == selectedVaultId }
+                                    ?: persistedVaults.firstOrNull()
+                                if (targetVault == null) {
+                                    showQuickCreate = false
+                                    activeScreen = AppScreen.ONBOARDING
+                                    return@QuickCreateSheetContent
+                                }
+                                scope.launch {
+                                    when (val res = vaultRepo.createEntry(targetVault, path, pw, meta)) {
+                                        is VaultWriteResult.Success -> {
+                                            clipboardManager.copySecret("Password", pw, settings.clipboardPurgeSeconds)
+                                            statusBanner = res.notice ?: "Saved $path."
+                                            showQuickCreate = false
+                                            refreshRealVaults()
+                                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                        }
+                                        is VaultWriteResult.Failure -> {
+                                            statusBanner = res.message
+                                            showQuickCreate = false
+                                        }
+                                    }
+                                }
+                            },
+                            onDismiss = { showQuickCreate = false },
+                        )
+                    }
+                }
+
+                // Password Generator Overlay
+                if (showPwgen) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xA608070D)),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        PwgenSheetContent(
+                            onCopy = { pw ->
+                                clipboardManager.copySecret("Generated Password", pw, settings.clipboardPurgeSeconds)
+                            },
+                            onDismiss = { showPwgen = false },
+                        )
+                    }
+                }
             }
-        }
         }
     }
 }
