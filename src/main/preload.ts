@@ -59,6 +59,11 @@ import type {
   IngestedEntryDraft,
 } from './core/ai/types';
 import type { IngestApproveResult, IngestParseResult } from './core/ai/ingestionService';
+import type { SecurityBriefingSnapshot } from './core/ai/briefingService';
+import type {
+  DraftBrokerPolicyInput,
+  DraftBrokerPolicyResult,
+} from './core/ai/policyCopilot';
 import type { FirewallStatusSnapshot } from './firewall/types';
 import type { FirewallAllowlistRule } from './firewall/allowlistStore';
 import type {
@@ -729,6 +734,10 @@ contextBridge.exposeInMainWorld('broker', {
 
 contextBridge.exposeInMainWorld('ai', {
   getStatus: (): Promise<AiStatusSnapshot> => ipcRenderer.invoke('ai:status'),
+  getSecurityBriefing: (options?: { windowHours?: number }): Promise<SecurityBriefingSnapshot> =>
+    options !== undefined
+      ? ipcRenderer.invoke('ai:get-security-briefing', options)
+      : ipcRenderer.invoke('ai:get-security-briefing'),
   listProviders: (): Promise<AiProviderSummary[]> => ipcRenderer.invoke('ai:list-providers'),
   getConfig: (): Promise<AiConfig> => ipcRenderer.invoke('ai:get-config'),
   updateConfig: (config: Partial<AiConfig>): Promise<AiConfig> =>
@@ -878,6 +887,8 @@ contextBridge.exposeInMainWorld('ai', {
     ipcRenderer.invoke('ai:ingest-approve', sessionId, editedDraft, vaultId),
   ingestCancel: (sessionId: string): Promise<boolean> =>
     ipcRenderer.invoke('ai:ingest-cancel', sessionId),
+  draftBrokerPolicy: (input: DraftBrokerPolicyInput): Promise<DraftBrokerPolicyResult> =>
+    ipcRenderer.invoke('ai:draft-broker-policy', input),
 });
 
 contextBridge.exposeInMainWorld('firewall', {

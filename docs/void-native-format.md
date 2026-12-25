@@ -1,6 +1,14 @@
-# Void Native Vault Format (`void-native` v1)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/lockup-integrated-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../src/assets/lockup-integrated-light.svg">
+    <img src="../src/assets/lockup-integrated-light.svg" alt="Void" width="180">
+  </picture>
+</p>
 
-The `void-native` format (specified in [RFC 0001 §4.2](../rfcs/0001-post-ai-security-evolution.md)) eliminates plaintext filename, directory tree, and tag leakage while remaining 100% VCS-friendly and decryptable without Void installed.
+<h1 align="center">Void Native Vault Format (<code>void-native</code> v1)</h1>
+
+The `void-native` format (specified in [RFC 0001 §4.2](../rfcs/0001-post-ai-security-evolution.md)) is **Void**'s default post-quantum storage backend alongside **Age+Git** and optional legacy **`gopass`** compatibility mounts. It eliminates plaintext filename, directory tree, and tag leakage while remaining 100% VCS-friendly and decryptable without Void installed.
 
 ## Directory Layout
 

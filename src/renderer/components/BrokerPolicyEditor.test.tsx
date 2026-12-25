@@ -129,4 +129,66 @@ describe('BrokerPolicyEditor', () => {
     });
     expect(screen.getByTestId('broker-policy-status-chip')).toHaveTextContent('Default Deny');
   });
+
+  it('opens Policy Copilot modal and loads confirmed draft without auto-saving', async () => {
+    window.ai = {
+      ...(window.ai as any),
+      getStatus: vi.fn().mockResolvedValue({
+        enabled: false,
+        activeTier1ProviderId: 'disabled',
+        activeTier2ProviderId: 'disabled',
+        cloudActive: false,
+        providers: [],
+      }),
+      draftBrokerPolicy: vi.fn().mockResolvedValue({
+        draft: {
+          brokerable: true,
+          allow_raw_read: false,
+          allowed_hosts: ['api.stripe.com'],
+          inject_mode: 'http_header',
+          header_template: 'Authorization: Bearer {{secret}}',
+          require_touch: true,
+          max_lease_seconds: 600,
+        },
+        source: 'prefix',
+        recognizedProvider: {
+          providerId: 'stripe',
+          providerLabel: 'Stripe Test Secret Key',
+          matchedPrefix: 'sk_test_',
+        },
+        rationale: 'Matched Stripe Test Secret Key (sk_test_).',
+        validation: { valid: true, issues: [], errors: [], warnings: [] },
+        rejectedIssues: [],
+        aiStatus: 'disabled',
+        cloudActive: false,
+        docsScrubbedCount: 0,
+      }),
+    };
+
+    render(<BrokerPolicyEditor handle="void://gopass/api/stripe" />);
+    await waitFor(() => expect(mockBroker.getPolicy).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByText('Agent Broker Policy'));
+    fireEvent.click(screen.getByRole('button', { name: 'Draft with Policy Copilot' }));
+
+    expect(screen.getByTestId('policy-copilot-modal')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Token prefix'), {
+      target: { value: 'sk_test_' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Draft Policy' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-copilot-provider-chip')).toHaveTextContent('sk_test_');
+    });
+
+    fireEvent.click(screen.getByLabelText('I reviewed this least-privilege policy draft'));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Draft to Editor' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('api.stripe.com')).toBeInTheDocument();
+    });
+    expect(mockBroker.setPolicy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('broker-policy-saved')).toHaveTextContent('Save Policy to persist');
+  });
 });

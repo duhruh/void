@@ -10,6 +10,11 @@ import {
   validatePeerIdentity,
 } from './ipcTransport';
 import {
+  analyzeIntentDeterministically,
+  sanitizeAdvisoryIntentSummary,
+} from '../core/ai/intentAnalyzer';
+import type { BrokerIntentSummary } from '../core/ai/types';
+import {
   resolveCallerAttribution,
   ResolveCallerOptions,
   VerifiedPeer,
@@ -30,6 +35,7 @@ export interface LegacyPinentryRequest {
   qualityBar: string;
   keyInfo: string;
   caller?: CallerAttribution;
+  intentSummary?: BrokerIntentSummary;
 }
 
 export interface LegacyPinentryResponse {
@@ -72,6 +78,14 @@ export interface GatekeeperServerOptions {
     payload: Record<string, unknown>,
     caller?: CallerAttribution
   ) => Promise<Record<string, unknown>>;
+  /**
+   * Optional advisory intent analyzer.
+   * Hard security invariant: output is strictly advisory (attached as `req.intentSummary`);
+   * it never skips `onPrompt`, auto-approves requests, or mutates prompt decisions.
+   */
+  intentAnalyzer?: (
+    req: LegacyPinentryRequest
+  ) => Promise<BrokerIntentSummary | undefined> | BrokerIntentSummary | undefined;
 }
 
 const ERR_CANCELLED = 83886179;
@@ -103,6 +117,9 @@ export class GatekeeperServer {
     payload: Record<string, unknown>,
     caller?: CallerAttribution
   ) => Promise<Record<string, unknown>>;
+  private readonly intentAnalyzer?: (
+    req: LegacyPinentryRequest
+  ) => Promise<BrokerIntentSummary | undefined> | BrokerIntentSummary | undefined;
   private queue: Promise<void> = Promise.resolve();
   private started = false;
 
@@ -116,6 +133,7 @@ export class GatekeeperServer {
     this.onShutdown = options.onShutdown;
     this.onAuditDecision = options.onAuditDecision;
     this.onBrokerAction = options.onBrokerAction;
+    this.intentAnalyzer = options.intentAnalyzer;
 
     if (options.transport) {
       this.transport = options.transport;
@@ -248,6 +266,25 @@ export class GatekeeperServer {
       keyInfo: typeof msg.keyInfo === 'string' ? msg.keyInfo : '',
       ...(caller ? { caller } : {}),
     };
+
+    // Attach strictly advisory intent summary; never fail open or bypass human consent.
+    if (this.intentAnalyzer) {
+      const baseline = analyzeIntentDeterministically({
+        action: req.action,
+        title: req.title,
+        desc: req.desc,
+        keyInfo: req.keyInfo,
+        caller: req.caller,
+      });
+      try {
+        const candidate = await this.intentAnalyzer(req);
+        req.intentSummary = candidate
+          ? sanitizeAdvisoryIntentSummary(candidate, baseline)
+          : baseline;
+      } catch {
+        req.intentSummary = baseline;
+      }
+    }
 
     // Serialize prompts so concurrent gpg calls never clobber each other.
     return new Promise<Record<string, unknown>>((resolve) => {

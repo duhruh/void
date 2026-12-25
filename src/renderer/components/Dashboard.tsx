@@ -80,6 +80,7 @@ import AuditLogView from './AuditLogView';
 import BrokerPolicyEditor from './BrokerPolicyEditor';
 import DocQaDrawer, { type DocQaSelectableEntry } from './DocQaDrawer';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
+import SecurityBriefingHome from './SecurityBriefingHome';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import VaultCleanupModal from './VaultCleanupModal';
@@ -247,7 +248,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   // Sync / App state
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
-  const [activeTab, setActiveTab] = useState<'vault' | 'drop' | 'audit' | 'settings' | 'developer'>('vault');
+  const [activeTab, setActiveTab] = useState<
+    'briefing' | 'vault' | 'drop' | 'audit' | 'settings' | 'developer'
+  >(() => (config.application?.default_home_view === 'vault' ? 'vault' : 'briefing'));
   const [totpMigrationOpen, setTotpMigrationOpen] = useState(false);
   const [voidDropPrefill, setVoidDropPrefill] = useState<VoidDropPrefillRequest | null>(null);
   const [developerCategory, setDeveloperCategory] = useState<DeveloperCategory>('debug');
@@ -471,6 +474,20 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     },
     [setConfig]
   );
+
+  const handleSelectHomeView = (view: 'briefing' | 'vault', options?: { selectPath?: string }) => {
+    setActiveTab(view);
+    if (options?.selectPath) {
+      void selectSecret(options.selectPath);
+    }
+    void handleUpdateConfig((prev) => ({
+      ...prev,
+      application: {
+        ...prev.application,
+        default_home_view: view,
+      },
+    }));
+  };
 
   // Guard: leave Developer tab if Developer Mode is turned off externally
   useEffect(() => {
@@ -767,7 +784,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   // Local Ctrl+N / Ctrl+Shift+N to open Quick Create and F2 to rename/move selected secret
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeTab === 'audit' || activeTab === 'settings' || activeTab === 'developer' || moveDialogMode) return;
+      if (
+        activeTab === 'briefing' ||
+        activeTab === 'audit' ||
+        activeTab === 'settings' ||
+        activeTab === 'developer' ||
+        moveDialogMode
+      )
+        return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         window.windowControl?.openQuickCreate?.();
@@ -1911,6 +1935,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Helper to format center status bar text and action mode
   const getStatusInfo = () => {
+    if (activeTab === 'briefing') {
+      return { status: 'Briefing', pathText: 'Security Home' };
+    }
     if (activeTab === 'audit') {
       return { status: 'Activity', pathText: 'Audit Log' };
     }
@@ -2208,10 +2235,29 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             flexShrink: 0,
           }}
         >
+          <Tooltip title="Security Briefing" placement="right">
+            <IconButton
+              aria-label="Security Briefing"
+              onClick={() => handleSelectHomeView('briefing')}
+              sx={{
+                borderRadius: '12px',
+                width: '40px',
+                height: '40px',
+                backgroundColor: activeTab === 'briefing' ? 'var(--color-primary-container)' : 'transparent',
+                color: activeTab === 'briefing' ? 'var(--color-on-primary-container)' : 'var(--color-on-surface-variant)',
+                '&:hover': {
+                  backgroundColor: activeTab === 'briefing' ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                },
+              }}
+            >
+              <ShieldIcon sx={{ fontSize: '20px' }} />
+            </IconButton>
+          </Tooltip>
+
           <Tooltip title="Secrets Vault" placement="right">
             <IconButton
               aria-label="Secrets Vault"
-              onClick={() => setActiveTab('vault')}
+              onClick={() => handleSelectHomeView('vault')}
               sx={{
                 borderRadius: '12px',
                 width: '40px',
@@ -2330,6 +2376,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             borderTop: '1px solid var(--glass-border)',
           }}
         >
+          {activeTab === 'briefing' && (
+            <SecurityBriefingHome
+              isDarkMode={isDarkMode}
+              onOpenVaultInspector={(options) => handleSelectHomeView('vault', options)}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
           <Box sx={{ display: activeTab === 'vault' ? 'flex' : 'none', flex: 1, overflow: 'hidden' }}>
             {/* PANE 1: Navigation Tree (Left Pane) */}
       <Box
