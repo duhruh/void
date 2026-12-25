@@ -19,7 +19,9 @@ import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
 import ExpandLessIcon from '@mui/icons-material/ExpandLessOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
+import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import type { BrokerInjectMode, CanonicalBrokerPolicy } from '../../main/broker/types';
+import PolicyCopilotModal from './PolicyCopilotModal';
 
 export interface BrokerPolicyEditorProps {
   handle: string;
@@ -66,6 +68,7 @@ export default function BrokerPolicyEditor({ handle, onNotify }: BrokerPolicyEdi
   const [policy, setPolicy] = useState<CanonicalBrokerPolicy>(DEFAULT_POLICY_STATE);
   const [hostInput, setHostInput] = useState('');
   const [rawReadWarningAccepted, setRawReadWarningAccepted] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   const brokerApi = typeof window !== 'undefined' ? window.broker : undefined;
 
@@ -254,9 +257,21 @@ export default function BrokerPolicyEditor({ handle, onNotify }: BrokerPolicyEdi
 
       <Collapse in={expanded}>
         <Box sx={{ px: 2, pb: 2, display: 'flex', flexDirection: 'column', gap: 2, borderTop: '1px solid var(--color-surface-variant)', pt: 2 }}>
-          <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', color: 'var(--color-outline)', wordBreak: 'break-all' }}>
-            Handle: {handle}
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+            <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', color: 'var(--color-outline)', wordBreak: 'break-all' }}>
+              Handle: {handle}
+            </Typography>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<AutoAwesomeOutlinedIcon fontSize="small" />}
+              disabled={loading || saving}
+              onClick={() => setCopilotOpen(true)}
+              sx={{ textTransform: 'none', fontWeight: 600 }}
+            >
+              Draft with Policy Copilot
+            </Button>
+          </Box>
 
           {error && (
             <Alert severity="error" onClose={() => setError(null)} data-testid="broker-policy-error">
@@ -480,6 +495,27 @@ export default function BrokerPolicyEditor({ handle, onNotify }: BrokerPolicyEdi
           </Box>
         </Box>
       </Collapse>
+
+      <PolicyCopilotModal
+        open={copilotOpen}
+        handle={handle}
+        currentPolicy={policy}
+        onClose={() => setCopilotOpen(false)}
+        onApply={(drafted) => {
+          setError(null);
+          setRawReadWarningAccepted(false);
+          setPolicy({
+            ...DEFAULT_POLICY_STATE,
+            ...drafted,
+            allowed_hosts: [...drafted.allowed_hosts],
+            header_template: drafted.header_template ?? '',
+            query_param: drafted.query_param ?? '',
+          });
+          setSavedNotice(
+            'Policy Copilot draft loaded into editor. Review and click Save Policy to persist.'
+          );
+        }}
+      />
     </Paper>
   );
 }

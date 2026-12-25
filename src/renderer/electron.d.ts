@@ -66,6 +66,10 @@ import type {
   TaxonomyPlan,
 } from '../main/core/ai/taxonomyService';
 import type { IngestApproveResult, IngestParseResult } from '../main/core/ai/ingestionService';
+import type {
+  DraftBrokerPolicyInput,
+  DraftBrokerPolicyResult,
+} from '../main/core/ai/policyCopilot';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
 import type {
@@ -439,6 +443,7 @@ declare global {
         vaultId?: string
       ): Promise<IngestApproveResult>;
       ingestCancel?(sessionId: string): Promise<boolean>;
+      draftBrokerPolicy?(input: DraftBrokerPolicyInput): Promise<DraftBrokerPolicyResult>;
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;

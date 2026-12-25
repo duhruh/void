@@ -145,6 +145,27 @@ export {
   type ShareIntentCommand,
 } from './intentCommandParser';
 export {
+  MAX_POLICY_DOCS_SNIPPET_CHARS,
+  POLICY_COPILOT_SCHEMA_ID,
+  PolicyCopilotService,
+  TOKEN_PREFIX_RULES,
+  draftBrokerPolicy,
+  recognizeTokenPrefix,
+  validateDraftBrokerPolicy,
+  type DraftBrokerPolicyInput,
+  type DraftBrokerPolicyResult,
+  type PolicyCopilotAiErrorCode,
+  type PolicyCopilotAiStatus,
+  type PolicyCopilotOptions,
+  type PolicyCopilotSource,
+  type PolicyValidationIssue,
+  type PolicyValidationIssueCode,
+  type PolicyValidationResult,
+  type RecognizedTokenProvider,
+  type TokenPrefixRecognitionResult,
+  type TokenPrefixRule,
+} from './policyCopilot';
+export {
   DEFAULT_INTENT_TIMEOUT_MS,
   DEFAULT_LARGE_BODY_THRESHOLD_BYTES,
   DEFAULT_MIN_SECRET_LENGTH_FOR_EXFIL,
