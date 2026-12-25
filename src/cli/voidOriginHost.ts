@@ -13,28 +13,27 @@ export interface OriginHostForwardOptions {
   timeoutMs?: number;
 }
 
-/**
- * Sends a single normalized origin report to Void Desktop over the OS-native
- * Gatekeeper Named Pipe / Unix Domain Socket.
- * Degrades cleanly if Void Desktop is closed or unreachable.
- */
-export async function forwardOriginReport(
-  report: BrowserOriginReport,
-  options: OriginHostForwardOptions = {}
-): Promise<{ ok: boolean; origin?: string; error?: string }> {
-  const normalized = normalizeOrigin(report.origin);
-  if (!normalized) {
-    return { ok: false, error: 'Invalid origin' };
-  }
+export interface OriginHostStdioOptions extends OriginHostForwardOptions {
+  stdin?: NodeJS.ReadableStream;
+  stdout?: NodeJS.WritableStream;
+  exit?: (code: number) => void;
+}
 
+interface GatekeeperReply {
+  ok: boolean;
+  origin?: string;
+  connected?: boolean;
+  error?: string;
+}
+
+async function sendGatekeeperFrame(
+  payload: Record<string, unknown>,
+  options: OriginHostForwardOptions = {},
+  fallbackOrigin?: string
+): Promise<GatekeeperReply> {
   const endpoint = options.endpoint || getGatekeeperEndpointPath();
   const timeoutMs = options.timeoutMs ?? 2000;
-  const frame = `${JSON.stringify({
-    action: 'origin_report',
-    origin: normalized.origin,
-    hostname: normalized.hostname,
-    updatedAt: typeof report.updatedAt === 'number' ? report.updatedAt : Date.now(),
-  })}\n`;
+  const frame = `${JSON.stringify(payload)}\n`;
 
   if (Buffer.byteLength(frame, 'utf-8') > MAX_FRAME_SIZE_BYTES) {
     return { ok: false, error: 'Payload too large' };
@@ -45,7 +44,7 @@ export async function forwardOriginReport(
     let buffer = '';
     const socket = net.createConnection(endpoint);
 
-    const finish = (result: { ok: boolean; origin?: string; error?: string }) => {
+    const finish = (result: GatekeeperReply) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -71,11 +70,20 @@ export async function forwardOriginReport(
       if (nlIdx === -1) return;
       const line = buffer.slice(0, nlIdx).trim();
       try {
-        const parsed = JSON.parse(line) as { ok?: boolean; origin?: string; error?: string };
+        const parsed = JSON.parse(line) as {
+          ok?: boolean;
+          origin?: string;
+          connected?: boolean;
+          error?: string;
+          errorMessage?: string;
+        };
+        const outOrigin = parsed.origin || fallbackOrigin;
+        const outError = parsed.error || parsed.errorMessage;
         finish({
           ok: Boolean(parsed.ok),
-          ...(parsed.origin ? { origin: parsed.origin } : { origin: normalized.origin }),
-          ...(parsed.error ? { error: parsed.error } : {}),
+          ...(outOrigin ? { origin: outOrigin } : {}),
+          ...(typeof parsed.connected === 'boolean' ? { connected: parsed.connected } : {}),
+          ...(outError ? { error: outError } : {}),
         });
       } catch {
         finish({ ok: false, error: 'Malformed response from Void Desktop' });
@@ -92,18 +100,77 @@ export async function forwardOriginReport(
   });
 }
 
-export function startOriginHostStdio(options: OriginHostForwardOptions = {}): void {
-  let pending: Buffer = Buffer.alloc(0);
+/**
+ * Sends a zero-URL health check to Void Desktop over the OS-native
+ * Gatekeeper Named Pipe / Unix Domain Socket.
+ */
+export async function pingVoidDesktop(
+  options: OriginHostForwardOptions = {}
+): Promise<{ ok: boolean; connected?: boolean; error?: string }> {
+  return sendGatekeeperFrame({ action: 'origin_ping' }, options);
+}
 
-  const writeResponse = (payload: Record<string, unknown>) => {
-    try {
-      process.stdout.write(encodeNativeMessage(payload));
-    } catch {
-      // Ignore broken stdout pipe during browser shutdown
+/**
+ * Sends a single normalized origin report to Void Desktop over the OS-native
+ * Gatekeeper Named Pipe / Unix Domain Socket.
+ * Degrades cleanly if Void Desktop is closed or unreachable.
+ */
+export async function forwardOriginReport(
+  report: BrowserOriginReport,
+  options: OriginHostForwardOptions = {}
+): Promise<{ ok: boolean; origin?: string; error?: string }> {
+  const normalized = normalizeOrigin(report.origin);
+  if (!normalized) {
+    return { ok: false, error: 'Invalid origin' };
+  }
+
+  return sendGatekeeperFrame(
+    {
+      action: 'origin_report',
+      origin: normalized.origin,
+      hostname: normalized.hostname,
+      updatedAt: typeof report.updatedAt === 'number' ? report.updatedAt : Date.now(),
+    },
+    options,
+    normalized.origin
+  );
+}
+
+export function startOriginHostStdio(options: OriginHostStdioOptions = {}): void {
+  const stdin = options.stdin ?? process.stdin;
+  const stdout = options.stdout ?? process.stdout;
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+
+  let pending: Buffer = Buffer.alloc(0);
+  let inFlight = 0;
+  let pendingWrites = 0;
+  let stdinEnded = false;
+  let exited = false;
+
+  const maybeExit = () => {
+    if (!exited && stdinEnded && inFlight === 0 && pendingWrites === 0) {
+      exited = true;
+      exit(0);
     }
   };
 
-  process.stdin.on('data', (chunk: Buffer) => {
+  const writeResponse = (payload: Record<string, unknown>, onFlushed?: () => void) => {
+    pendingWrites++;
+    try {
+      stdout.write(encodeNativeMessage(payload), () => {
+        pendingWrites--;
+        onFlushed?.();
+        maybeExit();
+      });
+    } catch {
+      // Ignore broken stdout pipe during browser shutdown
+      pendingWrites--;
+      onFlushed?.();
+      maybeExit();
+    }
+  };
+
+  stdin.on('data', (chunk: Buffer) => {
     pending = Buffer.concat([pending, chunk]);
     while (pending.length >= 4) {
       let decoded: { message: unknown; remaining: Buffer } | null;
@@ -119,19 +186,34 @@ export function startOriginHostStdio(options: OriginHostForwardOptions = {}): vo
       }
       pending = decoded.remaining;
       const msg = decoded.message as Record<string, unknown> | null;
-      const rawOrigin = msg && typeof msg.origin === 'string' ? msg.origin : '';
-      const updatedAt = msg && typeof msg.updatedAt === 'number' ? msg.updatedAt : Date.now();
-      void forwardOriginReport({ origin: rawOrigin, updatedAt }, options).then((res) => {
-        writeResponse(res);
-      });
+      inFlight++;
+      if (msg && msg.ping === true) {
+        void pingVoidDesktop(options).then((res) => {
+          writeResponse(res, () => {
+            inFlight--;
+            maybeExit();
+          });
+        });
+      } else {
+        const rawOrigin = msg && typeof msg.origin === 'string' ? msg.origin : '';
+        const updatedAt = msg && typeof msg.updatedAt === 'number' ? msg.updatedAt : Date.now();
+        void forwardOriginReport({ origin: rawOrigin, updatedAt }, options).then((res) => {
+          writeResponse(res, () => {
+            inFlight--;
+            maybeExit();
+          });
+        });
+      }
     }
   });
 
-  process.stdin.on('error', () => {
-    process.exit(0);
+  stdin.on('error', () => {
+    stdinEnded = true;
+    maybeExit();
   });
-  process.stdin.on('end', () => {
-    process.exit(0);
+  stdin.on('end', () => {
+    stdinEnded = true;
+    maybeExit();
   });
 }
 

@@ -1,20 +1,36 @@
+import boxen from 'boxen';
+import chalk from 'chalk';
+import figlet from 'figlet';
+import figures from 'figures';
+
+type GradientFn = { (text: string): string; multiline: (text: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const gradient = require('gradient-string') as (colors: string[]) => GradientFn;
+
+// Pre-register importable figlet fonts so bundling via esbuild needs zero runtime filesystem reads.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const ansiShadowFontModule = require('figlet/importable-fonts/ANSI Shadow.js');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const standardFontModule = require('figlet/importable-fonts/Standard.js');
+
+const ansiShadowFont: string =
+  typeof ansiShadowFontModule === 'string'
+    ? ansiShadowFontModule
+    : ansiShadowFontModule.default;
+const standardFont: string =
+  typeof standardFontModule === 'string'
+    ? standardFontModule
+    : standardFontModule.default;
+
+figlet.parseFont('ANSI Shadow', ansiShadowFont);
+figlet.parseFont('Standard', standardFont);
+
 export interface CliThemeOptions {
   color?: boolean;
   ascii?: boolean;
 }
 
-const ANSI_RESET = '\x1b[0m';
-const ANSI_BOLD = '\x1b[1m';
-const ANSI_DIM = '\x1b[2m';
-
-// Obsidian / Spectral Light truecolor accents
-const GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-  [124, 58, 237],   // #7C3AED Deep Violet
-  [167, 139, 250],  // #A78BFA Soft Violet
-  [181, 153, 255],  // #B599FF Spectral Lavender
-  [56, 189, 248],   // #38BDF8 Horizon Cyan
-  [60, 211, 193],   // #3CD3C1 Singularity Teal
-];
+const VOID_GRADIENT = gradient(['#C084FC', '#818CF8', '#22D3EE']);
 
 export function supportsColor(stream: { isTTY?: boolean } | undefined = process.stderr): boolean {
   if (process.env.FORCE_COLOR && process.env.FORCE_COLOR !== '0') {
@@ -26,74 +42,51 @@ export function supportsColor(stream: { isTTY?: boolean } | undefined = process.
   return Boolean(stream?.isTTY);
 }
 
-function rgb(r: number, g: number, b: number, text: string, enabled: boolean): string {
-  if (!enabled) return text;
-  return `\x1b[38;2;${r};${g};${b}m${text}${ANSI_RESET}`;
-}
-
-function interpolateGradient(t: number): readonly [number, number, number] {
-  const clamped = Math.max(0, Math.min(1, t));
-  const scaled = clamped * (GRADIENT_STOPS.length - 1);
-  const idx = Math.min(GRADIENT_STOPS.length - 2, Math.floor(scaled));
-  const frac = scaled - idx;
-  const [r1, g1, b1] = GRADIENT_STOPS[idx];
-  const [r2, g2, b2] = GRADIENT_STOPS[idx + 1];
-  return [
-    Math.round(r1 + (r2 - r1) * frac),
-    Math.round(g1 + (g2 - g1) * frac),
-    Math.round(b1 + (b2 - b1) * frac),
-  ];
-}
-
-export function gradientLine(line: string, enabled: boolean): string {
-  if (!enabled || line.length === 0) return line;
-  const len = Math.max(1, line.length - 1);
-  let out = '';
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === ' ') {
-      out += ch;
-      continue;
-    }
-    const [r, g, b] = interpolateGradient(i / len);
-    out += `\x1b[38;2;${r};${g};${b}m${ch}`;
+export function symbols(ascii = false) {
+  if (ascii) {
+    return {
+      dot: '*',
+      online: '+',
+      offline: 'o',
+      bullet: '-',
+      pointer: '>',
+      arrowRight: '->',
+      warning: '!',
+      error: 'x',
+      corner: '+',
+      sep: '|',
+      check: '+',
+    };
   }
-  return `${out}${ANSI_RESET}`;
-}
-
-export function style(enabled: boolean) {
   return {
-    bold: (s: string) => (enabled ? `${ANSI_BOLD}${s}${ANSI_RESET}` : s),
-    dim: (s: string) => (enabled ? `${ANSI_DIM}${s}${ANSI_RESET}` : s),
-    violet: (s: string) => rgb(181, 153, 255, s, enabled),
-    cyan: (s: string) => rgb(56, 189, 248, s, enabled),
-    emerald: (s: string) => rgb(52, 211, 153, s, enabled),
-    amber: (s: string) => rgb(251, 191, 36, s, enabled),
-    rose: (s: string) => rgb(251, 113, 133, s, enabled),
-    silver: (s: string) => rgb(203, 213, 225, s, enabled),
-    gradient: (s: string) => gradientLine(s, enabled),
+    dot: '◆',
+    online: '●',
+    offline: '○',
+    bullet: '•',
+    pointer: '▸',
+    arrowRight: '→',
+    warning: '▲',
+    error: figures.cross,
+    corner: '└',
+    sep: '·',
+    check: figures.tick,
   };
 }
 
-const SINGULARITY_BANNER_UNICODE: readonly string[] = [
-  '      .::++++::.        ██╗   ██╗ ██████╗ ██╗██████╗ ',
-  '    .++        ++.      ██║   ██║██╔═══██╗██║██╔══██╗',
-  '   :+    .::.    +:     ██║   ██║██║   ██║██║██║  ██║',
-  '   +:   :(◉):    :+     ╚██╗ ██╔╝██║   ██║██║██║  ██║',
-  '   :+    \'::\'    +:      ╚████╔╝ ╚██████╔╝██║██████╔╝',
-  '    .++        ++.        ╚═══╝   ╚═════╝ ╚═╝╚═════╝ ',
-  '      \'::++++::\'',
-];
-
-const SINGULARITY_BANNER_ASCII: readonly string[] = [
-  '      .::++++::.        __     __   ___   ___  ____  ',
-  '    .++        ++.      \\ \\   / /  / _ \\ |_ _||  _ \\ ',
-  '   :+    .::.    +:      \\ \\ / /  | | | | | | | | | |',
-  '   +:   :(o):    :+       \\ V /   | |_| | | | | |_| |',
-  '   :+    \'::\'    +:        \\_/     \\___/ |___||____/ ',
-  '    .++        ++.                                   ',
-  '      \'::++++::\'',
-];
+export function style(enabled: boolean) {
+  const c = new chalk.Instance({ level: enabled ? 3 : 0 });
+  return {
+    bold: (s: string) => c.bold(s),
+    dim: (s: string) => c.dim(s),
+    violet: (s: string) => c.hex('#B599FF')(s),
+    cyan: (s: string) => c.hex('#38BDF8')(s),
+    emerald: (s: string) => c.hex('#34D399')(s),
+    amber: (s: string) => c.hex('#FBBF24')(s),
+    rose: (s: string) => c.hex('#FB7185')(s),
+    silver: (s: string) => c.hex('#CBD5E1')(s),
+    gradient: (s: string) => (enabled ? VOID_GRADIENT.multiline(s) : s),
+  };
+}
 
 export function renderVoidBanner(opts: {
   version?: string;
@@ -102,29 +95,80 @@ export function renderVoidBanner(opts: {
   ascii?: boolean;
 } = {}): string {
   const color = opts.color ?? supportsColor(process.stdout);
+  const ascii = opts.ascii ?? false;
   const s = style(color);
-  const art = opts.ascii ? SINGULARITY_BANNER_ASCII : SINGULARITY_BANNER_UNICODE;
-  const lines = art.map((line) => s.gradient(line));
-  const versionTag = opts.version ? `v${opts.version}` : '';
-  const tagline =
-    opts.subtitle ??
-    'Local-first secrets vault · Zero-exposure runtime · AI agent broker';
-  const metaLine = versionTag
-    ? `  ${s.dim('──────────────────────────────────────────────────────────')}\n  ${s.violet(s.bold('◉'))} ${s.silver(tagline)} ${s.dim(versionTag)}`
-    : `  ${s.dim('──────────────────────────────────────────────────────────')}\n  ${s.violet(s.bold('◉'))} ${s.silver(tagline)}`;
+  const sym = symbols(ascii);
 
-  return `\n${lines.join('\n')}\n${metaLine}\n`;
+  const fontName = ascii ? 'Standard' : 'ANSI Shadow';
+  const rawArt = figlet.textSync('VOID', { font: fontName });
+  const trimmedLines = rawArt.split('\n').filter((line) => line.trimEnd().length > 0);
+  const indentedArt = trimmedLines.map((line) => `  ${line.trimEnd()}`).join('\n');
+  const styledArt = color && !ascii ? VOID_GRADIENT.multiline(indentedArt) : s.bold(indentedArt);
+
+  const tagline = opts.subtitle ?? 'Local-first, post-quantum secrets broker';
+  const versionPart = opts.version ? `v${opts.version} ${sym.sep} ` : '';
+  const meta = `  ${s.violet(s.bold(sym.dot))} ${s.silver(`${versionPart}${tagline}`)}`;
+
+  return `\n${styledArt}\n\n${meta}\n`;
+}
+
+export function renderCard(
+  title: string,
+  bodyLines: string[],
+  opts: {
+    color: boolean;
+    ascii?: boolean;
+    accent?: 'violet' | 'emerald' | 'amber' | 'cyan';
+  }
+): string {
+  const s = style(opts.color);
+  const accent = opts.accent ?? 'violet';
+  const titleStyled =
+    accent === 'emerald'
+      ? s.emerald(s.bold(title))
+      : accent === 'amber'
+        ? s.amber(s.bold(title))
+        : accent === 'cyan'
+          ? s.cyan(s.bold(title))
+          : s.violet(s.bold(title));
+
+  const content = [titleStyled, ...bodyLines].join('\n');
+  if (opts.ascii) {
+    const border = '+' + '-'.repeat(60) + '+';
+    const wrapped = [title, ...bodyLines].map((l) => `  ${l}`);
+    return [`  ${border}`, ...wrapped.map((l) => `  | ${l}`), `  ${border}`].join('\n');
+  }
+
+  const borderColor =
+    accent === 'emerald'
+      ? '#10B981'
+      : accent === 'amber'
+        ? '#F59E0B'
+        : accent === 'cyan'
+          ? '#38BDF8'
+          : '#7C3AED';
+
+  const boxed = boxen(content, {
+    padding: { top: 0, bottom: 0, left: 1, right: 1 },
+    margin: { top: 0, bottom: 0, left: 2, right: 0 },
+    borderStyle: 'round',
+    borderColor: opts.color ? borderColor : undefined,
+  });
+  return boxed;
 }
 
 export function renderCompactHeader(opts: {
   title?: string;
   color?: boolean;
+  ascii?: boolean;
 } = {}): string {
   const color = opts.color ?? supportsColor(process.stderr);
+  const ascii = opts.ascii ?? false;
   const s = style(color);
-  const mark = s.gradient('◉ VOID');
+  const sym = symbols(ascii);
+  const mark = s.gradient(`${sym.dot} void`);
   if (!opts.title) {
     return mark;
   }
-  return `${mark} ${s.dim('·')} ${s.silver(opts.title)}`;
+  return `${mark} ${s.dim(sym.sep)} ${s.silver(opts.title)}`;
 }

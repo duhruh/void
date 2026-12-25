@@ -8,6 +8,7 @@ describe('Void Origin Bridge extension package', () => {
   it('declares popup action and minimal privacy-preserving permissions in manifest.json', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.version).toBe('1.1.1');
     expect(manifest.permissions).toEqual(['nativeMessaging', 'tabs']);
     expect(manifest.action?.default_popup).toBe('popup.html');
     expect(manifest.action?.default_title).toBe('Void Origin Bridge');
@@ -25,8 +26,10 @@ describe('Void Origin Bridge extension package', () => {
     expect(popupHtml).toContain('copy-id-btn');
     expect(popupJs).toContain('get-status');
     expect(popupJs).toContain('ping-now');
+    expect(popupJs).toMatch(/DOMContentLoaded[\s\S]*ping-now/);
     expect(backgroundJs).toContain('onMessage');
     expect(backgroundJs).toContain('setBadgeText');
     expect(backgroundJs).toContain('#10B981');
+    expect(backgroundJs).toContain('{ ping: true }');
   });
 });

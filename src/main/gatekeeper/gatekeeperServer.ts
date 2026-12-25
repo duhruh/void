@@ -58,7 +58,7 @@ export interface GatekeeperAuditEvent {
 export type BrokerIpcAction = 'broker_list' | 'broker_http' | 'broker_exec';
 
 interface RawGatekeeperMessage extends Partial<Omit<LegacyPinentryRequest, 'action' | 'caller'>> {
-  action?: 'getpin' | 'confirm' | 'message' | 'shutdown' | 'origin_report' | BrokerIpcAction;
+  action?: 'getpin' | 'confirm' | 'message' | 'shutdown' | 'origin_report' | 'origin_ping' | BrokerIpcAction;
   [key: string]: unknown;
 }
 
@@ -226,6 +226,13 @@ export class GatekeeperServer {
         ...(typeof msg.updatedAt === 'number' ? { updatedAt: msg.updatedAt } : {}),
       };
       return this.onOriginReport(report, undefined);
+    }
+
+    if (msg.action === 'origin_ping') {
+      if (!this.onOriginReport) {
+        return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Origin bridge is not enabled' };
+      }
+      return { ok: true, connected: true };
     }
 
     const isBrokerAction =

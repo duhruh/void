@@ -163,9 +163,12 @@ func (c *pipeConn) Close() error {
 	c.closeMu.Unlock()
 
 	procCancelIoEx.Call(uintptr(h), 0)
-	if c.isSrv {
-		procDisconnectNamedPipe.Call(uintptr(h))
-	}
+	// Do NOT call DisconnectNamedPipe on server pipeConn handles.
+	// Pipe handles are never reused, and DisconnectNamedPipe without FlushFileBuffers
+	// discards unread bytes in the server's outbound buffer, causing clients to fail
+	// with ERROR_BROKEN_PIPE ("read EPIPE") before they can read the response.
+	// CloseHandle leaves unread bytes in the kernel pipe buffer until the client drains them.
+	// DisconnectNamedPipe is only used in Accept() when rejecting unauthorized peers.
 	procCloseHandle.Call(uintptr(h))
 	procCloseHandle.Call(uintptr(rEvt))
 	procCloseHandle.Call(uintptr(wEvt))
