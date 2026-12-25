@@ -358,12 +358,14 @@ export function checkOriginBridgeHostRegistered(
 export function getVoidCliBinDir(
   platform: NodeJS.Platform = process.platform,
   homeDir: string = os.homedir(),
-  localAppData: string = process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local')
+  localAppData?: string
 ): string {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   if (platform === 'win32') {
-    return path.join(localAppData, 'Void', 'bin');
+    const base = localAppData || process.env.LOCALAPPDATA || pathMod.join(homeDir, 'AppData', 'Local');
+    return pathMod.join(base, 'Void', 'bin');
   }
-  return path.join(homeDir, '.local', 'bin');
+  return pathMod.join(homeDir, '.local', 'bin');
 }
 
 export function checkVoidCliInPath(
@@ -376,10 +378,14 @@ export function checkVoidCliInPath(
   existsSyncFn: (p: string) => boolean = fs.existsSync
 ): VoidCliInstallStatus {
   const platform = opts.platform ?? process.platform;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const binDir = getVoidCliBinDir(platform, opts.homeDir, opts.localAppData);
-  const shimPath = path.join(binDir, platform === 'win32' ? 'void.cmd' : 'void');
+  const shimPath = pathMod.join(binDir, platform === 'win32' ? 'void.cmd' : 'void');
   const sep = platform === 'win32' ? ';' : ':';
-  const normalize = (p: string) => (platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const normalize = (p: string) => {
+    const resolved = pathMod.resolve(p).replace(/[\\/]+$/, '');
+    return platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
   const targetNorm = normalize(binDir);
   const pathEntries = (opts.envPath ?? process.env.PATH ?? '').split(sep).filter(Boolean);
   const onPath = pathEntries.some((entry) => {
@@ -450,8 +456,9 @@ export async function installVoidCliToPath(
   deps: InstallVoidCliDeps = {}
 ): Promise<{ ok: boolean; status: VoidCliInstallStatus; message: string; error?: string }> {
   const platform = opts.platform ?? process.platform;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const binDir = getVoidCliBinDir(platform, opts.homeDir, opts.localAppData);
-  const shimPath = path.join(binDir, platform === 'win32' ? 'void.cmd' : 'void');
+  const shimPath = pathMod.join(binDir, platform === 'win32' ? 'void.cmd' : 'void');
 
   const mkdirFn = deps.mkdirSync ?? ((p: string) => fs.mkdirSync(p, { recursive: true }));
   const writeFn = deps.writeFileSync ?? ((p: string, d: string) => fs.writeFileSync(p, d, 'utf-8'));
