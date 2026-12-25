@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Void for Android — Documentation</title>
+  <meta name="description" content="Setup, YubiKey NFC (PIV, FIDO2, OpenPGP), GitHub Deploy Key onboarding, 4-layer Biometrics, Autofill, and Obtainium release documentation for Void Android." />
+  <link rel="icon" href="favicon.ico?v=3" sizes="48x48" />
+  <link rel="icon" href="assets/favicon.svg?v=3" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=3" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body.mode-dark {
+      background-color: #08070D;
+      color: #ECE8F6;
+      --bg-header: rgba(8, 7, 13, 0.88);
+      --bg-surface: rgba(20, 18, 30, 0.65);
+      --bg-code: #0E0C17;
+      --border-hair: rgba(255, 255, 255, 0.085);
+      --text-main: #F1EEF8;
+      --text-prose: rgba(226, 220, 242, 0.78);
+      --text-muted: rgba(204, 196, 226, 0.52);
+      --accent-line: #B599FF;
+      --accent-bg: rgba(124, 58, 237, 0.13);
+      --accent-fg: #D5C4FF;
+      --aura-top: radial-gradient(65% 100% at 50% 0%, rgba(124, 58, 237, 0.12) 0%, rgba(56, 189, 248, 0.05) 48%, transparent 100%);
+      --note-bg: rgba(56, 189, 248, 0.06);
+      --note-border: rgba(56, 189, 248, 0.34);
+      --warn-bg: rgba(245, 158, 11, 0.06);
+      --warn-border: rgba(251, 146, 60, 0.36);
+    }
+    body.mode-light {
+      background-color: #FAF9FD;
+      color: #181426;
+      --bg-header: rgba(250, 249, 253, 0.9);
+      --bg-surface: #FFFFFF;
+      --bg-code: #F2EFFA;
+      --border-hair: rgba(74, 59, 117, 0.13);
+      --text-main: #181426;
+      --text-prose: rgba(34, 27, 58, 0.8);
+      --text-muted: rgba(54, 44, 84, 0.55);
+      --accent-line: #6D28D9;
+      --accent-bg: rgba(109, 40, 217, 0.08);
+      --accent-fg: #5B21B6;
+      --aura-top: radial-gradient(65% 100% at 50% 0%, rgba(109, 40, 217, 0.07) 0%, rgba(2, 132, 199, 0.03) 50%, transparent 100%);
+      --note-bg: rgba(2, 132, 199, 0.05);
+      --note-border: rgba(2, 132, 199, 0.34);
+      --warn-bg: rgba(217, 119, 6, 0.05);
+      --warn-border: rgba(217, 119, 6, 0.35);
+    }
+    .top-aura { background: var(--aura-top); }
+    .doc-prose { font-size: 15px; line-height: 1.8; color: var(--text-prose); }
+    .doc-prose h1 { font-size: 2rem; font-weight: 700; letter-spacing: -0.025em; color: var(--text-main); }
+    .doc-prose h2 { font-size: 1.32rem; font-weight: 600; color: var(--text-main); margin-top: 2.8rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--border-hair); scroll-margin-top: 84px; }
+    .doc-prose h3 { font-size: 1.05rem; font-weight: 600; color: var(--text-main); margin-top: 1.6rem; }
+    .doc-prose p { margin-top: 1rem; }
+    .doc-prose ul { margin-top: 0.8rem; padding-left: 1.4rem; list-style: disc; }
+    .doc-prose li { margin-top: 0.45rem; }
+    .doc-prose code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; padding: 2px 6px; border-radius: 6px; background: var(--bg-code); border: 1px solid var(--border-hair); color: var(--accent-fg); }
+    .doc-prose pre { margin-top: 1rem; padding: 14px 16px; border-radius: 12px; background: var(--bg-code); border: 1px solid var(--border-hair); overflow-x: auto; font-size: 13px; line-height: 1.6; }
+    .doc-prose pre code { border: 0; padding: 0; background: transparent; color: var(--text-main); }
+    .callout-note { margin-top: 1.4rem; padding: 1rem 1.2rem; border-left: 3px solid var(--note-border); background: var(--note-bg); border-radius: 0 10px 10px 0; font-size: 14px; }
+    .callout-warn { margin-top: 1.4rem; padding: 1rem 1.2rem; border-left: 3px solid var(--warn-border); background: var(--warn-bg); border-radius: 0 10px 10px 0; font-size: 14px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1.2rem; font-size: 13.5px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border-hair); }
+    th { color: var(--text-main); font-weight: 600; background: var(--bg-surface); }
+  </style>
+</head>
+<body class="mode-dark antialiased min-h-screen transition-colors duration-200">
+  <div class="top-aura fixed top-0 inset-x-0 h-[340px] pointer-events-none z-0"></div>
+
+  <header class="sticky top-0 z-40 h-14 border-b backdrop-blur-xl" style="background: var(--bg-header); border-color: var(--border-hair);">
+    <div class="max-w-[1200px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+      <a href="./android.html" class="flex items-center gap-2.5">
+        <svg viewBox="0 0 202 88" width="60" height="26" class="block">
+          <defs>
+            <linearGradient id="hd-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#7C3AED" />
+              <stop offset="28%" stop-color="#B599FF" />
+              <stop offset="50%" stop-color="#E0F2FE" />
+              <stop offset="72%" stop-color="#38BDF8" />
+              <stop offset="100%" stop-color="#3CD3C1" />
+            </linearGradient>
+            <radialGradient id="hd-silver" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+              <stop offset="30%" stop-color="#CBD5E1" stop-opacity="0.65" />
+              <stop offset="70%" stop-color="#475569" stop-opacity="0.22" />
+              <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+          <g fill="none" stroke="url(#hd-tide)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+            <path d="M 127.8 24 L 127.8 64" />
+            <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+          </g>
+          <circle cx="89" cy="44" r="20.6" fill="#040309" />
+          <circle cx="89" cy="44" r="16.2" fill="url(#hd-silver)" />
+          <circle cx="89" cy="44" r="22" fill="none" stroke="url(#hd-tide)" stroke-width="4.2" />
+        </svg>
+        <span class="h-4 w-px" style="background: var(--border-hair);"></span>
+        <span class="text-xs font-medium tracking-wide" style="color: var(--text-muted);">Android Docs</span>
+      </a>
+      <div class="flex items-center gap-4 text-xs">
+        <a href="./android.html" class="opacity-70 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Overview</a>
+        <a href="./docs.html" class="opacity-70 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Desktop Docs</a>
+        <a href="./index.html" class="opacity-70 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Desktop Site</a>
+        <button id="btn-theme" type="button" class="px-2.5 py-1 rounded-md border cursor-pointer" style="border-color: var(--border-hair); color: var(--text-main);">Light</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="relative z-10 max-w-[920px] mx-auto px-6 py-12 doc-prose">
+    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs mb-4" style="border-color: var(--border-hair); background: var(--accent-bg); color: var(--accent-fg);">
+      RFC 0003 · Shared Rust <code>void-core</code> · YubiKey NFC &amp; USB-C
+    </div>
+    <h1>Void for Android Documentation</h1>
+    <p>
+      Void for Android replaces the legacy <strong>OpenKeychain + Android Password Store</strong> duo with a single, post-quantum, Obsidian Material Design 3 client supporting <code>void-native</code>, <code>age</code> (<code>age1pq1...</code>, <code>age-plugin-yubikey</code>, <code>age-plugin-fido2-hmac</code>, classic <code>age1...</code>), and legacy <code>gopass</code>/OpenPGP vaults side by side.
+    </p>
+
+    <div class="flex flex-wrap gap-2 mt-6 text-xs">
+      <a href="#install" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">Install &amp; Obtainium</a>
+      <a href="#yubikey" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">YubiKey NFC Setup</a>
+      <a href="#github-sync" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">GitHub Deploy Key</a>
+      <a href="#biometrics" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">4-Layer Biometrics</a>
+      <a href="#autofill" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">Autofill &amp; Tiles</a>
+      <a href="#security" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">Security Model</a>
+      <a href="#build" class="px-3 py-1.5 rounded-full border" style="border-color: var(--border-hair); background: var(--bg-surface);">Build from Source</a>
+    </div>
+
+    <h2 id="install">1. Install &amp; Automatic Updates (Obtainium)</h2>
+    <p>Download the latest signed APK from <a href="https://github.com/duhruh/void/releases/latest" class="underline">GitHub Releases</a>:</p>
+    <ul>
+      <li><code>Void-Android-arm64-v8a.apk</code> — recommended for all modern Android phones (smallest download).</li>
+      <li><code>Void-Android-universal.apk</code> — includes <code>arm64-v8a</code>, <code>armeabi-v7a</code>, and <code>x86_64</code>.</li>
+      <li><code>Void-Android-SHA256SUMS.txt</code> — verify integrity before installing.</li>
+    </ul>
+    <h3>Obtainium Setup</h3>
+    <ul>
+      <li>Add app URL: <code>https://github.com/duhruh/void</code></li>
+      <li>APK filter regex: <code>Void-Android-arm64-v8a\.apk$</code></li>
+      <li>Obtainium will automatically track every tagged GitHub Release alongside Void Desktop.</li>
+    </ul>
+
+    <h2 id="yubikey">2. YubiKey Triple-Applet NFC &amp; USB-C Setup</h2>
+    <p>A single YubiKey 5 NFC can simultaneously host all three applets. During onboarding, tap your YubiKey once—Void inspects every applet automatically and routes decryption requests to the right one:</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Vault / Recipient Format</th>
+          <th>YubiKey Applet</th>
+          <th>Hardware Mechanism</th>
+          <th>Lockout Guard</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>age-plugin-yubikey</code> (<code>age1yubikey1...</code>)</td>
+          <td>PIV (Retired Slots <code>82</code>–<code>95</code>)</td>
+          <td><code>PivSession.calculateSecret</code> (P-256 ECDH)</td>
+          <td>Blocks at <code>≤ 1</code> PIN try left</td>
+        </tr>
+        <tr>
+          <td><code>age-plugin-fido2-hmac</code> (<code>age1fido2hmac...</code>)</td>
+          <td>FIDO2 / CTAP2</td>
+          <td><code>getAssertion</code> + <code>hmac-secret</code> (zeroized immediately)</td>
+          <td>Blocks at <code>≤ 1</code> PIN try left</td>
+        </tr>
+        <tr>
+          <td>Legacy <code>gopass</code> / <code>pass</code> (<code>.gpg</code>)</td>
+          <td>OpenPGP Smartcard</td>
+          <td><code>PSO: DECIPHER</code> (RSA &amp; <code>cv25519</code>) with <code>0x61</code> chaining</td>
+          <td>Blocks at <code>≤ 1</code> <code>PW1</code> try left</td>
+        </tr>
+        <tr>
+          <td>Hybrid PQ <code>age1pq1...</code> / <code>age1...</code></td>
+          <td>Software / StrongBox</td>
+          <td><code>mlkem768x25519</code> (<code>age v0.13</code>)</td>
+          <td>Gated by <code>BIOMETRIC_STRONG</code></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="callout-note">
+      <strong>Zero-Tap Creation:</strong> Creating new passwords (Quick Create or <code>/new domain user</code>) encrypts strictly to your public recipients (<code>vault.json</code>, <code>.age-recipients</code>, or <code>.gpg-id</code> + <code>.public-keys/</code>). You never need to tap your YubiKey just to save a new login.
+    </div>
+
+    <h2 id="github-sync">3. Git Sync &amp; Hardware SSH Onboarding</h2>
+    <p>Void generates a <strong>non-extractable ECDSA P-256 SSH key</strong> directly inside <code>AndroidKeyStore</code> (<code>StrongBox</code> with automatic TEE fallback). Choose either onboarding path:</p>
+    <ul>
+      <li><strong>One-Tap GitHub Deploy Key (OAuth Device Flow):</strong> Void displays a short code, opens <code>github.com/login/device</code>, uploads your hardware public key as a single-repo Deploy Key (<code>POST /repos/{owner}/{repo}/keys</code>, <code>read_only: false</code>), and <strong>immediately zeroizes and discards the OAuth token</strong>. Ongoing sync runs purely over SSH.</li>
+      <li><strong>Universal Self-Service Hardware SSH Key:</strong> Copy your generated OpenSSH public key (or tap the direct GitHub Deploy Key deep link) and paste it into GitHub, GitLab, Gitea, Forgejo, or any self-hosted Git remote.</li>
+    </ul>
+    <p>Every local write commits immediately (using opaque commit messages on <code>void-native</code> vaults so Git history never leaks account names) and queues a background push via <code>WorkManager</code>.</p>
+
+    <h2 id="biometrics">4. Four-Layer Biometric Security (Face Unlock &amp; Fingerprint)</h2>
+    <p>Android distinguishes between Class 3 (<code>BIOMETRIC_STRONG</code> — fingerprints and hardware-verified 3D/ML Face Unlock) and Class 2 (<code>BIOMETRIC_WEAK</code> — 2D camera face unlock). Void enforces Class 3 strictly for cryptographic keys:</p>
+    <table>
+      <thead>
+        <tr><th>Layer</th><th>What It Protects</th><th>Security Guarantee</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>1. Vault App Lock</strong></td><td>Entire UI + <code>FLAG_SECURE</code> shield</td><td>Configurable timeout (Immediate / 30s / 1m / 5m)</td></tr>
+        <tr><td><strong>2. Sealed YubiKey PINs</strong></td><td>PIV, FIDO2 &amp; OpenPGP PINs</td><td>True 3FA: Biometric + phone + physical YubiKey tap</td></tr>
+        <tr><td><strong>3. Hardware SSH Key</strong></td><td>Git sync signing key</td><td>Non-extractable <code>StrongBox</code>/TEE keypair</td></tr>
+        <tr><td><strong>4. Sealed Index &amp; PQ Key</strong></td><td><code>void-native</code> lookup cache</td><td>Non-secret path index only; zero passwords on disk</td></tr>
+      </tbody>
+    </table>
+    <div class="callout-warn">
+      <strong>Biometric Re-enrollment:</strong> If you add a new face or fingerprint, Android invalidates hardware keys (<code>KeyPermanentlyInvalidatedException</code>). Void catches this gracefully and walks you through re-sealing your PINs or rotating the device SSH key—your Git vault and YubiKey keys are never affected.
+    </div>
+
+    <h2 id="autofill">5. Android Autofill, Quick Settings Tiles &amp; Widget</h2>
+    <ul>
+      <li>Enable <strong>Void Autofill</strong> under <em>Android Settings → System → Languages &amp; input → Autofill service</em>.</li>
+      <li>Matches browser <code>webDomain</code> (Chrome, Firefox, Brave, Edge, DuckDuckGo, Cromite) and Android package names (<code>androidapp://</code>) with Android 11+ inline keyboard suggestion chips.</li>
+      <li>Add the <strong>Void Search</strong> and <strong>Void PWGen</strong> Quick Settings Tiles or the Obsidian Home Screen Search Widget for one-tap access and <code>/new domain user</code> instant creation.</li>
+    </ul>
+
+    <h2 id="security">6. Hardening &amp; Privacy Guarantees</h2>
+    <ul>
+      <li><code>FLAG_SECURE</code> blocks screenshots, screen recording, and Android recents thumbnails by default.</li>
+      <li>Android 13+ clipboard writes set <code>ClipDescription.EXTRA_IS_SENSITIVE = true</code> and auto-purge after 30 seconds.</li>
+      <li><code>ACTION_SCREEN_OFF</code> immediately wipes the volatile RAM decrypt cache and cached smartcard PINs.</li>
+      <li>Secret notes render with pure native Compose Markdown — zero WebView and zero XSS execution surface.</li>
+      <li>Binary image and PDF attachments decode strictly in memory via <code>BitmapFactory</code> and <code>SharedMemory</code> + <code>PdfRenderer</code>.</li>
+      <li><code>android:allowBackup="false"</code> prevents Android cloud backups from touching local app state.</li>
+    </ul>
+
+    <h2 id="build">7. Build &amp; Test from Source</h2>
+    <pre><code># 1. Test shared Rust core
+cd core && cargo test --lib
+
+# 2. Cross-compile libvoid_core.so &amp; regenerate UniFFI Kotlin bindings
+../scripts/build-android-core.sh    # or build-android-core.ps1 on Windows
+
+# 3. Run Android unit tests &amp; assemble debug APK
+cd ../android && ./gradlew testDebugUnitTest assembleDebug</code></pre>
+  </main>
+
+  <script>
+    const btn = document.getElementById('btn-theme');
+    let dark = true;
+    btn.addEventListener('click', () => {
+      dark = !dark;
+      document.body.classList.toggle('mode-dark', dark);
+      document.body.classList.toggle('mode-light', !dark);
+      btn.textContent = dark ? 'Light' : 'Dark';
+    });
+  </script>
+</body>
+</html>
