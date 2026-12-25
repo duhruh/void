@@ -89,6 +89,7 @@ class VaultGitRepository(
                 if (!httpsToken.isNullOrBlank()) {
                     setCredentialsProvider(UsernamePasswordCredentialsProvider("oauth2", httpsToken))
                 } else {
+                    setCredentialsProvider(AndroidKeyStoreSshSessionFactory.noopCredentialsProvider())
                     setTransportConfigCallback(transportCallback())
                 }
             }
@@ -131,15 +132,24 @@ class VaultGitRepository(
 
                 val beforeHead = git.repository.resolve("HEAD")?.name.orEmpty()
                 val remoteRefs = runCatching {
-                    git.lsRemote().setRemote("origin").setTransportConfigCallback(transportCallback()).call()
+                    val lsCmd = git.lsRemote().setRemote("origin")
+                    if (!httpsToken.isNullOrBlank()) {
+                        lsCmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("oauth2", httpsToken))
+                    } else {
+                        lsCmd.setCredentialsProvider(AndroidKeyStoreSshSessionFactory.noopCredentialsProvider())
+                        lsCmd.setTransportConfigCallback(transportCallback())
+                    }
+                    lsCmd.call()
                 }.getOrDefault(emptyList())
 
                 if (remoteRefs.isNotEmpty()) {
                     val pullCmd = git.pull()
                         .setRebase(false)
-                        .setTransportConfigCallback(transportCallback())
                     if (!httpsToken.isNullOrBlank()) {
                         pullCmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("oauth2", httpsToken))
+                    } else {
+                        pullCmd.setCredentialsProvider(AndroidKeyStoreSshSessionFactory.noopCredentialsProvider())
+                        pullCmd.setTransportConfigCallback(transportCallback())
                     }
                     val pullRes = pullCmd.call()
 
@@ -158,9 +168,11 @@ class VaultGitRepository(
                 val afterPullHead = git.repository.resolve("HEAD")?.name.orEmpty()
                 val pushed = runCatching {
                     val pushCmd = git.push()
-                        .setTransportConfigCallback(transportCallback())
                     if (!httpsToken.isNullOrBlank()) {
                         pushCmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("oauth2", httpsToken))
+                    } else {
+                        pushCmd.setCredentialsProvider(AndroidKeyStoreSshSessionFactory.noopCredentialsProvider())
+                        pushCmd.setTransportConfigCallback(transportCallback())
                     }
                     val results = pushCmd.call()
                     results.any { r -> r.remoteUpdates.any { it.status.name == "OK" } }
@@ -177,7 +189,7 @@ class VaultGitRepository(
                 }
             }
         } catch (e: Exception) {
-            GitSyncOutcome.Error(e.message ?: "Git sync failed")
+            GitSyncOutcome.Error(formatGitError(e))
         }
     }
 
@@ -198,9 +210,33 @@ class VaultGitRepository(
     }
 
     companion object {
-        fun withHardwareSsh(keystore: BiometricVaultKeystore): VaultGitRepository =
-            VaultGitRepository {
-                AndroidKeyStoreSshSessionFactory(keystore).createSshdSessionFactory()
+        fun withHardwareSsh(keystore: BiometricVaultKeystore, sshHomeDir: File): VaultGitRepository {
+            val cachedFactory by lazy {
+                AndroidKeyStoreSshSessionFactory(keystore, sshHomeDir).createSshdSessionFactory()
             }
+            return VaultGitRepository { cachedFactory }
+        }
+
+        /**
+         * Walks a JGit/SSH exception cause chain so root causes (e.g., auth failure, host key
+         * mismatch, missing provider) are surfaced alongside wrapper messages like
+         * "remote hung up unexpectedly".
+         */
+        fun formatGitError(t: Throwable): String {
+            val parts = mutableListOf<String>()
+            var cur: Throwable? = t
+            val seen = HashSet<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                val msg = cur.message?.trim().orEmpty()
+                val label = when {
+                    msg.isNotBlank() && parts.none { it.contains(msg, ignoreCase = true) } -> msg
+                    msg.isBlank() && parts.isEmpty() -> cur.javaClass.simpleName
+                    else -> null
+                }
+                if (label != null) parts.add(label)
+                cur = cur.cause
+            }
+            return parts.joinToString(" — ").ifBlank { "Git operation failed." }
+        }
     }
 }
