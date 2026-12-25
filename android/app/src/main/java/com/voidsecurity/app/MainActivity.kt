@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,6 +43,7 @@ import com.voidsecurity.app.data.OpenPgpKeyFetcher
 import com.voidsecurity.app.data.PersistedVaultConfig
 import com.voidsecurity.app.data.VaultDecryptResult
 import com.voidsecurity.app.data.VaultEntryUi
+import com.voidsecurity.app.data.VaultKindUi
 import com.voidsecurity.app.data.VaultRepositoryManager
 import com.voidsecurity.app.data.VaultSetupResult
 import com.voidsecurity.app.data.VaultWriteResult
@@ -145,6 +147,7 @@ class MainActivity : FragmentActivity() {
                 biometricSummary = bioCapability.statusDescription,
                 hardwareSshKey = hardwareSshKey,
                 vaultRepo = vaultRepo,
+                keystore = keystore,
                 transportManager = transportManager,
                 clipboardManager = clipboardManager,
                 secretCache = secretCache,
@@ -239,6 +242,7 @@ private fun VoidRootApp(
     biometricSummary: String,
     hardwareSshKey: String,
     vaultRepo: VaultRepositoryManager,
+    keystore: BiometricVaultKeystore,
     transportManager: YubiKeyTransportManager,
     clipboardManager: VoidClipboardManager,
     secretCache: VolatileSecretCache,
@@ -299,6 +303,8 @@ private fun VoidRootApp(
     var decryptedMetadata by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var decryptedNotes by remember { mutableStateOf("") }
     var decryptedTotpUri by remember { mutableStateOf<String?>(null) }
+    var secretDetailStatus by remember { mutableStateOf<String?>(null) }
+    var secretDetailError by remember { mutableStateOf<String?>(null) }
 
     var showQuickCreate by remember(demoScreen, launchAction) {
         mutableStateOf((isDemoPreview && demoScreen == "quick-create") || launchAction == ACTION_QUICK_CREATE)
@@ -700,6 +706,8 @@ private fun VoidRootApp(
                             decryptedMetadata = entry.metadata
                             decryptedNotes = entry.notes
                             decryptedTotpUri = entry.totpUri
+                            secretDetailStatus = null
+                            secretDetailError = null
                             activeScreen = AppScreen.SECRET_DETAIL
                             if (!isDemoPreview && decryptedPassword == null) {
                                 val vault = persistedVaults.firstOrNull { it.id == entry.vaultId }
@@ -805,9 +813,123 @@ private fun VoidRootApp(
                             SecretDetailScreen(
                                 entry = entry,
                                 decryptedPassword = decryptedPassword,
+                                statusMessage = secretDetailStatus,
+                                errorMessage = secretDetailError,
                                 onBack = { activeScreen = AppScreen.VAULT_HOME },
                                 onUnlockWithYubiKey = {
+                                    secretDetailError = null
+                                    secretDetailStatus = null
                                     val vault = persistedVaults.firstOrNull { it.id == entry.vaultId }
+                                    if (!isDemoPreview && vault != null && vault.kind == VaultKindUi.GOPASS_GPG && !vaultRepo.hasGpgPublicKey(vault)) {
+                                        secretDetailError = "No OpenPGP public key imported for this vault. Open Settings -> Import GPG Key first."
+                                        return@SecretDetailScreen
+                                    }
+                                    if (!isDemoPreview && vault != null && !vault.useYubiKey) {
+                                        scope.launch {
+                                            when (val dec = vaultRepo.decryptEntrySoftware(vault, entry)) {
+                                                is VaultDecryptResult.Success -> {
+                                                    secretCache.put(entry.id, dec.password)
+                                                    decryptedPassword = dec.password
+                                                    decryptedMetadata = dec.metadata
+                                                    decryptedNotes = dec.notes
+                                                    decryptedTotpUri = dec.totpUri
+                                                    clipboardManager.copySecret(
+                                                        "Password (${entry.title})",
+                                                        dec.password,
+                                                        settings.clipboardPurgeSeconds,
+                                                    )
+                                                    secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                }
+                                                is VaultDecryptResult.Failure -> {
+                                                    secretDetailError = dec.message
+                                                }
+                                                is VaultDecryptResult.NeedsYubiKey -> {
+                                                    secretDetailError = dec.detail
+                                                }
+                                            }
+                                        }
+                                        return@SecretDetailScreen
+                                    }
+
+                                    fun startListeningForEntryDecrypt(pinBytes: ByteArray, retryError: String? = null) {
+                                        gatekeeperRequest = gatekeeperRequest?.copy(
+                                            isListeningForYubiKey = true,
+                                            statusText = "NFC & USB-C listening — hold your YubiKey steady against the back of your phone.",
+                                            errorText = retryError,
+                                        )
+                                        onAwaitYubiKeyForDecrypt { device ->
+                                            scope.launch {
+                                                if (isDemoPreview || vault == null) {
+                                                    val pw = entry.secretPreview ?: "decrypted-in-ram"
+                                                    secretCache.put(entry.id, pw)
+                                                    decryptedPassword = pw
+                                                    clipboardManager.copySecret(
+                                                        "Password (${entry.title})",
+                                                        pw,
+                                                        settings.clipboardPurgeSeconds,
+                                                    )
+                                                    secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
+                                                    gatekeeperRequest = null
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                    return@launch
+                                                }
+                                                gatekeeperRequest = gatekeeperRequest?.copy(
+                                                    isListeningForYubiKey = true,
+                                                    statusText = "YubiKey detected — decrypting, keep holding steady…",
+                                                    errorText = null,
+                                                )
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                when (val dec = vaultRepo.decryptEntryWithYubiKey(vault, entry, device, transportManager, pinBytes.copyOf())) {
+                                                    is VaultDecryptResult.Success -> {
+                                                        secretCache.put(entry.id, dec.password)
+                                                        decryptedPassword = dec.password
+                                                        decryptedMetadata = dec.metadata
+                                                        decryptedNotes = dec.notes
+                                                        decryptedTotpUri = dec.totpUri
+                                                        clipboardManager.copySecret(
+                                                            "Password (${entry.title})",
+                                                            dec.password,
+                                                            settings.clipboardPurgeSeconds,
+                                                        )
+                                                        secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
+                                                        secretDetailError = null
+                                                        gatekeeperRequest = null
+                                                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                    }
+                                                    is VaultDecryptResult.Failure -> {
+                                                        val msg = dec.message
+                                                        val isPinIssue = msg.contains("wrong pin", ignoreCase = true) ||
+                                                            msg.contains("lockout", ignoreCase = true) ||
+                                                            msg.contains("63c", ignoreCase = true)
+                                                        if (isPinIssue) {
+                                                            keystore.wipeRamPinCache()
+                                                            gatekeeperRequest = gatekeeperRequest?.copy(
+                                                                isListeningForYubiKey = false,
+                                                                hasCachedPin = false,
+                                                                biometricReady = false,
+                                                                statusText = null,
+                                                                errorText = msg,
+                                                            )
+                                                        } else {
+                                                            startListeningForEntryDecrypt(
+                                                                pinBytes = pinBytes,
+                                                                retryError = "$msg — hold steady and tap again.",
+                                                            )
+                                                        }
+                                                    }
+                                                    is VaultDecryptResult.NeedsYubiKey -> {
+                                                        startListeningForEntryDecrypt(
+                                                            pinBytes = pinBytes,
+                                                            retryError = dec.detail,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    val cachedPin = keystore.getCachedPinFromRam(entry.requiredApplet)
                                     gatekeeperRequest = GatekeeperRequest(
                                         entryTitle = entry.title,
                                         entryPath = entry.path,
@@ -815,65 +937,35 @@ private fun VoidRootApp(
                                         vaultKindLabel = vaults.firstOrNull { it.id == entry.vaultId }?.kind?.badge ?: "void-native",
                                         slotOrFingerprint = entry.metadata["recipient"] ?: entry.metadata["card"] ?: "Hardware Key Slot",
                                         remainingPinAttempts = 3,
-                                        biometricReady = true,
+                                        biometricReady = cachedPin != null,
+                                        hasCachedPin = cachedPin != null,
+                                        isListeningForYubiKey = cachedPin != null,
                                         waitingForFido2Touch = entry.requiredApplet == AppletKind.FIDO2,
-                                        onConfirm = { enteredPin ->
-                                            if (isDemoPreview || vault == null) {
-                                                val pw = entry.secretPreview ?: "decrypted-in-ram"
-                                                secretCache.put(entry.id, pw)
-                                                decryptedPassword = pw
-                                                gatekeeperRequest = null
-                                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                                return@GatekeeperRequest
-                                            }
-                                            if (!vault.useYubiKey) {
-                                                scope.launch {
-                                                    when (val dec = vaultRepo.decryptEntrySoftware(vault, entry)) {
-                                                        is VaultDecryptResult.Success -> {
-                                                            secretCache.put(entry.id, dec.password)
-                                                            decryptedPassword = dec.password
-                                                            decryptedMetadata = dec.metadata
-                                                            decryptedNotes = dec.notes
-                                                            decryptedTotpUri = dec.totpUri
-                                                            gatekeeperRequest = null
-                                                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                                        }
-                                                        is VaultDecryptResult.Failure -> {
-                                                            statusBanner = dec.message
-                                                            gatekeeperRequest = null
-                                                        }
-                                                        is VaultDecryptResult.NeedsYubiKey -> {
-                                                            statusBanner = dec.detail
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                val pinBytes = (enteredPin ?: "").toByteArray(Charsets.UTF_8)
-                                                onAwaitYubiKeyForDecrypt { device ->
-                                                    scope.launch {
-                                                        when (val dec = vaultRepo.decryptEntryWithYubiKey(vault, entry, device, transportManager, pinBytes)) {
-                                                            is VaultDecryptResult.Success -> {
-                                                                secretCache.put(entry.id, dec.password)
-                                                                decryptedPassword = dec.password
-                                                                decryptedMetadata = dec.metadata
-                                                                decryptedNotes = dec.notes
-                                                                decryptedTotpUri = dec.totpUri
-                                                                gatekeeperRequest = null
-                                                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                                            }
-                                                            is VaultDecryptResult.Failure -> {
-                                                                statusBanner = dec.message
-                                                                gatekeeperRequest = null
-                                                            }
-                                                            is VaultDecryptResult.NeedsYubiKey -> {
-                                                                statusBanner = dec.detail
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                        onConfirm = { _ ->
+                                            val pin = keystore.getCachedPinFromRam(entry.requiredApplet)
+                                            if (pin != null) {
+                                                startListeningForEntryDecrypt(pin)
                                             }
                                         },
+                                        onStartListening = { enteredPin, rememberInRam ->
+                                            val pinBytes = enteredPin.toByteArray(Charsets.UTF_8)
+                                            if (rememberInRam) {
+                                                keystore.cachePinInRam(entry.requiredApplet, pinBytes)
+                                            }
+                                            startListeningForEntryDecrypt(pinBytes)
+                                        },
+                                        onBackToPin = {
+                                            onStopYubiKeyListening()
+                                            gatekeeperRequest = gatekeeperRequest?.copy(
+                                                isListeningForYubiKey = false,
+                                                statusText = null,
+                                                errorText = null,
+                                            )
+                                        },
                                     )
+                                    if (cachedPin != null) {
+                                        startListeningForEntryDecrypt(cachedPin)
+                                    }
                                 },
                                 onCopy = { label, value ->
                                     clipboardManager.copySecret(label, value, settings.clipboardPurgeSeconds)
@@ -1123,6 +1215,7 @@ private fun ModalScrimOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xA608070D))
+            .imePadding()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

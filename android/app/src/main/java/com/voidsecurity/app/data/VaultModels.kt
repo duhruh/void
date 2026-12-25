@@ -54,9 +54,15 @@ data class GatekeeperRequest(
     val slotOrFingerprint: String,
     val remainingPinAttempts: Int,
     val biometricReady: Boolean,
+    val hasCachedPin: Boolean = false,
+    val isListeningForYubiKey: Boolean = false,
+    val statusText: String? = null,
+    val errorText: String? = null,
     val waitingForFido2Touch: Boolean = false,
     val transportLabel: String = "NFC / USB-C",
     val onConfirm: (pin: String?) -> Unit = {},
+    val onStartListening: (pin: String, rememberInRam: Boolean) -> Unit = { _, _ -> },
+    val onBackToPin: () -> Unit = {},
 )
 
 data class VoidSettingsState(

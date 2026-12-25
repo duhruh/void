@@ -6,7 +6,6 @@ import com.yubico.yubikit.core.smartcard.ApduException
 import com.yubico.yubikit.core.smartcard.SmartCardConnection
 import com.yubico.yubikit.fido.ctap.ClientPin
 import com.yubico.yubikit.fido.ctap.Ctap2Session
-import com.yubico.yubikit.openpgp.OpenPgpSession
 import com.yubico.yubikit.piv.PivSession
 import java.io.IOException
 import java.security.MessageDigest
@@ -17,6 +16,9 @@ import uniffi.void_core.HardwareTransport
 /**
  * Kotlin implementation of the UniFFI [HardwareTransport] callback interface bridging
  * `void-core` (Rust) directly onto a live [YubiKeyDevice] over NFC (`IsoDep`) or USB-C (`CCID`).
+ *
+ * Reuses a SINGLE [SmartCardConnection] across PIN retry probes, `VERIFY`, and `DECIPHER` /
+ * `calculateSecret` because Android's NFC `IsoDep` cannot open a second connection on the same tag.
  */
 class AndroidHardwareTransport(
     private val device: YubiKeyDevice,
@@ -24,25 +26,38 @@ class AndroidHardwareTransport(
     private val onFido2TouchPrompt: (() -> Unit)? = null,
 ) : HardwareTransport {
 
-    private var openPgpConn: SmartCardConnection? = null
+    private var smartCardConn: SmartCardConnection? = null
+
+    private fun getOrOpenSmartCard(): SmartCardConnection {
+        return smartCardConn ?: device.openConnection(SmartCardConnection::class.java).also {
+            smartCardConn = it
+        }
+    }
 
     override fun getPinAttempts(applet: CardApplet): UByte {
         return try {
             when (applet) {
-                CardApplet.PIV -> device.openConnection(SmartCardConnection::class.java).use { conn ->
-                    PivSession(conn).pinAttempts.coerceIn(0, 255).toUByte()
+                CardApplet.PIV -> {
+                    PivSession(getOrOpenSmartCard()).pinAttempts.coerceIn(0, 255).toUByte()
                 }
-                CardApplet.OPEN_PGP -> device.openConnection(SmartCardConnection::class.java).use { conn ->
-                    OpenPgpSession(conn).pinStatus.attemptsUser
-                        .coerceIn(0, 255)
-                        .toUByte()
+                CardApplet.OPEN_PGP -> {
+                    val conn = getOrOpenSmartCard()
+                    var resp = transportManager.openPgpTransceive(conn, GET_DATA_PW_STATUS)
+                    if (!isSuccessStatus(resp)) {
+                        transportManager.openPgpTransceive(conn, SELECT_OPENPGP)
+                        resp = transportManager.openPgpTransceive(conn, GET_DATA_PW_STATUS)
+                    }
+                    parseOpenPgpPw1Retries(resp)
                 }
                 CardApplet.FIDO2 -> withCtap2Session { ctap ->
                     ClientPin(ctap, null).pinRetries.count.coerceIn(0, 255).toUByte()
                 }
             }
         } catch (e: IOException) {
+            closeOpenPgpSession()
             throw HardwareException.TagLost()
+        } catch (e: HardwareException) {
+            throw e
         } catch (e: Exception) {
             throw HardwareException.Transport(e.message ?: "Failed to read PIN retries for $applet")
         }
@@ -56,7 +71,7 @@ class AndroidHardwareTransport(
         val pinChars = String(pin, Charsets.UTF_8).toCharArray()
         return try {
             transportManager.pivCalculateSecret(
-                device = device,
+                conn = getOrOpenSmartCard(),
                 slotByte = slot.toInt(),
                 pin = pinChars,
                 peerPublicKeySec1 = peerPublicKeySec1,
@@ -65,6 +80,7 @@ class AndroidHardwareTransport(
         } catch (e: SecurityException) {
             throw HardwareException.PinLockoutImminent(CardApplet.PIV, 1u)
         } catch (e: IOException) {
+            closeOpenPgpSession()
             throw HardwareException.TagLost()
         } catch (e: ApduException) {
             throw HardwareException.Transport("PIV APDU error: ${e.sw.toString(16)}")
@@ -142,6 +158,7 @@ class AndroidHardwareTransport(
         } catch (e: HardwareException) {
             throw e
         } catch (e: IOException) {
+            closeOpenPgpSession()
             throw HardwareException.TagLost()
         } catch (e: Exception) {
             throw HardwareException.Transport(e.message ?: "FIDO2 hmac-secret failed")
@@ -150,10 +167,7 @@ class AndroidHardwareTransport(
 
     override fun openpgpTransceive(apdu: ByteArray): ByteArray {
         return try {
-            val conn = openPgpConn ?: device.openConnection(SmartCardConnection::class.java).also {
-                openPgpConn = it
-            }
-            transportManager.openPgpTransceive(conn, apdu)
+            transportManager.openPgpTransceive(getOrOpenSmartCard(), apdu)
         } catch (e: IOException) {
             closeOpenPgpSession()
             throw HardwareException.TagLost()
@@ -163,8 +177,8 @@ class AndroidHardwareTransport(
     }
 
     fun closeOpenPgpSession() {
-        runCatching { openPgpConn?.close() }
-        openPgpConn = null
+        runCatching { smartCardConn?.close() }
+        smartCardConn = null
     }
 
     private fun <T> withCtap2Session(block: (Ctap2Session) -> T): T {
@@ -173,9 +187,38 @@ class AndroidHardwareTransport(
                 block(Ctap2Session(conn))
             }
         } else {
-            device.openConnection(SmartCardConnection::class.java).use { conn ->
-                block(Ctap2Session(conn))
+            block(Ctap2Session(getOrOpenSmartCard()))
+        }
+    }
+
+    companion object {
+        private val SELECT_OPENPGP = byteArrayOf(
+            0x00, 0xA4.toByte(), 0x04, 0x00, 0x06,
+            0xD2.toByte(), 0x76, 0x00, 0x01, 0x24, 0x01,
+        )
+        private val GET_DATA_PW_STATUS = byteArrayOf(
+            0x00, 0xCA.toByte(), 0x00, 0xC4.toByte(), 0x00,
+        )
+
+        private fun isSuccessStatus(resp: ByteArray): Boolean =
+            resp.size >= 2 && resp[resp.size - 2] == 0x90.toByte() && resp[resp.size - 1] == 0x00.toByte()
+
+        /**
+         * Parse OpenPGP PW1 user retry count (byte index 4) from a `GET DATA 0x00C4` response.
+         */
+        fun parseOpenPgpPw1Retries(resp: ByteArray): UByte {
+            if (!isSuccessStatus(resp)) {
+                val sw = if (resp.size >= 2) {
+                    "%02X%02X".format(resp[resp.size - 2], resp[resp.size - 1])
+                } else {
+                    "truncated"
+                }
+                throw IllegalStateException("OpenPGP DO 0xC4 failed (SW=$sw)")
             }
+            if (resp.size < 7) {
+                throw IllegalStateException("OpenPGP DO 0xC4 response too short (${resp.size} bytes)")
+            }
+            return (resp[4].toInt() and 0xFF).toUByte()
         }
     }
 }
