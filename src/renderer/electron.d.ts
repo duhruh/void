@@ -66,6 +66,11 @@ import type {
   TaxonomyPlan,
 } from '../main/core/ai/taxonomyService';
 import type { IngestApproveResult, IngestParseResult } from '../main/core/ai/ingestionService';
+import type { SecurityBriefingSnapshot } from '../main/core/ai/briefingService';
+import type {
+  DraftBrokerPolicyInput,
+  DraftBrokerPolicyResult,
+} from '../main/core/ai/policyCopilot';
 import type { FirewallStatusSnapshot } from '../main/firewall/types';
 import type { FirewallAllowlistRule } from '../main/firewall/allowlistStore';
 import type {
@@ -81,6 +86,13 @@ import type {
 import type { DestinationPermissionStatus } from '../main/firewall/targetInspector';
 import type { LocalContextSnapshot } from '../main/firewall/contextAwareness';
 import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/firewall/originBridge';
+import type {
+  RepoOnboardingExecutePlan,
+  RepoOnboardingExecuteResult,
+  RepoOnboardingPreviewInput,
+  RepoOnboardingPreviewResult,
+  RepoOnboardingScanResult,
+} from '../main/workflows/repoOnboarding';
 import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -387,6 +399,7 @@ declare global {
     };
     ai?: {
       getStatus(): Promise<AiStatusSnapshot>;
+      getSecurityBriefing?(options?: { windowHours?: number }): Promise<SecurityBriefingSnapshot>;
       listProviders(): Promise<AiProviderSummary[]>;
       getConfig(): Promise<AiConfig>;
       updateConfig(config: Partial<AiConfig>): Promise<AiConfig>;
@@ -451,6 +464,7 @@ declare global {
         vaultId?: string
       ): Promise<IngestApproveResult>;
       ingestCancel?(sessionId: string): Promise<boolean>;
+      draftBrokerPolicy?(input: DraftBrokerPolicyInput): Promise<DraftBrokerPolicyResult>;
     };
     firewall?: {
       getStatus(): Promise<FirewallStatusSnapshot>;
@@ -475,6 +489,10 @@ declare global {
       constraintPwgen(req: ConstraintPwgenRequest): Promise<ConstraintPwgenResult>;
       askCryptoAdvisor(req: CryptoAdvisorRequest): Promise<CryptoAdvisorResponse>;
       runIncidentPanic(req?: IncidentPanicRequest): Promise<IncidentPanicReport>;
+      selectRepoDirectory(): Promise<string | null>;
+      repoOnboardingScan(dirPath: string): Promise<RepoOnboardingScanResult>;
+      repoOnboardingPreview(input: RepoOnboardingPreviewInput): Promise<RepoOnboardingPreviewResult>;
+      repoOnboardingExecute(plan: RepoOnboardingExecutePlan): Promise<RepoOnboardingExecuteResult>;
     };
   }
 }

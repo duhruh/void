@@ -138,13 +138,22 @@ import type {
 } from './broker/types';
 import { PolicyViolationError } from './core/errors';
 import {
+  executeRepoOnboarding,
+  previewRepoOnboarding,
+  scanRepoForOnboarding,
+  type RepoOnboardingExecutePlan,
+  type RepoOnboardingPreviewInput,
+} from './workflows/repoOnboarding';
+import {
   AI_INDEX_FILENAME,
   AiOrchestrator,
   AiSecurityError,
+  BriefingService,
   DocQaService,
   EmbeddedMicroProvider,
   IngestionService,
   ModelDownloader,
+  PolicyCopilotService,
   SemanticIndexManager,
   TaxonomyService,
   buildNonSecretEmbeddingText,
@@ -156,6 +165,8 @@ import {
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
+  type DraftBrokerPolicyInput,
+  type DraftBrokerPolicyResult,
   type IngestApproveResult,
   type IngestParseResult,
   type IngestedEntryDraft,
@@ -293,6 +304,7 @@ import type {
   VaultConfig,
   VaultDescriptor,
   VaultEntry,
+  VaultEntrySummary,
   VaultTestUnlockResult,
   VcsCapabilities,
   VcsKind,
@@ -335,6 +347,62 @@ let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
 const ingestionService = new IngestionService({ aiOrchestrator });
+const briefingService = new BriefingService({
+  auditLog: {
+    query: (filter) => getAuditLog().query(filter),
+    verify: () => getAuditLog().verify(),
+  },
+  leaseManager,
+  aiOrchestrator,
+  getPostureReport: () =>
+    runSecurityPostureAudit(currentConfig, {
+      refreshPath: async () => {},
+      getAgeVaults: async () => {
+        const mounted = vaultRegistry
+          .listVaults()
+          .filter((v) => v.kind === 'void-native' || v.kind === 'age-git');
+        const results = await Promise.all(
+          mounted.map(async (v) => {
+            try {
+              const recipients = await vaultRegistry.get(v.id).getRecipients();
+              return {
+                id: v.id,
+                alias: v.alias,
+                kind: v.kind as 'void-native' | 'age-git',
+                recipients,
+                isDefault: v.isDefault,
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+        return results.filter((x): x is NonNullable<typeof x> => x !== null);
+      },
+      getYubiKeyAgeSlots: async () => {
+        const res = await listYubiKeyAgeSlots().catch(() => ({ slots: [] }));
+        return res.slots;
+      },
+    }),
+  getVaultEntries: async () => {
+    const mounted = vaultRegistry.listVaults();
+    const lists = await Promise.all(
+      mounted.map(async (v) => {
+        try {
+          const entries = await vaultRegistry.get(v.id).list();
+          return entries.map((entry) => ({
+            ...entry,
+            vaultId: entry.vaultId ?? v.id,
+          }));
+        } catch {
+          return [];
+        }
+      })
+    );
+    return lists.flat();
+  },
+});
+const policyCopilotService = new PolicyCopilotService({ aiOrchestrator });
 const pasteGuard = new PasteGuard({ aiOrchestrator });
 let firewallAllowlistStore: FirewallAllowlistStore | null = null;
 let firewallInterceptController: FirewallInterceptController | null = null;
@@ -1277,9 +1345,11 @@ if (!isPinentryOnly && process.env.E2E_TEST !== 'true' && process.env.VITEST !==
 
 function getAppIconPath(mode: string, type: 'tray' | 'window'): string {
   const isDark = mode === 'dark' || (mode === 'system' && nativeTheme.shouldUseDarkColors);
-  const sizeSuffix = type === 'tray' ? '_16.png' : '_256.png';
-  const iconName = `${isDark ? 'dark' : 'light'}${sizeSuffix}`;
-  
+  const iconName =
+    process.platform === 'win32' && type === 'window'
+      ? 'icon.ico'
+      : `${isDark ? 'dark' : 'light'}${type === 'tray' ? '_16.png' : '_256.png'}`;
+
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'assets', iconName);
   } else {
@@ -1294,20 +1364,23 @@ function updateAppIcons() {
   if (tray) {
     tray.setImage(nativeImage.createFromPath(trayIconPath));
   }
-  if (dashboardWindow) {
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     dashboardWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (quickAccessWindow) {
+  if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
     quickAccessWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (quickCreateWindow) {
+  if (quickCreateWindow && !quickCreateWindow.isDestroyed()) {
     quickCreateWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (pwgenWindow) {
+  if (pwgenWindow && !pwgenWindow.isDestroyed()) {
     pwgenWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (pinentryWindow) {
+  if (pinentryWindow && !pinentryWindow.isDestroyed()) {
     pinentryWindow.setIcon(nativeImage.createFromPath(winIconPath));
+  }
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
 }
 
@@ -1374,10 +1447,6 @@ function checkDevServer(): Promise<boolean> {
     request.end();
   });
 }
-
-// A simple base64-encoded 16x16 PNG key icon for the tray
-const TRAY_ICON_BASE64 = 
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAP0lEQVR42mNkoBAwUqifAWwgZGBg+M9AIWAcNYCBYdQABoZRABgGIIXRgEUBowEwDAwGwCgwGACjwGAAjAJCBgYAH98ED3gLqioAAAAASUVORK5CYII=';
 
 function createTray() {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'tray');
@@ -4878,6 +4947,10 @@ function setupIpcHandlers() {
     return aiOrchestrator.getStatusSnapshot();
   });
 
+  ipcMain.handle('ai:get-security-briefing', async (_, options?: { windowHours?: number }) => {
+    return briefingService.getBriefing(options);
+  });
+
   ipcMain.handle('ai:list-providers', async () => {
     return aiOrchestrator.listProviders();
   });
@@ -5378,6 +5451,28 @@ function setupIpcHandlers() {
     return ingestionService.cancel(sessionId);
   });
 
+  ipcMain.handle(
+    'ai:draft-broker-policy',
+    async (_, input: DraftBrokerPolicyInput): Promise<DraftBrokerPolicyResult> => {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('Policy Copilot input must be an object.');
+      }
+      const sanitizedInput: DraftBrokerPolicyInput = {
+        ...(typeof input.handle === 'string' ? { handle: input.handle.slice(0, 512) } : {}),
+        ...(typeof input.tokenPrefix === 'string'
+          ? { tokenPrefix: input.tokenPrefix.slice(0, 512) }
+          : {}),
+        ...(typeof input.docsSnippet === 'string'
+          ? { docsSnippet: input.docsSnippet.slice(0, 32_768) }
+          : {}),
+        ...(typeof input.useAi === 'boolean' ? { useAi: input.useAi } : {}),
+        ...(typeof input.allowCloud === 'boolean' ? { allowCloud: input.allowCloud } : {}),
+      };
+      // Never auto-persists policies; returns a validated draft for explicit human review.
+      return policyCopilotService.draft(sanitizedInput);
+    }
+  );
+
   ipcMain.handle('firewall:status', async () => {
     return pasteGuard.getStatus();
   });
@@ -5700,6 +5795,126 @@ function setupIpcHandlers() {
           },
         },
         req
+      );
+    }
+  );
+
+  // Guided workflows (Repo Onboarding for AI Agents)
+  const approvedRepoDirectories = new Set<string>();
+  const assertApprovedRepoDirectory = (rawPath: string): string => {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      throw new PolicyViolationError('Repository directory path is required.');
+    }
+    const resolved = path.resolve(rawPath.trim());
+    if (isSystemRootOrForbiddenPath(resolved)) {
+      throw new PolicyViolationError(
+        `Refusing to access OS root or system directory: "${resolved}".`
+      );
+    }
+    if (!approvedRepoDirectories.has(normalizeDirectoryPath(resolved))) {
+      throw new PolicyViolationError(
+        'Repository directory must be selected using the Browse dialog before onboarding.'
+      );
+    }
+    return resolved;
+  };
+
+  ipcMain.handle('workflows:select-repo-directory', async (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return null;
+    const result = await dialog.showOpenDialog(window, {
+      title: 'Select Repository Directory',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths?.[0]) return null;
+    const selected = path.resolve(result.filePaths[0]);
+    if (isSystemRootOrForbiddenPath(selected)) {
+      throw new PolicyViolationError(
+        `Refusing to select OS root or system directory: "${selected}".`
+      );
+    }
+    approvedRepoDirectories.add(normalizeDirectoryPath(selected));
+    return selected;
+  });
+
+  ipcMain.handle('workflows:repo-onboarding-scan', async (_, dirPath: string) => {
+    const safeDir = assertApprovedRepoDirectory(dirPath);
+    const defaultVaultId = vaultRegistry.getDefault()?.id || vaultRegistry.listVaults()[0]?.id || 'default';
+    return scanRepoForOnboarding(safeDir, {
+      defaultVaultId,
+      listVaultEntries: async () => {
+        const vaults = vaultRegistry.listVaults();
+        const allEntries: VaultEntrySummary[] = [];
+        for (const v of vaults) {
+          try {
+            const entries = await vaultRegistry.listEntries(v.id);
+            for (const entry of entries) {
+              allEntries.push({
+                ...entry,
+                vaultId: entry.vaultId || v.id,
+                handle: entry.handle || formatOpaqueHandle(v.id, entry.path || entry.id),
+              });
+            }
+          } catch {
+            // Skip locked or unavailable vault during scan
+          }
+        }
+        return allEntries;
+      },
+      logger: console,
+    });
+  });
+
+  ipcMain.handle(
+    'workflows:repo-onboarding-preview',
+    async (_, input: RepoOnboardingPreviewInput) => {
+      const safeDir = assertApprovedRepoDirectory(input?.dirPath);
+      return previewRepoOnboarding({
+        ...input,
+        dirPath: safeDir,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'workflows:repo-onboarding-execute',
+    async (event, plan: RepoOnboardingExecutePlan) => {
+      const safeDir = assertApprovedRepoDirectory(plan?.dirPath);
+      const ctx = buildRendererAccessContext(event);
+      return executeRepoOnboarding(
+        {
+          ...plan,
+          dirPath: safeDir,
+        },
+        {
+          putVaultEntry: async (vaultId, entry) => {
+            await vaultRegistry.putEntry(vaultId, entry, ctx);
+          },
+          setBrokerPolicy: async (handle, policy) => {
+            const parsed = parseOpaqueHandle(handle);
+            const saved = await getBrokerPolicyStore().setPolicy(parsed.canonical, policy);
+            if (vaultRegistry.has(parsed.vaultId)) {
+              const backend = vaultRegistry.get(parsed.vaultId);
+              if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
+                const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
+                trustedPolicies[parsed.entryId] = {
+                  brokerable: saved.brokerable,
+                  allow_raw_read: saved.allow_raw_read,
+                  allowed_hosts: [...saved.allowed_hosts],
+                  inject_mode: saved.inject_mode,
+                  ...(saved.header_template !== undefined ? { header_template: saved.header_template } : {}),
+                  ...(saved.query_param !== undefined ? { query_param: saved.query_param } : {}),
+                  require_touch: saved.require_touch,
+                  max_lease_seconds: saved.max_lease_seconds,
+                };
+                await saveTrustedPoliciesForVault(parsed.vaultId, trustedPolicies);
+              }
+            }
+            leaseManager.revokeForHandle(parsed.canonical);
+            return saved;
+          },
+          logger: console,
+        }
       );
     }
   );

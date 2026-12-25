@@ -283,6 +283,7 @@ export interface AppConfig {
     clipboard_purge_delay_seconds: number;
     global_hotkey: string;
     show_dashboard_on_startup: boolean;
+    default_home_view?: 'briefing' | 'vault';
     shortcut_copy_password: string;
     shortcut_copy_username: string;
     shortcut_copy_totp: string;
@@ -347,6 +348,7 @@ const DEFAULT_CONFIG: AppConfig = {
     clipboard_purge_delay_seconds: 30,
     global_hotkey: 'CommandOrControl+Shift+P',
     show_dashboard_on_startup: true,
+    default_home_view: 'briefing',
     shortcut_copy_password: 'Control+C',
     shortcut_copy_username: 'Alt+U',
     shortcut_copy_totp: 'Alt+O',
@@ -505,11 +507,18 @@ export function loadConfig(configFilePath?: string): AppConfig {
       const loaded = JSON.parse(data);
       const hadLegacyDropSecrets = hasLegacyDropSecrets(loaded.void_drops);
       const gopassCore = { ...DEFAULT_CONFIG.gopass_core, ...(loaded.gopass_core || {}) };
+      const rawHomeView = loaded.application?.default_home_view;
+      const defaultHomeView: 'briefing' | 'vault' =
+        rawHomeView === 'vault' ? 'vault' : 'briefing';
       // Merge with defaults to ensure missing properties are filled
       const config: AppConfig = {
         ...DEFAULT_CONFIG,
         ...loaded,
-        application: { ...DEFAULT_CONFIG.application, ...(loaded.application || {}) },
+        application: {
+          ...DEFAULT_CONFIG.application,
+          ...(loaded.application || {}),
+          default_home_view: defaultHomeView,
+        },
         gopass_core: gopassCore,
         vaults: migrateLegacyGopassConfig({
           gopass_core: gopassCore,
@@ -585,6 +594,11 @@ export function saveConfig(config: AppConfig, configFilePath?: string): void {
     const tempFile = `${filePath}.tmp`;
     const configToPersist: AppConfig = {
       ...config,
+      application: {
+        ...config.application,
+        default_home_view:
+          config.application?.default_home_view === 'vault' ? 'vault' : 'briefing',
+      },
       ...(config.developer
         ? {
             developer: {

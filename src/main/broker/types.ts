@@ -1,3 +1,4 @@
+import type { BrokerIntentSummary } from '../core/ai/types';
 import type { BrokerPolicy } from '../core/types';
 import type { CallerAttribution } from '../gatekeeper/types';
 
@@ -62,6 +63,8 @@ export interface BrokerHttpResponseResult {
   body: string;
   scrubbedCount: number;
   destinationHost: string;
+  securitySignals?: string[];
+  intentSummary?: BrokerIntentSummary;
   error?: string;
 }
 

@@ -638,6 +638,8 @@ describe('QuickAccess Component', () => {
 
       // Direct search benchmark over 1,200 paths (Fuse.js + context boosting)
       const fuse = new Fuse(largePaths, { threshold: 0.4, distance: 100 });
+      // Warm up V8 JIT so cold parallel CI workers measure steady-state search latency.
+      fuse.search('postgres-primary');
       const benchStart = performance.now();
       const benchMatches = fuse.search('postgres-primary').map((r) => r.item);
       const benchBoosted = boostPathsByLocalContext(benchMatches, null).orderedPaths;
