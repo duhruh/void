@@ -80,6 +80,10 @@ import type { DestinationPermissionStatus } from './firewall/targetInspector';
 import type { LocalContextSnapshot } from './firewall/contextAwareness';
 import type { BrowserOriginReport, NormalizedOriginSnapshot } from './firewall/originBridge';
 import type {
+  IntegrationsStatusSnapshot,
+  OriginBridgeRegistrationStatus,
+} from './integrationsService';
+import type {
   RepoOnboardingExecutePlan,
   RepoOnboardingExecuteResult,
   RepoOnboardingPreviewInput,
@@ -336,6 +340,7 @@ contextBridge.exposeInMainWorld('config', {
 });
 
 contextBridge.exposeInMainWorld('windowControl', {
+  showQuickAccess: (): Promise<void> => ipcRenderer.invoke('win:show-quick-access'),
   hideQuickAccess: (): Promise<void> => ipcRenderer.invoke('win:hide-quick-access'),
   openQuickCreate: (draft?: QuickCreateDraft): Promise<void> =>
     draft !== undefined
@@ -625,6 +630,7 @@ contextBridge.exposeInMainWorld('gatekeeper', {
   getActivePrompt: (): Promise<GatekeeperPromptRequest | null> => ipcRenderer.invoke('gatekeeper:get-active'),
   resize: (height: number): Promise<void> => ipcRenderer.invoke('gatekeeper:resize', height),
   respond: (response: GatekeeperPromptResponse): Promise<void> => ipcRenderer.invoke('gatekeeper:respond', response),
+  hideHint: (): Promise<void> => ipcRenderer.invoke('gatekeeper:hide-hint'),
   getStatus: (): Promise<PinentryStatus> => ipcRenderer.invoke('gatekeeper:status'),
   testPrompt: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('gatekeeper:test'),
   requestBiometric: (payload: BiometricPromptPayload): Promise<GatekeeperPromptResponse> =>
@@ -960,4 +966,17 @@ contextBridge.exposeInMainWorld('workflows', {
     plan: RepoOnboardingExecutePlan
   ): Promise<RepoOnboardingExecuteResult> =>
     ipcRenderer.invoke('workflows:repo-onboarding-execute', plan),
+});
+
+contextBridge.exposeInMainWorld('integrations', {
+  getStatus: (): Promise<IntegrationsStatusSnapshot> =>
+    ipcRenderer.invoke('integrations:get-status'),
+  registerOriginHost: (
+    extensionId?: string
+  ): Promise<{ ok: boolean; status?: OriginBridgeRegistrationStatus; error?: string }> =>
+    ipcRenderer.invoke('integrations:register-origin-host', extensionId),
+  openExtensionFolder: (): Promise<{ ok: boolean; path: string; error?: string }> =>
+    ipcRenderer.invoke('integrations:open-extension-folder'),
+  testGatekeeper: (): Promise<{ ok: boolean; decision: string; leaseGranted: boolean }> =>
+    ipcRenderer.invoke('integrations:test-gatekeeper'),
 });

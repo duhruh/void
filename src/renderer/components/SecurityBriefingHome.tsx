@@ -19,6 +19,8 @@ import BlockIcon from '@mui/icons-material/BlockOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForwardOutlined';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import FingerprintIcon from '@mui/icons-material/FingerprintOutlined';
+import HubIcon from '@mui/icons-material/HubOutlined';
+import CloudUploadIcon from '@mui/icons-material/CloudUploadOutlined';
 import { VoidSingularity } from './motion';
 import type {
   BriefingActionItem,
@@ -31,7 +33,8 @@ const MAX_RENDERED_ACTION_ITEMS = 3;
 export interface SecurityBriefingHomeProps {
   isDarkMode: boolean;
   onOpenVaultInspector: (options?: { selectPath?: string; persist?: boolean }) => void;
-  onNavigateTab: (tab: 'vault' | 'drop' | 'audit' | 'settings') => void;
+  onNavigateTab: (tab: 'vault' | 'drop' | 'integrations' | 'audit' | 'settings') => void;
+  onOpenDropAnything?: () => void;
 }
 
 function formatCountdown(expiresAt: number, nowMs: number): string {
@@ -136,6 +139,7 @@ export default function SecurityBriefingHome({
   isDarkMode,
   onOpenVaultInspector,
   onNavigateTab,
+  onOpenDropAnything,
 }: SecurityBriefingHomeProps) {
   const [briefing, setBriefing] = useState<SecurityBriefingSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -886,6 +890,22 @@ export default function SecurityBriefingHome({
           }}
         >
           {[
+            ...(onOpenDropAnything
+              ? [
+                  {
+                    label: 'Import / Paste Anything',
+                    description: 'Safely import .env files, API keys, PEM keys, or recovery codes locally.',
+                    icon: <CloudUploadIcon fontSize="small" />,
+                    onClick: onOpenDropAnything,
+                  },
+                ]
+              : []),
+            {
+              label: 'Integrations & AI Agents',
+              description: 'Connect Antigravity/MCP, browser extension, and scan repos.',
+              icon: <HubIcon fontSize="small" />,
+              onClick: () => onNavigateTab('integrations'),
+            },
             {
               label: 'Classic Vault Inspector',
               description: 'Browse all folders, secrets, and TOTP codes.',

@@ -623,4 +623,47 @@ describe('GatekeeperPopup Component', () => {
       'Large encoded body'
     );
   });
+
+  it('renders passive hardware-touch hint with PIN accepted pill and hides without cancelling', async () => {
+    const hideHint = vi.fn().mockResolvedValue(undefined);
+    let onPromptCb: ((req: any) => void) | null = null;
+    (window as any).gatekeeper = {
+      onPrompt: vi.fn((cb: (req: any) => void) => {
+        onPromptCb = cb;
+        return vi.fn();
+      }),
+      onDismiss: vi.fn(() => vi.fn()),
+      getActivePrompt: vi.fn().mockResolvedValue(null),
+      resize: vi.fn().mockResolvedValue(undefined),
+      respond: vi.fn().mockResolvedValue(undefined),
+      hideHint,
+    };
+
+    render(<GatekeeperPopup config={mockConfig} />);
+
+    await act(async () => {
+      onPromptCb!({
+        id: 'touch-hint-1',
+        mode: 'hardware-touch',
+        payload: {
+          title: 'Touch your YubiKey',
+          message: 'Tap the metal contact on your YubiKey to confirm decryption.',
+          secretLabel: 'archive/homelab/pallet/deluge',
+          mechanism: 'yubikey-openpgp',
+          policy: 'on',
+          afterPinAccepted: true,
+        },
+      });
+    });
+
+    expect(screen.getByTestId('gatekeeper-hardware-touch')).toBeInTheDocument();
+    expect(screen.getByTestId('hardware-touch-pin-accepted')).toHaveTextContent(
+      'PIN accepted — waiting for physical touch'
+    );
+    expect(screen.getByText('archive/homelab/pallet/deluge')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('hardware-touch-hide-btn'));
+    expect(hideHint).toHaveBeenCalled();
+    expect((window as any).gatekeeper.respond).not.toHaveBeenCalled();
+  });
 });

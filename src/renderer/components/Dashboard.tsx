@@ -50,6 +50,9 @@ import UnfoldLessIcon from '@mui/icons-material/UnfoldLessOutlined';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
 import CleaningServicesIcon from '@mui/icons-material/CleaningServicesOutlined';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafetyOutlined';
+import HubIcon from '@mui/icons-material/HubOutlined';
+import CloudUploadIcon from '@mui/icons-material/CloudUploadOutlined';
+import SearchIcon from '@mui/icons-material/SearchOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
@@ -82,6 +85,8 @@ import BrokerPolicyEditor from './BrokerPolicyEditor';
 import DocQaDrawer, { type DocQaSelectableEntry } from './DocQaDrawer';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import SecurityBriefingHome from './SecurityBriefingHome';
+import IntegrationsView from './IntegrationsView';
+import DropAnythingModal from './DropAnythingModal';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import VaultCleanupModal from './VaultCleanupModal';
@@ -192,6 +197,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   secretIdByPathRef.current = secretIdByPath;
   const [vaultCleanupOpen, setVaultCleanupOpen] = useState(false);
   const [securityWorkflowsOpen, setSecurityWorkflowsOpen] = useState(false);
+  const [dropAnythingOpen, setDropAnythingOpen] = useState(false);
 
   // Binary/File State
   const [binaryBase64, setBinaryBase64] = useState<string | null>(null);
@@ -252,7 +258,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [syncStatus, setSyncStatus] = useState<'clean' | 'syncing' | 'error'>('clean');
   const [syncError, setSyncError] = useState('');
   const [activeTab, setActiveTab] = useState<
-    'briefing' | 'vault' | 'drop' | 'audit' | 'settings' | 'developer'
+    'briefing' | 'vault' | 'drop' | 'integrations' | 'audit' | 'settings' | 'developer'
   >(() => (config.application?.default_home_view === 'vault' ? 'vault' : 'briefing'));
   const [totpMigrationOpen, setTotpMigrationOpen] = useState(false);
   const [voidDropPrefill, setVoidDropPrefill] = useState<VoidDropPrefillRequest | null>(null);
@@ -789,6 +795,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         activeTab === 'briefing' ||
+        activeTab === 'integrations' ||
         activeTab === 'audit' ||
         activeTab === 'settings' ||
         activeTab === 'developer' ||
@@ -1941,6 +1948,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     if (activeTab === 'briefing') {
       return { status: 'Briefing', pathText: 'Security Home' };
     }
+    if (activeTab === 'integrations') {
+      return { status: 'Integrations', pathText: 'AI Agents & Extensions' };
+    }
     if (activeTab === 'audit') {
       return { status: 'Activity', pathText: 'Audit Log' };
     }
@@ -2116,7 +2126,72 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Box>
         </Box>
         
-        <Box sx={{ display: 'flex', alignItems: 'center', height: '100%', WebkitAppRegion: 'no-drag' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', height: '100%', WebkitAppRegion: 'no-drag', gap: 0.75 }}>
+          <Button
+            size="small"
+            data-testid="topbar-quick-access-btn"
+            startIcon={<SearchIcon sx={{ fontSize: 15 }} />}
+            onClick={() => void window.windowControl?.showQuickAccess?.()}
+            sx={{
+              px: 1.25,
+              py: 0.25,
+              minWidth: 'auto',
+              fontSize: '11.5px',
+              fontWeight: 500,
+              color: 'var(--color-on-surface-variant)',
+              backgroundColor: 'rgba(103, 80, 164, 0.08)',
+              border: '1px solid var(--specular-edge)',
+              borderRadius: '999px',
+              height: '24px',
+              textTransform: 'none',
+              whiteSpace: 'nowrap',
+              '&:hover': {
+                backgroundColor: 'rgba(103, 80, 164, 0.16)',
+                color: 'var(--color-on-surface)',
+              },
+            }}
+          >
+            Search / Commands
+            <Box
+              component="span"
+              sx={{
+                ml: 0.75,
+                fontFamily: 'var(--font-mono)',
+                fontSize: '10px',
+                opacity: 0.75,
+              }}
+            >
+              {(config.application?.global_hotkey || 'Ctrl+Shift+P')
+                .replace(/CommandOrControl/g, 'Ctrl')
+                .replace(/Control/g, 'Ctrl')}
+            </Box>
+          </Button>
+          <Button
+            size="small"
+            data-testid="topbar-import-paste-btn"
+            startIcon={<CloudUploadIcon sx={{ fontSize: 14 }} />}
+            onClick={() => setDropAnythingOpen(true)}
+            sx={{
+              mr: 1,
+              px: 1.25,
+              py: 0.25,
+              minWidth: 'auto',
+              fontSize: '11.5px',
+              fontWeight: 600,
+              color: 'var(--color-primary)',
+              backgroundColor: 'rgba(124, 58, 237, 0.12)',
+              border: '1px solid var(--spectral-border)',
+              borderRadius: '999px',
+              height: '24px',
+              textTransform: 'none',
+              whiteSpace: 'nowrap',
+              '&:hover': {
+                backgroundColor: 'rgba(124, 58, 237, 0.22)',
+              },
+            }}
+          >
+            + Import / Paste
+          </Button>
           {updateInfo?.updateAvailable && (
             <Button
               className="pulse"
@@ -2295,6 +2370,26 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             </IconButton>
           </Tooltip>
 
+          <Tooltip title="Integrations & AI Agents" placement="right">
+            <IconButton
+              aria-label="Integrations & AI Agents"
+              data-testid="nav-integrations-btn"
+              onClick={() => setActiveTab('integrations')}
+              sx={{
+                borderRadius: '12px',
+                width: '40px',
+                height: '40px',
+                backgroundColor: activeTab === 'integrations' ? 'var(--color-primary-container)' : 'transparent',
+                color: activeTab === 'integrations' ? 'var(--color-on-primary-container)' : 'var(--color-on-surface-variant)',
+                '&:hover': {
+                  backgroundColor: activeTab === 'integrations' ? 'var(--color-primary-container)' : 'rgba(103, 80, 164, 0.08)',
+                },
+              }}
+            >
+              <HubIcon sx={{ fontSize: '20px' }} />
+            </IconButton>
+          </Tooltip>
+
           <Tooltip title="Activity Log" placement="right">
             <IconButton
               aria-label="Activity Log"
@@ -2384,6 +2479,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               isDarkMode={isDarkMode}
               onOpenVaultInspector={(options) => handleSelectHomeView('vault', options)}
               onNavigateTab={(tab) => setActiveTab(tab)}
+              onOpenDropAnything={() => setDropAnythingOpen(true)}
             />
           )}
           <Box sx={{ display: activeTab === 'vault' ? 'flex' : 'none', flex: 1, overflow: 'hidden' }}>
@@ -2525,6 +2621,23 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         </Box>
 
         <Box sx={{ px: 2, pb: 1.25, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+          <Button
+            size="small"
+            fullWidth
+            variant="contained"
+            startIcon={<CloudUploadIcon fontSize="small" />}
+            onClick={() => setDropAnythingOpen(true)}
+            data-testid="vault-import-paste-btn"
+            sx={{
+              textTransform: 'none',
+              borderRadius: '8px',
+              fontSize: '12px',
+              fontWeight: 600,
+              py: '4px',
+            }}
+          >
+            Import / Paste Anything
+          </Button>
           <Button
             size="small"
             fullWidth
@@ -3497,6 +3610,16 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             onPrefillConsumed={() => setVoidDropPrefill(null)}
           />
         </Box>
+        {activeTab === 'integrations' && (
+          <IntegrationsView
+            isDarkMode={isDarkMode}
+            onOpenVault={(msg) => {
+              handleSelectHomeView('vault', { persist: false });
+              if (msg) showToast(msg);
+            }}
+          />
+        )}
+
         {activeTab === 'audit' && (
           <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
             <AuditLogView />
@@ -3743,6 +3866,21 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               ? `Switched default vault to "${targetId}".`
               : 'Migration complete. Original GPG vault preserved read-only.'
           );
+        }}
+      />
+
+      {/* DEDICATED IMPORT / DROP ANYTHING MODAL */}
+      <DropAnythingModal
+        open={dropAnythingOpen}
+        onClose={() => setDropAnythingOpen(false)}
+        secrets={secrets}
+        defaultVaultId={
+          dataSourceVault?.id ??
+          (selectedStore !== 'all' ? selectedStore : vaults.find((v) => v.isDefault)?.id ?? vaults[0]?.id)
+        }
+        isDarkMode={isDarkMode}
+        onSecretSaved={async () => {
+          await loadSecretsList(selectedStore);
         }}
       />
 

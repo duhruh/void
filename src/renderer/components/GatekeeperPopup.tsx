@@ -783,6 +783,13 @@ export default function GatekeeperPopup({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (req?.mode === 'hardware-touch') {
+          if (window.gatekeeper?.hideHint) {
+            void window.gatekeeper.hideHint();
+          }
+          setReq(null);
+          return;
+        }
         handleCancel();
         return;
       }
@@ -822,6 +829,7 @@ export default function GatekeeperPopup({
   const ageReq = req?.mode === 'age-plugin' ? req.payload : null;
   const bioReq = req?.mode === 'biometric' ? req.payload : null;
   const agentReq = req?.mode === 'agent-consent' ? req.payload : null;
+  const touchHintReq = req?.mode === 'hardware-touch' ? req.payload : null;
 
   const descLines = useMemo(() => parseDescriptionLines(legacyReq?.desc || ''), [legacyReq?.desc]);
   const quality = useMemo(() => estimateQuality(pin), [pin]);
@@ -869,6 +877,11 @@ export default function GatekeeperPopup({
     headerIcon = <SecurityIcon fontSize="small" />;
     headerBg = agentReq?.injectMode === 'raw_lease' ? 'rgba(186, 26, 26, 0.2)' : 'rgba(245, 158, 11, 0.2)';
     headerFg = agentReq?.injectMode === 'raw_lease' ? '#ff6b6b' : '#f59e0b';
+  } else if (mode === 'hardware-touch' && touchHintReq) {
+    titleText = touchHintReq.title || 'Touch your YubiKey';
+    headerIcon = <TouchAppIcon fontSize="small" />;
+    headerBg = 'rgba(245, 158, 11, 0.2)';
+    headerFg = '#f59e0b';
   }
 
   const promptLabel = legacyReq?.prompt ? legacyReq.prompt.replace(/:$/, '') : 'Passphrase';
@@ -1637,6 +1650,100 @@ export default function GatekeeperPopup({
                 </Button>
               </Box>
             </Box>
+          </Box>
+        )}
+
+        {/* MODE 5: Passive Hardware Touch Hint (GPG OpenPGP / cached PIN) */}
+        {mode === 'hardware-touch' && touchHintReq && (
+          <Box
+            data-testid="gatekeeper-hardware-touch"
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: 1.25,
+              py: 1,
+            }}
+          >
+            <Box
+              sx={{
+                position: 'relative',
+                width: 68,
+                height: 68,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <VoidSingularity
+                variant="aurora-tide"
+                size={68}
+                speed="crisp"
+                isDarkMode={isDarkMode}
+                label="Waiting for YubiKey touch"
+              />
+              <TouchAppIcon
+                sx={{
+                  position: 'absolute',
+                  fontSize: 28,
+                  color: '#f59e0b',
+                }}
+              />
+            </Box>
+
+            {touchHintReq.afterPinAccepted && (
+              <Chip
+                size="small"
+                label="PIN accepted — waiting for physical touch"
+                data-testid="hardware-touch-pin-accepted"
+                sx={{
+                  height: 22,
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  backgroundColor: 'rgba(34, 197, 94, 0.14)',
+                  color: 'var(--color-success)',
+                  border: '1px solid rgba(34, 197, 94, 0.35)',
+                }}
+              />
+            )}
+
+            <Typography variant="body2" sx={{ color: 'var(--color-on-surface)', px: 1 }}>
+              {touchHintReq.message}
+            </Typography>
+
+            {touchHintReq.secretLabel && (
+              <Chip
+                size="small"
+                variant="outlined"
+                label={touchHintReq.secretLabel}
+                sx={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '11px',
+                  maxWidth: '100%',
+                }}
+              />
+            )}
+
+            <Button
+              variant="text"
+              size="small"
+              data-testid="hardware-touch-hide-btn"
+              onClick={() => {
+                if (window.gatekeeper?.hideHint) {
+                  void window.gatekeeper.hideHint();
+                }
+                setReq(null);
+              }}
+              sx={{
+                mt: 0.5,
+                textTransform: 'none',
+                color: 'var(--color-on-surface-variant)',
+                fontSize: '0.78rem',
+              }}
+            >
+              Hide (decryption continues)
+            </Button>
           </Box>
         )}
 

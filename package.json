@@ -10,8 +10,9 @@
   "scripts": {
     "dev": "vite",
     "build:electron": "tsc -p tsconfig.electron.json",
+    "build:cli": "node scripts/build-cli.js",
     "build:renderer": "vite build",
-    "build": "npm run build:electron && npm run build:renderer",
+    "build": "npm run build:electron && npm run build:cli && npm run build:renderer",
     "build:pinentry": "node scripts/build-pinentry.js",
     "generate:icons": "node scripts/generate-icons.js",
     "start": "electron . --post-update",
@@ -55,6 +56,19 @@
           "pinentry-void*",
           "void-gatekeeper-ipc*"
         ]
+      },
+      {
+        "from": "dist-cli",
+        "to": "cli",
+        "filter": [
+          "void-mcp*",
+          "void-run*",
+          "void-origin-host*"
+        ]
+      },
+      {
+        "from": "extensions/void-origin-bridge",
+        "to": "extensions/void-origin-bridge"
       }
     ],
     "win": {

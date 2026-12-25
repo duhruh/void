@@ -921,4 +921,64 @@ describe('QuickAccess Component', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders a calm single-line footer with clickable Tab Actions and / Commands', async () => {
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const footer = screen.getByTestId('quick-access-footer');
+    expect(footer).toHaveTextContent(/Copy/);
+    expect(footer).toHaveTextContent(/Tab\s*Actions/);
+    expect(footer).toHaveTextContent(/\/\s*Commands/);
+    expect(footer).toHaveTextContent(/Esc Close/);
+    // Old overloaded list is gone
+    expect(footer).not.toHaveTextContent('/share /lease /audit /redact /ask');
+  });
+
+  it('opens self-explanatory / command palette and fills selected command', async () => {
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: '/' } });
+    });
+
+    const palette = screen.getByTestId('quick-access-command-palette');
+    expect(palette).toHaveTextContent('Send one-time secret');
+    expect(palette).toHaveTextContent('Grant agent access');
+    expect(palette).toHaveTextContent('Scrub secrets from text');
+    expect(palette).toHaveTextContent('Ask local AI about a note');
+    expect(palette).toHaveTextContent('Inspect activity log');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('palette-cmd-lease'));
+    });
+
+    expect((input as HTMLInputElement).value).toBe('/lease ');
+  });
+
+  it('toggles contextual Tab Actions popover and closes only the popover on Escape', async () => {
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Tab' });
+    });
+
+    expect(screen.getByTestId('quick-access-actions-menu')).toBeInTheDocument();
+    expect(screen.getByTestId('quick-action-share-drop')).toBeInTheDocument();
+    expect(screen.getByTestId('quick-action-lease-agent')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Escape' });
+    });
+
+    expect(screen.queryByTestId('quick-access-actions-menu')).not.toBeInTheDocument();
+    expect(window.windowControl.hideQuickAccess).not.toHaveBeenCalled();
+  });
 });

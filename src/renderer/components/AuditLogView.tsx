@@ -5,13 +5,16 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   IconButton,
   InputAdornment,
   Paper,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -31,6 +34,8 @@ import WarningIcon from '@mui/icons-material/GppBadOutlined';
 import FingerprintIcon from '@mui/icons-material/FingerprintOutlined';
 import ClearIcon from '@mui/icons-material/ClearOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDownOutlined';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRightOutlined';
 import type {
   AuditChainVerificationResult,
   AuditDecision,
@@ -158,6 +163,136 @@ function getDecisionChipColor(
   }
 }
 
+export interface GroupedAuditRow {
+  id: string;
+  primary: AuditLogEntry;
+  children: AuditLogEntry[];
+  label: string;
+  touchVerified: boolean;
+  touchTooltip: string;
+}
+
+function buildTouchTooltip(entries: AuditLogEntry[]): string {
+  const touched = entries.find((e) => e.touchVerified);
+  if (!touched) return 'No hardware touch required for this action';
+  const source = touched.metadata?.touchSource;
+  const policy = touched.metadata?.touchPolicy;
+  if (source === 'yubikey-openpgp') {
+    return policy
+      ? `Hardware YubiKey touch (OpenPGP dec: ${policy})`
+      : 'Hardware YubiKey touch (OpenPGP)';
+  }
+  return 'Verified via Gatekeeper hardware touch';
+}
+
+/**
+ * Groups closely related atomic audit entries (newest-first) so a single user action
+ * such as Quick Access copy (`pinentry://getpin` + `vault_read` + `clipboard_copy`)
+ * renders as one readable expandable row while keeping the underlying hash chain untouched.
+ */
+export function groupAuditEntries(entries: AuditLogEntry[]): GroupedAuditRow[] {
+  const used = new Set<string>();
+  const rows: GroupedAuditRow[] = [];
+
+  // Index correlationIds first
+  const byCorrelation = new Map<string, AuditLogEntry[]>();
+  for (const entry of entries) {
+    const cid = typeof entry.metadata?.correlationId === 'string' ? entry.metadata.correlationId : '';
+    if (!cid) continue;
+    const list = byCorrelation.get(cid);
+    if (list) list.push(entry);
+    else byCorrelation.set(cid, [entry]);
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (used.has(entry.eventId)) continue;
+
+    const group: AuditLogEntry[] = [entry];
+    used.add(entry.eventId);
+
+    const cid = typeof entry.metadata?.correlationId === 'string' ? entry.metadata.correlationId : '';
+    if (cid) {
+      for (const peer of byCorrelation.get(cid) || []) {
+        if (!used.has(peer.eventId)) {
+          group.push(peer);
+          used.add(peer.eventId);
+        }
+      }
+    }
+
+    const entryMs = Date.parse(entry.timestamp);
+    // Attach matching vault_read immediately preceding a clipboard_copy (same target + caller within 5s)
+    if (entry.eventType === 'clipboard_copy') {
+      for (let j = i + 1; j < entries.length; j++) {
+        const cand = entries[j];
+        if (used.has(cand.eventId)) continue;
+        const candMs = Date.parse(cand.timestamp);
+        if (!Number.isNaN(entryMs) && !Number.isNaN(candMs) && entryMs - candMs > 5_000) break;
+        if (
+          cand.eventType === 'vault_read' &&
+          cand.targetHandle === entry.targetHandle &&
+          cand.caller.id === entry.caller.id
+        ) {
+          group.push(cand);
+          used.add(cand.eventId);
+          break;
+        }
+      }
+    }
+
+    // Attach immediately preceding pinentry://getpin prompt within 15s of a vault_read in this group
+    const vaultRead = group.find((e) => e.eventType === 'vault_read');
+    if (vaultRead) {
+      const readMs = Date.parse(vaultRead.timestamp);
+      const readIdx = entries.indexOf(vaultRead);
+      for (let j = readIdx + 1; j < entries.length; j++) {
+        const cand = entries[j];
+        if (used.has(cand.eventId)) continue;
+        const candMs = Date.parse(cand.timestamp);
+        if (!Number.isNaN(readMs) && !Number.isNaN(candMs) && readMs - candMs > 15_000) break;
+        if (
+          cand.eventType === 'gatekeeper_prompt' &&
+          cand.targetHandle === 'pinentry://getpin'
+        ) {
+          group.push(cand);
+          used.add(cand.eventId);
+          break;
+        }
+      }
+    }
+
+    const hasCopy = group.some((e) => e.eventType === 'clipboard_copy');
+    const hasRead = group.some((e) => e.eventType === 'vault_read');
+    const hasPin = group.some(
+      (e) => e.eventType === 'gatekeeper_prompt' && e.targetHandle === 'pinentry://getpin'
+    );
+
+    let label = EVENT_TYPE_LABELS[entry.eventType] || entry.eventType;
+    if (group.length > 1) {
+      if (hasCopy && hasRead && entry.caller.id === 'quick-access') {
+        label = 'Quick Access Copy';
+      } else if (hasCopy && hasRead) {
+        label = 'Vault Decrypt & Copy';
+      } else if (hasRead && hasPin) {
+        label = 'Vault Decrypt (PIN)';
+      }
+    }
+
+    const touchVerified = group.some((e) => e.touchVerified);
+    rows.push({
+      id: entry.eventId,
+      primary: entry,
+      children: group,
+      label,
+      touchVerified,
+      touchTooltip: buildTouchTooltip(group),
+    });
+  }
+
+  return rows;
+}
+
 export default function AuditLogView() {
   const [entries, setEntries] = useState<AuditLogEntry[]>([]);
   const [verification, setVerification] = useState<AuditChainVerificationResult | null>(null);
@@ -174,6 +309,8 @@ export default function AuditLogView() {
   const [decisionFilter, setDecisionFilter] = useState<'' | AuditDecision>('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [groupActions, setGroupActions] = useState(true);
+  const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set());
 
   const buildFilter = useCallback((): AuditQueryFilter => {
     const filter: AuditQueryFilter = {
@@ -592,6 +729,28 @@ export default function AuditLogView() {
         >
           Clear Filters
         </Button>
+
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              checked={groupActions && !eventTypeFilter}
+              disabled={Boolean(eventTypeFilter)}
+              onChange={(e) => setGroupActions(e.target.checked)}
+              inputProps={{ 'aria-label': 'Group related actions' }}
+            />
+          }
+          label="Group related actions"
+          sx={{
+            ml: 'auto',
+            mr: 0,
+            '& .MuiFormControlLabel-label': {
+              fontSize: '12px',
+              color: 'var(--color-on-surface-variant)',
+              whiteSpace: 'nowrap',
+            },
+          }}
+        />
       </Paper>
 
       {/* Entries Table */}
@@ -635,83 +794,196 @@ export default function AuditLogView() {
                 </TableCell>
               </TableRow>
             ) : (
-              entries.map((entry) => (
-                <TableRow
-                  key={entry.eventId}
-                  hover
-                  sx={{ '&:last-child td': { borderBottom: 0 } }}
-                >
-                  <TableCell sx={{ whiteSpace: 'nowrap', fontSize: '12px', color: 'var(--color-on-surface-variant)' }}>
-                    {formatTimestamp(entry.timestamp)}
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      size="small"
-                      label={EVENT_TYPE_LABELS[entry.eventType] || entry.eventType}
-                      color={getEventChipColor(entry.eventType)}
-                      variant="outlined"
-                      sx={{ fontSize: '11px', fontWeight: 600 }}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Tooltip
-                      title={
-                        entry.caller.executablePath
-                          ? `${entry.caller.executablePath}${entry.caller.pid !== undefined ? ` (PID ${entry.caller.pid})` : ''}`
-                          : entry.caller.pid !== undefined
-                            ? `PID ${entry.caller.pid}`
-                            : entry.caller.id
-                      }
+              (groupActions && !eventTypeFilter
+                ? groupAuditEntries(entries)
+                : entries.map((entry) => ({
+                    id: entry.eventId,
+                    primary: entry,
+                    children: [entry],
+                    label: EVENT_TYPE_LABELS[entry.eventType] || entry.eventType,
+                    touchVerified: entry.touchVerified,
+                    touchTooltip: buildTouchTooltip([entry]),
+                  }))
+              ).map((row) => {
+                const entry = row.primary;
+                const isGroup = row.children.length > 1;
+                const isExpanded = expandedRowIds.has(row.id);
+                const toggleExpand = () => {
+                  setExpandedRowIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(row.id)) next.delete(row.id);
+                    else next.add(row.id);
+                    return next;
+                  });
+                };
+                return (
+                  <React.Fragment key={row.id}>
+                    <TableRow
+                      hover
+                      data-testid={isGroup ? 'audit-grouped-row' : 'audit-row'}
+                      sx={{ '&:last-child td': { borderBottom: 0 } }}
                     >
-                      <Chip
-                        size="small"
-                        label={entry.caller.id}
-                        variant={entry.caller.verified ? 'filled' : 'outlined'}
-                        sx={{ fontSize: '11px', maxWidth: 180 }}
-                      />
-                    </Tooltip>
-                  </TableCell>
-                  <TableCell
-                    sx={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '12px',
-                      maxWidth: 320,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      userSelect: 'text',
-                    }}
-                    title={entry.targetHandle}
-                  >
-                    {entry.targetHandle}
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      size="small"
-                      label={DECISION_LABELS[entry.decision] || entry.decision}
-                      color={getDecisionChipColor(entry.decision)}
-                      sx={{ fontSize: '11px', fontWeight: 600 }}
-                    />
-                  </TableCell>
-                  <TableCell align="center">
-                    {entry.touchVerified ? (
-                      <Tooltip title="Hardware touch verified">
-                        <FingerprintIcon
-                          data-testid="touch-verified-icon"
-                          fontSize="small"
-                          sx={{ color: 'var(--color-success)' }}
+                      <TableCell sx={{ whiteSpace: 'nowrap', fontSize: '12px', color: 'var(--color-on-surface-variant)' }}>
+                        {formatTimestamp(entry.timestamp)}
+                      </TableCell>
+                      <TableCell>
+                        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                          {isGroup && (
+                            <IconButton
+                              size="small"
+                              aria-label={isExpanded ? 'Collapse grouped steps' : 'Expand grouped steps'}
+                              data-testid="audit-group-expand-btn"
+                              onClick={toggleExpand}
+                              sx={{ p: 0.25 }}
+                            >
+                              {isExpanded ? (
+                                <KeyboardArrowDownIcon fontSize="small" />
+                              ) : (
+                                <KeyboardArrowRightIcon fontSize="small" />
+                              )}
+                            </IconButton>
+                          )}
+                          <Chip
+                            size="small"
+                            label={row.label}
+                            color={getEventChipColor(entry.eventType)}
+                            variant="outlined"
+                            sx={{ fontSize: '11px', fontWeight: 600 }}
+                          />
+                          {isGroup && (
+                            <Chip
+                              size="small"
+                              label={`+${row.children.length} steps`}
+                              variant="filled"
+                              onClick={toggleExpand}
+                              sx={{
+                                height: 20,
+                                fontSize: '10px',
+                                cursor: 'pointer',
+                                backgroundColor: 'var(--color-surface-variant)',
+                              }}
+                            />
+                          )}
+                        </Box>
+                      </TableCell>
+                      <TableCell>
+                        <Tooltip
+                          title={
+                            entry.caller.executablePath
+                              ? `${entry.caller.executablePath}${entry.caller.pid !== undefined ? ` (PID ${entry.caller.pid})` : ''}`
+                              : entry.caller.pid !== undefined
+                                ? `PID ${entry.caller.pid}`
+                                : entry.caller.id
+                          }
+                        >
+                          <Chip
+                            size="small"
+                            label={entry.caller.id}
+                            variant={entry.caller.verified ? 'filled' : 'outlined'}
+                            sx={{ fontSize: '11px', maxWidth: 180 }}
+                          />
+                        </Tooltip>
+                      </TableCell>
+                      <TableCell
+                        sx={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '12px',
+                          maxWidth: 320,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          userSelect: 'text',
+                        }}
+                        title={entry.targetHandle}
+                      >
+                        {entry.targetHandle}
+                      </TableCell>
+                      <TableCell>
+                        <Chip
+                          size="small"
+                          label={DECISION_LABELS[entry.decision] || entry.decision}
+                          color={getDecisionChipColor(entry.decision)}
+                          sx={{ fontSize: '11px', fontWeight: 600 }}
                         />
-                      </Tooltip>
-                    ) : (
-                      <Tooltip title="No hardware touch required">
-                        <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                          —
-                        </Typography>
-                      </Tooltip>
+                      </TableCell>
+                      <TableCell align="center">
+                        {row.touchVerified ? (
+                          <Tooltip title={row.touchTooltip}>
+                            <Chip
+                              size="small"
+                              icon={
+                                <FingerprintIcon
+                                  data-testid="touch-verified-icon"
+                                  sx={{ fontSize: '14px !important' }}
+                                />
+                              }
+                              label="Touch ✓"
+                              data-testid="touch-verified-chip"
+                              sx={{
+                                height: 22,
+                                fontSize: '10.5px',
+                                fontWeight: 700,
+                                backgroundColor: 'rgba(34, 197, 94, 0.14)',
+                                color: 'var(--color-success)',
+                                border: '1px solid rgba(34, 197, 94, 0.35)',
+                                '& .MuiChip-icon': { color: 'var(--color-success)' },
+                              }}
+                            />
+                          </Tooltip>
+                        ) : (
+                          <Tooltip title={row.touchTooltip}>
+                            <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                              —
+                            </Typography>
+                          </Tooltip>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                    {isGroup && isExpanded && (
+                      <TableRow data-testid="audit-grouped-details">
+                        <TableCell colSpan={6} sx={{ py: 0, px: 0, backgroundColor: 'rgba(103, 80, 164, 0.03)' }}>
+                          <Collapse in={isExpanded} timeout="auto" unmountOnExit>
+                            <Box sx={{ px: 4, py: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                              {row.children.map((child) => (
+                                <Box
+                                  key={child.eventId}
+                                  sx={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 1.5,
+                                    fontSize: '11.5px',
+                                    color: 'var(--color-on-surface-variant)',
+                                  }}
+                                >
+                                  <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)', minWidth: 155 }}>
+                                    {formatTimestamp(child.timestamp)}
+                                  </Typography>
+                                  <Chip
+                                    size="small"
+                                    label={EVENT_TYPE_LABELS[child.eventType] || child.eventType}
+                                    color={getEventChipColor(child.eventType)}
+                                    variant="outlined"
+                                    sx={{ height: 20, fontSize: '10px', fontWeight: 600 }}
+                                  />
+                                  <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
+                                    {child.caller.id}
+                                  </Typography>
+                                  <Typography variant="caption" noWrap sx={{ fontFamily: 'var(--font-mono)', flex: 1 }}>
+                                    {child.targetHandle}
+                                  </Typography>
+                                  <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                                    {child.touchVerified ? 'Touch ✓' : '—'}
+                                  </Typography>
+                                </Box>
+                              ))}
+                            </Box>
+                          </Collapse>
+                        </TableCell>
+                      </TableRow>
                     )}
-                  </TableCell>
-                </TableRow>
-              ))
+                  </React.Fragment>
+                );
+              })
             )}
           </TableBody>
         </Table>

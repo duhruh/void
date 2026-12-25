@@ -20,6 +20,7 @@ import {
   VerifiedPeer,
 } from './peerInfo';
 import type { CallerAttribution, GatekeeperDecision } from './types';
+import type { BrowserOriginReport } from '../firewall/originBridge';
 
 export interface LegacyPinentryRequest {
   action: 'getpin' | 'confirm' | 'message';
@@ -57,7 +58,7 @@ export interface GatekeeperAuditEvent {
 export type BrokerIpcAction = 'broker_list' | 'broker_http' | 'broker_exec';
 
 interface RawGatekeeperMessage extends Partial<Omit<LegacyPinentryRequest, 'action' | 'caller'>> {
-  action?: 'getpin' | 'confirm' | 'message' | 'shutdown' | BrokerIpcAction;
+  action?: 'getpin' | 'confirm' | 'message' | 'shutdown' | 'origin_report' | BrokerIpcAction;
   [key: string]: unknown;
 }
 
@@ -78,6 +79,10 @@ export interface GatekeeperServerOptions {
     payload: Record<string, unknown>,
     caller?: CallerAttribution
   ) => Promise<Record<string, unknown>>;
+  onOriginReport?: (
+    report: BrowserOriginReport,
+    caller?: CallerAttribution
+  ) => { ok: boolean; origin?: string; error?: string };
   /**
    * Optional advisory intent analyzer.
    * Hard security invariant: output is strictly advisory (attached as `req.intentSummary`);
@@ -117,6 +122,10 @@ export class GatekeeperServer {
     payload: Record<string, unknown>,
     caller?: CallerAttribution
   ) => Promise<Record<string, unknown>>;
+  private readonly onOriginReport?: (
+    report: BrowserOriginReport,
+    caller?: CallerAttribution
+  ) => { ok: boolean; origin?: string; error?: string };
   private readonly intentAnalyzer?: (
     req: LegacyPinentryRequest
   ) => Promise<BrokerIntentSummary | undefined> | BrokerIntentSummary | undefined;
@@ -133,6 +142,7 @@ export class GatekeeperServer {
     this.onShutdown = options.onShutdown;
     this.onAuditDecision = options.onAuditDecision;
     this.onBrokerAction = options.onBrokerAction;
+    this.onOriginReport = options.onOriginReport;
     this.intentAnalyzer = options.intentAnalyzer;
 
     if (options.transport) {
@@ -204,6 +214,18 @@ export class GatekeeperServer {
         setImmediate(() => this.onShutdown?.());
       }
       return { ok: true };
+    }
+
+    if (msg.action === 'origin_report') {
+      if (!this.onOriginReport) {
+        return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Origin bridge is not enabled' };
+      }
+      const report: BrowserOriginReport = {
+        origin: typeof msg.origin === 'string' ? msg.origin : '',
+        ...(typeof msg.hostname === 'string' ? { hostname: msg.hostname } : {}),
+        ...(typeof msg.updatedAt === 'number' ? { updatedAt: msg.updatedAt } : {}),
+      };
+      return this.onOriginReport(report, undefined);
     }
 
     const isBrokerAction =

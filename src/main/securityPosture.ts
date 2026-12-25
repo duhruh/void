@@ -919,6 +919,42 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
 }
 
 /**
+ * Lightweight probe for the connected YubiKey's OpenPGP touch policies.
+ * Used by main process to surface passive "Touch your YubiKey" hints during GPG decrypts.
+ */
+export async function probeYubiKeyTouchPolicies(
+  deps: Pick<SecurityPostureDeps, 'execCommand' | 'refreshPath'> = {}
+): Promise<YubiKeyTouchPolicies> {
+  const execFn = deps.execCommand || defaultExec;
+  const refreshPathFn =
+    deps.refreshPath ?? (!deps.execCommand ? () => refreshProcessPath() : undefined);
+  if (refreshPathFn) {
+    await refreshPathFn().catch(() => {});
+  }
+  try {
+    const { stdout } = await execFn('ykman', ['openpgp', 'info'], CLI_TIMEOUT_MS);
+    const policies = parseYkmanOpenPgpInfo(stdout);
+    return {
+      ...policies,
+      detected: true,
+      ykmanAvailable: true,
+    };
+  } catch (err: any) {
+    const code = err?.code;
+    const message = String(err?.stderr || err?.message || '').trim();
+    const isMissing = code === 'ENOENT' || message.includes('ENOENT');
+    return {
+      dec: 'unknown',
+      sig: 'unknown',
+      aut: 'unknown',
+      detected: false,
+      ykmanAvailable: !isMissing,
+      ...(isMissing ? {} : { detail: message || undefined }),
+    };
+  }
+}
+
+/**
  * Executes read-only CLI probes and filesystem checks to audit YubiKey & GPG security posture.
  */
 export async function runSecurityPostureAudit(
