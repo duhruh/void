@@ -89,7 +89,7 @@ mod tests {
             _ => panic!("expected VoidJson"),
         }
 
-        let text = "pw456\nusername: david\nurl: https://example.com\nnotes";
+        let text = "pw456\nusername: alex\nurl: https://example.com\nnotes";
         match decode_age_payload(text) {
             DecodedAgePayload::GopassText(p) => {
                 assert_eq!(p.password, "pw456");

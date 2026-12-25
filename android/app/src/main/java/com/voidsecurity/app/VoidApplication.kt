@@ -2,10 +2,12 @@ package com.voidsecurity.app
 
 import android.app.Application
 import android.content.Intent
-import com.voidsecurity.app.data.DemoVaultFixtures
+import com.voidsecurity.app.data.VaultRepositoryManager
 import com.voidsecurity.app.system.ACTION_QUICK_CREATE
 import com.voidsecurity.app.system.AutofillAuthActivity
 import com.voidsecurity.app.system.EXTRA_LAUNCH_ACTION
+import com.voidsecurity.core.hardware.BiometricVaultKeystore
+import com.voidsecurity.core.sync.VaultGitRepository
 import com.voidsecurity.feature.autofill.AutofillBridgeProvider
 import com.voidsecurity.feature.autofill.AutofillBridgeRegistry
 import com.voidsecurity.feature.autofill.AutofillCandidate
@@ -13,20 +15,18 @@ import com.voidsecurity.feature.autofill.ParsedAutofillRequest
 
 class VoidApplication : Application() {
 
+    lateinit var vaultRepository: VaultRepositoryManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        val keystore = BiometricVaultKeystore(this)
+        val gitRepo = VaultGitRepository()
+        vaultRepository = VaultRepositoryManager(this, keystore, gitRepo)
+
         AutofillBridgeRegistry.provider = object : AutofillBridgeProvider {
             override fun loadCandidates(): List<AutofillCandidate> {
-                return DemoVaultFixtures.entries.map { entry ->
-                    AutofillCandidate(
-                        vaultId = entry.vaultId,
-                        entryId = entry.id,
-                        path = entry.path,
-                        displayTitle = entry.title,
-                        usernameHint = entry.username,
-                        urlHint = entry.url,
-                    )
-                }
+                return vaultRepository.loadCachedAutofillCandidates()
             }
 
             override fun createUnlockIntent(

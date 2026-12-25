@@ -78,15 +78,15 @@ enum class AppScreen {
     AUTOFILL_PREVIEW,
 }
 
-/** Deterministic sample vault used exclusively by `EXTRA_DEMO_SCREEN` screenshot capture. */
-object DemoVaultFixtures {
+/** Deterministic sample vault used exclusively by debug `EXTRA_DEMO_SCREEN` screenshot capture. */
+object DebugPreviewFixtures {
     val vaults = listOf(
         MountedVaultUi(
             id = "v-native",
             alias = "personal",
             kind = VaultKindUi.VOID_NATIVE,
             localPath = "/data/user/0/com.voidsecurity.app/files/vaults/personal",
-            remoteUrl = "git@github.com:david/void-vault.git",
+            remoteUrl = "git@github.com:example/void-vault.git",
             entryCount = 42,
             isPostQuantum = true,
         ),
@@ -104,7 +104,7 @@ object DemoVaultFixtures {
             alias = "legacy-pass",
             kind = VaultKindUi.GOPASS_GPG,
             localPath = "/data/user/0/com.voidsecurity.app/files/vaults/legacy-pass",
-            remoteUrl = "git@github.com:david/password-store.git",
+            remoteUrl = "git@github.com:example/password-store.git",
             entryCount = 128,
             isPostQuantum = false,
         ),
@@ -114,19 +114,19 @@ object DemoVaultFixtures {
         VaultEntryUi(
             id = "e-github",
             vaultId = "v-native",
-            path = "websites/github.com/david",
+            path = "websites/github.com/alex",
             folder = "websites",
             title = "github.com",
-            username = "david@duhruh.com",
+            username = "alex@example.com",
             url = "https://github.com",
             hasTotp = true,
-            totpUri = "otpauth://totp/GitHub:david?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
+            totpUri = "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
             tags = listOf("dev", "2fa"),
             isFavorite = true,
             requiredApplet = AppletKind.PIV,
             secretPreview = "vK9\$mP2xQ7#nR4wL8zT1cF6h",
             metadata = mapOf(
-                "username" to "david@duhruh.com",
+                "username" to "alex@example.com",
                 "url" to "https://github.com",
                 "recipient" to "age1yubikey1qgg82… (Slot 82)",
                 "cipher" to "mlkem768x25519 + piv-p256",
@@ -139,7 +139,7 @@ object DemoVaultFixtures {
             path = "websites/cloudflare.com/admin",
             folder = "websites",
             title = "cloudflare.com",
-            username = "admin@duhruh.me",
+            username = "admin@example.org",
             url = "https://dash.cloudflare.com",
             hasTotp = true,
             totpUri = "otpauth://totp/Cloudflare:admin?secret=GEZDGNBVGY3TQOJQ&issuer=Cloudflare",
@@ -147,7 +147,7 @@ object DemoVaultFixtures {
             isFavorite = true,
             requiredApplet = AppletKind.FIDO2,
             secretPreview = "cF8!qM4pW2@vX9sK5nB3jR7t",
-            metadata = mapOf("username" to "admin@duhruh.me", "url" to "https://dash.cloudflare.com"),
+            metadata = mapOf("username" to "admin@example.org", "url" to "https://dash.cloudflare.com"),
             notes = "Zero Trust & DNS zone management.",
         ),
         VaultEntryUi(
@@ -170,13 +170,13 @@ object DemoVaultFixtures {
             path = "finance/chase.com/personal",
             folder = "finance",
             title = "chase.com",
-            username = "david.rivera",
+            username = "alex.chen",
             url = "https://www.chase.com",
             hasTotp = false,
             tags = listOf("bank", "legacy-gpg"),
             requiredApplet = AppletKind.OPENPGP,
             secretPreview = "bN7%xP3qR9vL2wM8kJ5tC4h",
-            metadata = mapOf("username" to "david.rivera", "card" to "OpenPGP DEC 9F3A…7B1C"),
+            metadata = mapOf("username" to "alex.chen", "card" to "OpenPGP DEC 9F3A…7B1C"),
         ),
         VaultEntryUi(
             id = "e-pin",

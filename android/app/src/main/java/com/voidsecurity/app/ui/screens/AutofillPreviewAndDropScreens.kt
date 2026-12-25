@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.voidsecurity.app.data.MountedVaultUi
 import com.voidsecurity.app.data.VoidSettingsState
 import com.voidsecurity.app.ui.components.StatusPill
 import com.voidsecurity.app.ui.components.VoidAnimatedLogo
@@ -158,7 +159,7 @@ fun AutofillInlinePreviewScreen(onBack: () -> Unit) {
                     .border(1.dp, VoidColors.VioletSoft.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                     .padding(14.dp),
             ) {
-                Text("david@duhruh.com", fontFamily = VoidFonts.Mono, color = VoidColors.ObsidianTextPrimary)
+                Text("alex@example.com", fontFamily = VoidFonts.Mono, color = VoidColors.ObsidianTextPrimary)
             }
             Spacer(Modifier.height(10.dp))
             Box(
@@ -190,7 +191,7 @@ fun AutofillInlinePreviewScreen(onBack: () -> Unit) {
             VoidAnimatedLogo(size = 28.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text("Void · github.com", style = MaterialTheme.typography.labelLarge, color = VoidColors.ObsidianTextPrimary)
-                Text("david@duhruh.com · age PIV", fontFamily = VoidFonts.Mono, fontSize = 11.sp, color = VoidColors.CyanHorizon)
+                Text("alex@example.com · age PIV", fontFamily = VoidFonts.Mono, fontSize = 11.sp, color = VoidColors.CyanHorizon)
             }
             StatusPill("Tap YubiKey", VoidColors.TealCaustic, VoidColors.TealCaustic.copy(alpha = 0.14f))
         }
@@ -206,9 +207,14 @@ fun AutofillInlinePreviewScreen(onBack: () -> Unit) {
 fun SettingsScreen(
     settings: VoidSettingsState,
     themeMode: VoidThemeMode,
+    mountedVaults: List<MountedVaultUi> = emptyList(),
+    hardwareSshPublicKey: String = "",
     onBack: () -> Unit,
     onUpdateSettings: (VoidSettingsState) -> Unit,
     onCycleTheme: () -> Unit,
+    onAddVault: () -> Unit = {},
+    onRemoveVault: (String) -> Unit = {},
+    onCopySshKey: () -> Unit = {},
 ) {
     val tokens = LocalVoidTokens.current
     Column(
@@ -268,6 +274,69 @@ fun SettingsScreen(
                 }
                 OutlinedButton(onClick = onCycleTheme, shape = RoundedCornerShape(12.dp)) {
                     Text(themeMode.name)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SettingCard("Vaults (${mountedVaults.size})") {
+            if (mountedVaults.isEmpty()) {
+                Text(
+                    "No vaults connected yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSoft,
+                )
+            } else {
+                mountedVaults.forEach { vault ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(vault.alias, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${vault.kind.label} · ${vault.remoteUrl.ifBlank { "Local only" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textFaint,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onRemoveVault(vault.id) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Remove", color = VoidColors.AlertRose, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onAddVault,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("+ Add Vault")
+            }
+        }
+
+        if (hardwareSshPublicKey.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            SettingCard("Hardware SSH Public Key") {
+                Text(
+                    hardwareSshPublicKey,
+                    fontFamily = VoidFonts.Mono,
+                    fontSize = 10.sp,
+                    color = VoidColors.CyanHorizon,
+                    maxLines = 3,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onCopySshKey,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Copy Public SSH Key")
                 }
             }
         }

@@ -1,8 +1,14 @@
 package com.voidsecurity.app
 
+import com.voidsecurity.app.data.AppScreen
+import com.voidsecurity.app.data.PersistedVaultConfig
+import com.voidsecurity.app.data.VaultConfigStore
+import com.voidsecurity.app.data.VaultKindUi
+import com.voidsecurity.app.data.resolveInitialScreen
 import com.voidsecurity.app.security.VolatileSecretCache
 import com.voidsecurity.app.ui.components.MarkdownBlock
 import com.voidsecurity.app.ui.components.parseSafeMarkdown
+import com.voidsecurity.core.hardware.AppletKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,5 +46,46 @@ class AppLogicTest {
         cache.wipeAll()
         assertEquals(0, cache.size())
         assertNull(cache.get("entry-2", nowMs = 50_500L))
+    }
+
+    @Test
+    fun resolveInitialScreenAlwaysShowsOnboardingWithoutVaultsInRelease() {
+        assertEquals(
+            AppScreen.ONBOARDING,
+            resolveInitialScreen(hasVaults = false, isDebugBuild = false, demoScreen = null),
+        )
+        // Release builds must ignore EXTRA_DEMO_SCREEN and never load sample data.
+        assertEquals(
+            AppScreen.ONBOARDING,
+            resolveInitialScreen(hasVaults = false, isDebugBuild = false, demoScreen = "vault-home"),
+        )
+        assertEquals(
+            AppScreen.VAULT_HOME,
+            resolveInitialScreen(hasVaults = true, isDebugBuild = false, demoScreen = "git-onboarding"),
+        )
+        assertEquals(
+            AppScreen.SECRET_DETAIL,
+            resolveInitialScreen(hasVaults = false, isDebugBuild = true, demoScreen = "secret-detail"),
+        )
+    }
+
+    @Test
+    fun vaultConfigStoreRoundTripsPersistedVaultConfigs() {
+        val original = listOf(
+            PersistedVaultConfig(
+                id = "v-12345678",
+                alias = "Personal",
+                kind = VaultKindUi.VOID_NATIVE,
+                localPath = "/files/vaults/v-12345678",
+                remoteUrl = "git@github.com:example/vault.git",
+                useYubiKey = true,
+                yubiKeyApplet = AppletKind.PIV,
+                yubiKeySlot = 0x82,
+                publicRecipients = listOf("age1pq1example"),
+            ),
+        )
+        val encoded = VaultConfigStore.encodeVaultList(original)
+        val decoded = VaultConfigStore.decodeVaultList(encoded)
+        assertEquals(original, decoded)
     }
 }

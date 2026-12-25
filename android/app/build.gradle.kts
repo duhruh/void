@@ -32,6 +32,11 @@ android {
         targetSdk = 35
         versionCode = providers.gradleProperty("VOID_VERSION_CODE").map(String::toInt).orElse(1).get()
         versionName = providers.gradleProperty("VOID_VERSION_NAME").orElse("1.0.0").get()
+        buildConfigField(
+            "String",
+            "VOID_GITHUB_CLIENT_ID",
+            "\"${providers.environmentVariable("VOID_GITHUB_CLIENT_ID").orElse("").get()}\"",
+        )
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

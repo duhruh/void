@@ -237,11 +237,11 @@ mod tests {
     #[test]
     fn parses_otpauth_uri() {
         let params = parse_totp_uri(
-            "otpauth://totp/GitHub:david%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=6&period=30",
+            "otpauth://totp/GitHub:alex%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=6&period=30",
         )
         .unwrap();
         assert_eq!(params.issuer.as_deref(), Some("GitHub"));
-        assert_eq!(params.account.as_deref(), Some("david@example.com"));
+        assert_eq!(params.account.as_deref(), Some("alex@example.com"));
         assert_eq!(params.algorithm, TotpAlgorithm::Sha256);
         assert_eq!(params.digits, 6);
         assert_eq!(params.period, 30);
