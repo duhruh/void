@@ -1,3 +1,5 @@
+import type { BrokerIntentSummary } from '../core/ai/types';
+
 export interface CallerParentInfo {
   pid: number;
   processName?: string;
@@ -77,10 +79,10 @@ export interface AgentConsentPromptPayload {
 }
 
 export type GatekeeperPromptRequest =
-  | { id: string; mode: 'legacy-pin'; caller?: CallerAttribution; payload: LegacyPinPromptPayload; timeoutMs?: number }
-  | { id: string; mode: 'age-plugin'; caller?: CallerAttribution; payload: AgePluginPromptPayload; timeoutMs?: number }
-  | { id: string; mode: 'biometric'; caller?: CallerAttribution; payload: BiometricPromptPayload; timeoutMs?: number }
-  | { id: string; mode: 'agent-consent'; caller?: CallerAttribution; payload: AgentConsentPromptPayload; timeoutMs?: number };
+  | { id: string; mode: 'legacy-pin'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: LegacyPinPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'age-plugin'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: AgePluginPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'biometric'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: BiometricPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'agent-consent'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: AgentConsentPromptPayload; timeoutMs?: number };
 
 export interface GatekeeperPromptResponse {
   id?: string;
