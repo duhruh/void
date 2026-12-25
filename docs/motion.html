@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Void Motion Library Reference</title>
-  <meta name="description" content="Void Singularity Motion Library — animation primitives, speed presets, and design tokens." />
+  <title>Void Brand &amp; Motion System</title>
+  <meta name="description" content="Void Brand & Motion System — canonical Silver Core Mist & Orbital Geometry marks, Option 2 Slash Lockups, spacing guidelines, animations, and design tokens." />
   <link rel="icon" href="favicon.ico?v=3" sizes="48x48" />
   <link rel="icon" href="assets/favicon.svg?v=3" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=3" />
@@ -231,10 +231,117 @@
       accent-color: #7C3AED;
     }
 
+    /* ==================== ORBITAL ECOSYSTEM ANIMATIONS (SYNCED TO --dur-mult) ==================== */
+    @keyframes orb-ring-breathe {
+      0%, 100% { stroke-opacity: 0.34; }
+      50%      { stroke-opacity: 0.72; }
+    }
+    @keyframes orb-mist-breathe {
+      0%, 100% { transform: scale(0.95); }
+      50%      { transform: scale(1.04); }
+    }
+    @keyframes orb-vtx-flash {
+      0%, 72%, 100% { opacity: 0.42; transform: scale(0.88); }
+      18%           { opacity: 1; transform: scale(1.38); }
+    }
+    @keyframes orb-pin-beat {
+      0%, 65%, 100% { opacity: 0.42; transform: scale(0.9); }
+      16%           { opacity: 1; transform: scale(1.28); }
+    }
+    @keyframes orb-pin-unlock {
+      0%, 62% { transform: scale(0.96); opacity: 0; }
+      72%     { opacity: 0.74; }
+      100%    { transform: scale(1.36); opacity: 0; }
+    }
+    @keyframes orb-ripple {
+      0%   { opacity: 0.18; transform: scale(0.96); }
+      45%  { opacity: 1; transform: scale(1.03); }
+      100% { opacity: 0.18; transform: scale(1.08); }
+    }
+    @keyframes orb-cli-l {
+      0%, 100% { transform: translateX(0); opacity: 0.72; }
+      45%      { transform: translateX(-3px); opacity: 1; }
+    }
+    @keyframes orb-cli-r {
+      0%, 100% { transform: translateX(0); opacity: 0.72; }
+      45%      { transform: translateX(3px); opacity: 1; }
+    }
+    @keyframes orb-origin-pulse {
+      0%, 100% { opacity: 0.72; transform: scale(0.94); }
+      50%      { opacity: 1; transform: scale(1.24); }
+    }
+    @keyframes orb-origin-ring {
+      0%, 100% { stroke-opacity: 0.65; }
+      50%      { stroke-opacity: 1; }
+    }
+    @keyframes orb-sync-wave {
+      0%, 100% { opacity: 0.25; }
+      30%      { opacity: 1; }
+      60%      { opacity: 0.25; }
+    }
+    @keyframes orb-flash-burst {
+      0%   { transform: scale(0.86); opacity: 0.9; }
+      100% { transform: scale(1.62); opacity: 0; }
+    }
+
+    .orb-ring-wipe { animation: orb-ring-breathe calc(3.8s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-mist      { transform-origin: 64px 64px; animation: orb-mist-breathe calc(3.8s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-vtx       { transform-box: fill-box; transform-origin: center; animation: orb-vtx-flash calc(2.4s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-vtx-1     { animation-delay: 0s; }
+    .orb-vtx-2     { animation-delay: calc(0.4s * var(--dur-mult)); }
+    .orb-vtx-3     { animation-delay: calc(0.8s * var(--dur-mult)); }
+    .orb-vtx-4     { animation-delay: calc(1.2s * var(--dur-mult)); }
+    .orb-vtx-5     { animation-delay: calc(1.6s * var(--dur-mult)); }
+    .orb-vtx-6     { animation-delay: calc(2.0s * var(--dur-mult)); }
+    .orb-pin       { transform-box: fill-box; transform-origin: center; animation: orb-pin-beat calc(2.4s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-pin-1     { animation-delay: 0s; }
+    .orb-pin-2     { animation-delay: calc(0.42s * var(--dur-mult)); }
+    .orb-pin-3     { animation-delay: calc(0.84s * var(--dur-mult)); }
+    .orb-pin-exh   { transform-origin: 64px 64px; animation: orb-pin-unlock calc(2.4s * var(--dur-mult)) ease-out infinite; }
+    .orb-drop-1    { transform-origin: 64px 64px; animation: orb-ripple calc(2.1s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-drop-2    { transform-origin: 64px 64px; animation: orb-ripple calc(2.1s * var(--dur-mult)) ease-in-out infinite calc(0.55s * var(--dur-mult)); }
+    .orb-cli-l     { animation: orb-cli-l calc(1.9s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-cli-r     { animation: orb-cli-r calc(1.9s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-origin-e  { animation: orb-origin-ring calc(3.2s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-origin-b  { transform-box: fill-box; transform-origin: center; animation: orb-origin-pulse calc(1.6s * var(--dur-mult)) ease-in-out infinite; }
+    .orb-brk-sats  { transform-origin: 64px 64px; animation: spin-cw calc(8.4s * var(--dur-mult)) linear infinite; }
+    .orb-brk-track { transform-origin: 64px 64px; animation: spin-ccw calc(14s * var(--dur-mult)) linear infinite; }
+    .orb-rel-w1    { animation: orb-sync-wave calc(2.2s * var(--dur-mult)) ease-in-out infinite 0s; }
+    .orb-rel-w2    { animation: orb-sync-wave calc(2.2s * var(--dur-mult)) ease-in-out infinite calc(0.22s * var(--dur-mult)); }
+    .orb-rel-e1    { animation: orb-sync-wave calc(2.2s * var(--dur-mult)) ease-in-out infinite calc(1.1s * var(--dur-mult)); }
+    .orb-rel-e2    { animation: orb-sync-wave calc(2.2s * var(--dur-mult)) ease-in-out infinite calc(1.32s * var(--dur-mult)); }
+    .orb-burst-fx  { transform-origin: 64px 64px; animation: orb-flash-burst 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+    /* Spacing Guide Overlay */
+    .guide-zone {
+      border: 1px dashed rgba(56, 189, 248, 0.55);
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .guide-gap {
+      background: repeating-linear-gradient(
+        -45deg,
+        rgba(245, 158, 11, 0.16),
+        rgba(245, 158, 11, 0.16) 4px,
+        transparent 4px,
+        transparent 8px
+      );
+      border-inline: 1px dashed rgba(245, 158, 11, 0.72);
+    }
+    .show-guides .guide-only { opacity: 1 !important; }
+    .guide-only { opacity: 0; transition: opacity 180ms ease; pointer-events: none; }
+
+    .android-squircle { border-radius: 30%; }
+    .android-rounded  { border-radius: 22%; }
+    .android-circle   { border-radius: 9999px; }
+
     @media (prefers-reduced-motion: reduce) {
       .ul-mist, .at-mist, .gp-wave, .gp-horizon, .gp-mist,
       .sp-ring, .sp-mist, .sp-exhale, .sp-shimmer,
-      .dp-cw, .dp-ccw, .dp-mist {
+      .dp-cw, .dp-ccw, .dp-mist,
+      .orb-ring-wipe, .orb-mist, .orb-vtx, .orb-pin, .orb-pin-exh,
+      .orb-drop-1, .orb-drop-2, .orb-cli-l, .orb-cli-r,
+      .orb-origin-e, .orb-origin-b, .orb-brk-sats, .orb-brk-track,
+      .orb-rel-w1, .orb-rel-w2, .orb-rel-e1, .orb-rel-e2, .orb-burst-fx {
         animation: none !important;
       }
     }
@@ -278,12 +385,19 @@
               <circle cx="89" cy="44" r="22" fill="none" stroke="url(#hdr-tide)" stroke-width="4.2" />
             </svg>
             <span class="h-4 w-px" style="background: var(--border-hair);"></span>
-            <span class="text-xs font-medium tracking-wide" style="color: var(--text-muted);">Motion</span>
+            <span class="text-xs font-medium tracking-wide" style="color: var(--text-muted);">Brand &amp; Motion</span>
           </a>
-          <nav class="hidden md:flex items-center gap-4 ml-3 text-xs" style="color: var(--text-muted);">
-            <a href="./index.html" class="hover:opacity-100 opacity-75 transition-opacity" style="color: var(--text-main);">Overview</a>
-            <a href="./docs.html" class="hover:opacity-100 opacity-75 transition-opacity" style="color: var(--text-main);">Docs</a>
-            <a href="./drop.html" class="hover:opacity-100 opacity-75 transition-opacity" style="color: var(--text-main);">Void Drop</a>
+          <nav class="hidden lg:flex items-center gap-4 ml-3 text-xs" style="color: var(--text-muted);">
+            <a href="#ecosystem" class="hover:opacity-100 opacity-80 transition-opacity" style="color: var(--text-main);">Ecosystem</a>
+            <a href="#lockups" class="hover:opacity-100 opacity-80 transition-opacity" style="color: var(--text-main);">Lockups</a>
+            <a href="#sizing" class="hover:opacity-100 opacity-80 transition-opacity" style="color: var(--text-main);">Sizing &amp; Rules</a>
+            <a href="#primitives" class="hover:opacity-100 opacity-80 transition-opacity" style="color: var(--text-main);">Primitives</a>
+            <a href="#tokens" class="hover:opacity-100 opacity-80 transition-opacity" style="color: var(--text-main);">Tokens</a>
+            <span class="h-3.5 w-px" style="background: var(--border-hair);"></span>
+            <a href="./index.html" class="hover:opacity-100 opacity-65 transition-opacity" style="color: var(--text-main);">Home</a>
+            <a href="./docs.html" class="hover:opacity-100 opacity-65 transition-opacity" style="color: var(--text-main);">Docs</a>
+            <a href="./drop.html" class="hover:opacity-100 opacity-65 transition-opacity" style="color: var(--text-main);">Drop</a>
+            <a href="./android.html" class="hover:opacity-100 opacity-65 transition-opacity" style="color: var(--text-main);">Android</a>
           </nav>
         </div>
 
@@ -301,17 +415,175 @@
     <!-- Main Content -->
     <main class="relative z-10 max-w-[1200px] mx-auto px-4 sm:px-6 pt-12 pb-24 space-y-12">
       <!-- Intro -->
-      <section class="max-w-2xl space-y-3">
+      <section class="max-w-3xl space-y-3">
         <div class="text-xs font-mono uppercase tracking-[0.14em]" style="color: var(--text-muted);">
-          RFC 0002 Section 5.4 Reference
+          Official Branding Guideline &amp; Living Motion System
         </div>
         <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight" style="color: var(--text-main);">
-          Void Singularity Motion Library
+          Void Brand &amp; Motion System
         </h1>
         <p class="text-sm sm:text-base leading-relaxed" style="color: var(--text-soft);">
-          All 7 approved motion primitives preserved together in one reference showcase so they can later be extracted into a shareable React component package (<code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidSingularity /&gt;</code> and <code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidLockup /&gt;</code>). Every primitive respects <code class="font-mono text-xs">prefers-reduced-motion: reduce</code> and keeps green off the black-hole mark.
+          The canonical source of truth for Void&rsquo;s <strong>Silver Core Mist <span class="font-mono">[◉]</span></strong> flagship mark, <strong>Orbital Geometry</strong> sub-brand icons, <strong>Option 2 Slash Lockups</strong> (<code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">[Orbital-◉] VOID / SUB</code>), spacing rules, size tiers, and live animation primitives (<code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidProductMark /&gt;</code>, <code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidLockup /&gt;</code>, and <code class="font-mono text-xs px-1.5 py-0.5 rounded" style="background: var(--bg-pill);">&lt;VoidSingularity /&gt;</code>).
         </p>
       </section>
+
+      <!-- SECTION 1: ORBITAL ECOSYSTEM & MOTION GALLERY -->
+      <section id="ecosystem" aria-label="Product Ecosystem and Orbital Motion Gallery" class="space-y-5 scroll-mt-20">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="space-y-1">
+            <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">01 · Product Ecosystem</div>
+            <h2 class="text-xl sm:text-2xl font-semibold tracking-tight" style="color: var(--text-main);">Orbital Marks &amp; Signature Animations</h2>
+            <p class="text-xs sm:text-sm max-w-2xl" style="color: var(--text-soft);">
+              Every sub-brand preserves the untouched Silver Core Mist center (<code class="font-mono text-xs">r=34</code> ring) and adds distinct orbital geometry with its own spectral palette, cadence, and wipe/flash signature.
+            </p>
+          </div>
+          <div class="flex items-center gap-1 p-1 rounded-lg border" style="background: var(--bg-card); border-color: var(--border-hair);" role="group" aria-label="Mark color mode">
+            <button type="button" data-eco-mode="color" class="eco-mode-btn ctrl-btn active text-xs font-medium px-3 py-1 rounded-md cursor-pointer">Spectral Color</button>
+            <button type="button" data-eco-mode="mono" class="eco-mode-btn ctrl-btn text-xs font-medium px-3 py-1 rounded-md cursor-pointer">Monochrome</button>
+          </div>
+        </div>
+
+        <div id="eco-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"></div>
+      </section>
+
+      <!-- SECTION 2: LOCKUP SYSTEM & SPACING BLUEPRINT -->
+      <section id="lockups" aria-label="Lockup System and Spacing Blueprint" class="space-y-5 scroll-mt-20">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="space-y-1">
+            <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">02 · Lockup Construction</div>
+            <h2 class="text-xl sm:text-2xl font-semibold tracking-tight" style="color: var(--text-main);">Option 2 Slash Lockups &amp; Spacing Rules</h2>
+            <p class="text-xs sm:text-sm max-w-2xl" style="color: var(--text-soft);">
+              Integrated <code class="font-mono text-xs">V[◉]ID</code> is reserved strictly for flagship Void. All companion tools, crates, extensions, and platform repos use the unclipped Option 2 Slash Lockup (<code class="font-mono text-xs">[Orbital-◉] VOID / SUB</code>) with open slash separation — never boxed pills above badge rows.
+            </p>
+          </div>
+          <button id="btn-toggle-guides" type="button" class="ctrl-btn text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer shrink-0">Show Spacing Guides</button>
+        </div>
+
+        <!-- Spacing Blueprint Card -->
+        <div id="blueprint-card" class="motion-card rounded-2xl p-5 sm:p-6 space-y-5">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- Flagship Blueprint -->
+            <div class="stage-box rounded-xl p-6 flex flex-col items-center justify-center gap-4 min-h-[184px] relative">
+              <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">Flagship Only · Integrated V[◉]ID</div>
+              <div class="relative inline-flex items-center justify-center p-4">
+                <div class="guide-only guide-zone absolute inset-0 rounded-lg"></div>
+                <svg viewBox="0 0 202 88" width="212" height="92" class="block shrink-0" role="img" aria-label="Flagship V[O]ID lockup">
+                  <defs>
+                    <linearGradient id="bp-flag-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#7C3AED" />
+                      <stop offset="30%" stop-color="#B599FF" />
+                      <stop offset="55%" stop-color="#38BDF8" />
+                      <stop offset="100%" stop-color="#3CD3C1" />
+                    </linearGradient>
+                    <radialGradient id="bp-flag-silver" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                      <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.7" />
+                      <stop offset="58%" stop-color="#64748B" stop-opacity="0.34" />
+                      <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+                    </radialGradient>
+                  </defs>
+                  <g fill="none" stroke="url(#bp-flag-tide)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
+                    <path d="M 127.8 24 L 127.8 64" />
+                    <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
+                  </g>
+                  <circle cx="89" cy="44" r="20.6" fill="#040309" />
+                  <circle cx="89" cy="44" r="16.2" fill="url(#bp-flag-silver)" />
+                  <circle cx="89" cy="44" r="22" fill="none" stroke="url(#bp-flag-tide)" stroke-width="3.6" />
+                </svg>
+                <span class="guide-only absolute -top-2.5 right-2 text-[11px] font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/40">0.25× clear space</span>
+              </div>
+              <div class="text-xs font-mono" style="color: var(--text-muted);">viewBox 202×88 · 1.10× ratio · pure [◉] only</div>
+            </div>
+
+            <!-- Sub-Brand Option 2 Blueprint -->
+            <div class="stage-box rounded-xl p-6 flex flex-col items-center justify-center gap-4 min-h-[184px] relative">
+              <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">Sub-Brands &amp; Platforms · Option 2 Slash</div>
+              <div class="relative inline-flex items-center justify-center p-4">
+                <div class="guide-only guide-zone absolute inset-0 rounded-lg"></div>
+                <div id="blueprint-slash-demo" class="inline-flex items-center"></div>
+                <span class="guide-only absolute -bottom-7 left-1/2 -translate-x-1/2 text-xs font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 whitespace-nowrap">0.36× gap · viewBox 72 19 166 50 (unclipped D)</span>
+              </div>
+              <div class="text-xs font-mono pt-4" style="color: var(--text-muted);">[Orbital-◉] + VOID + / + uppercase qualifier</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t" style="border-color: var(--border-hair); color: var(--text-soft);">
+            <div><strong style="color: var(--text-main);">Outer Clear Space:</strong> Minimum <code class="font-mono">0.25×</code> mark diameter on every side.</div>
+            <div><strong style="color: var(--text-main);">Internal Rhythm:</strong> <code class="font-mono">0.36×</code> mark height between symbol, <code class="font-mono">VOID</code>, <code class="font-mono">/</code>, and qualifier.</div>
+            <div><strong style="color: var(--text-main);">No Box Stacking:</strong> Keep the open <code class="font-mono">/</code> slash on READMEs so badges sit cleanly below.</div>
+          </div>
+        </div>
+
+        <!-- 9-Card Canonical Lockups Grid -->
+        <div id="lockup-gallery" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      </section>
+
+      <!-- SECTION 3: SIZE TIERS, ADAPTIVE ICONS & USAGE RULES -->
+      <section id="sizing" aria-label="Size Tiers, Adaptive Icons, and Do/Don't Rules" class="space-y-5 scroll-mt-20">
+        <div class="space-y-1">
+          <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">03 · Sizing &amp; Usage Rules</div>
+          <h2 class="text-xl sm:text-2xl font-semibold tracking-tight" style="color: var(--text-main);">Size Tiers, Android Safe Zone &amp; Guardrails</h2>
+          <p class="text-xs sm:text-sm max-w-2xl" style="color: var(--text-soft);">
+            At <code class="font-mono text-xs">&lt;= 24px</code>, <code class="font-mono text-xs">&lt;VoidProductMark /&gt;</code> automatically drops SVG Gaussian blur and boosts stroke weights so orbital geometry remains razor-sharp in browser toolbars, system trays, and favicons.
+          </p>
+        </div>
+
+        <!-- Interactive Size Ladder -->
+        <div class="motion-card rounded-2xl p-5 sm:p-6 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span class="text-sm font-semibold" style="color: var(--text-main);">Live Size &amp; Stroke Density Matrix</span>
+            <div class="flex flex-wrap items-center gap-1.5" id="size-product-picker" role="group" aria-label="Select product for size ladder"></div>
+          </div>
+          <div id="size-ladder" class="stage-box rounded-xl p-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 items-end text-center"></div>
+        </div>
+
+        <!-- Android Adaptive Icons + Do / Don't -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <!-- Android Safe Zone -->
+          <div class="motion-card rounded-2xl p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-semibold" style="color: var(--text-main);">Android Adaptive Icon Safe Zone</h3>
+                <p class="text-xs" style="color: var(--text-muted);">Tier 1 rule: flagship pure Silver Core Mist [◉] scaled inside 66/108dp.</p>
+              </div>
+              <span class="font-mono text-xs px-2 py-0.5 rounded-full border" style="background: var(--bg-pill); border-color: var(--border-hair); color: var(--text-soft);">void-android</span>
+            </div>
+            <div id="android-safe-zone" class="stage-box rounded-xl p-6 grid grid-cols-2 sm:grid-cols-4 gap-4 text-center"></div>
+          </div>
+
+          <!-- Do / Don't Rules -->
+          <div class="motion-card rounded-2xl p-5 space-y-4">
+            <h3 class="text-sm font-semibold" style="color: var(--text-main);">Brand Do &amp; Don&rsquo;t Rules</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div class="rounded-xl p-3 border" style="background: rgba(16, 185, 129, 0.08); border-color: rgba(16, 185, 129, 0.3);">
+                <div class="font-semibold text-emerald-400 mb-1.5">DO</div>
+                <ul class="space-y-1.5" style="color: var(--text-soft);">
+                  <li>• Keep flagship <code class="font-mono">V[◉]ID</code> strictly for main Void.</li>
+                  <li>• Use Option 2 Slash Lockups for every sub-brand.</li>
+                  <li>• Use compact mode (<code class="font-mono">size &lt;= 24</code>) for trays/toolbars.</li>
+                  <li>• Respect <code class="font-mono">prefers-reduced-motion</code> globally.</li>
+                </ul>
+              </div>
+              <div class="rounded-xl p-3 border" style="background: rgba(244, 63, 94, 0.08); border-color: rgba(244, 63, 94, 0.3);">
+                <div class="font-semibold text-rose-400 mb-1.5">DON&rsquo;T</div>
+                <ul class="space-y-1.5" style="color: var(--text-soft);">
+                  <li>• Never reuse the retired v1 padlock shield.</li>
+                  <li>• Never put orbital markers inside <code class="font-mono">V[◉]ID</code>.</li>
+                  <li>• Never spin the entire black-hole mark mechanically.</li>
+                  <li>• Never place boxed pills directly above badge rows.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: CORE MOTION PRIMITIVES -->
+      <div id="primitives" class="space-y-1 pt-2 scroll-mt-20">
+        <div class="text-xs font-mono uppercase tracking-[0.12em]" style="color: var(--text-muted);">04 · Core Motion Primitives</div>
+        <h2 class="text-xl sm:text-2xl font-semibold tracking-tight" style="color: var(--text-main);">Semantic State &amp; Progress Loaders</h2>
+      </div>
 
       <!-- 1. Featured Full-Width Card: unified-lockup -->
       <section aria-label="Unified Lockup Primitive">
@@ -880,11 +1152,12 @@
       </section>
 
       <!-- Library Reference & Exportable Tokens -->
-      <section aria-label="Library Reference and Design Tokens" class="space-y-5">
+      <section id="tokens" aria-label="Library Reference and Design Tokens" class="space-y-5 scroll-mt-20">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
+            <div class="text-xs font-mono uppercase tracking-[0.12em] mb-1" style="color: var(--text-muted);">05 · Tokens &amp; Contract</div>
             <h2 class="text-xl font-semibold tracking-tight" style="color: var(--text-main);">Shareable Library Reference &amp; Tokens</h2>
-            <p class="text-xs sm:text-sm mt-1" style="color: var(--text-soft);">Exact palette stops, geometry constants, and TypeScript component contract from RFC 0002.</p>
+            <p class="text-xs sm:text-sm mt-1" style="color: var(--text-soft);">Exact palette stops, orbital animation specs, lockup spacing rules, and TypeScript component contract.</p>
           </div>
           <button id="btn-copy-tokens" type="button" class="copy-btn text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer shrink-0">Copy Tokens JSON</button>
         </div>
@@ -956,11 +1229,22 @@ export interface VoidSingularityProps {
 
 export interface VoidLockupProps {
   variant?: 'integrated' | 'horizontal';
+  product?: VoidProductId; // Option 2 Slash: [Orbital-◉] VOID / SUB
   animated?: boolean;
   adaptive?: boolean;
   active?: boolean;
   ratio?: number; // default: 1.10
   height?: number;
+}
+
+export interface VoidProductMarkProps {
+  product: VoidProductId;
+  size?: number; // auto compact mode <= 24px
+  animated?: boolean;
+  speed?: VoidMotionSpeed;
+  isDarkMode?: boolean;
+  mono?: boolean;
+  label?: string;
 }</code></pre>
           </div>
         </div>
@@ -1034,6 +1318,7 @@ export interface VoidLockupProps {
       document.body.classList.toggle('mode-light', !isDark);
       btnTheme.textContent = isDark ? 'Light' : 'Dark';
       applyPalette();
+      renderBrandSystem();
     });
 
     /* ==================== CLIPBOARD HELPERS (WORKS OVER file://) ==================== */
@@ -1119,11 +1404,257 @@ export interface VoidLockupProps {
         { id: 'standing-wave', component: 'VoidSingularity', role: 'Bidirectional Void Drop P2P and git/jj sync beacons', spin: false },
         { id: 'horizon-progress', component: 'VoidSingularity', role: 'Determinate 0..100% progress with Gravitational Lock completion', fillMs: 2600, finishMs: 850, settleMs: 2000 },
       ],
+      brandRules: {
+        lockupSystem: 'Option 2 Slash ([Orbital-◉] VOID / SUB) for sub-brands; integrated V[◉]ID strictly for flagship Void',
+        clearSpaceRatio: 0.25,
+        lockupGapRatio: 0.36,
+        wordmarkLettersViewBox: '72 19 166 50',
+        compactBreakpointPx: 24,
+        androidSafeZone: '66/108dp',
+        sizeTiers: [16, 24, 32, 48, 64, 128],
+      },
+      products: [
+        { id: 'void', name: 'Void', sublabel: '', techId: 'void', animation: 'aurora-sweep', cycleSeconds: 3.8, accentDark: '#B599FF', accentLight: '#7C3AED' },
+        { id: 'void-android', name: 'Void Android', sublabel: 'ANDROID', techId: 'void-android', animation: 'aurora-sweep', cycleSeconds: 3.8, accentDark: '#4ADE80', accentLight: '#15803D' },
+        { id: 'void-core', name: 'Void Core', sublabel: 'CORE', techId: 'void-core', animation: 'vertex-cascade', cycleSeconds: 2.4, accentDark: '#FB923C', accentLight: '#C2410C' },
+        { id: 'void-pinentry', name: 'Void Pinentry', sublabel: 'PINENTRY', techId: 'pinentry-void', animation: 'pin-sequence', cycleSeconds: 2.4, accentDark: '#F59E0B', accentLight: '#B45309' },
+        { id: 'void-drop', name: 'Void Drop', sublabel: 'DROP', techId: 'void-drop', animation: 'gravity-ripple', cycleSeconds: 2.1, accentDark: '#3CD3C1', accentLight: '#0F766E' },
+        { id: 'void-cli', name: 'Void CLI', sublabel: 'CLI', techId: 'void-cli', animation: 'terminal-pulse', cycleSeconds: 1.9, accentDark: '#4ADE80', accentLight: '#15803D' },
+        { id: 'void-origin-bridge', name: 'Void Origin Bridge', sublabel: 'ORIGIN BRIDGE', techId: 'void-origin-bridge', animation: 'perimeter-sweep', cycleSeconds: 3.2, accentDark: '#FB7185', accentLight: '#E11D48' },
+        { id: 'void-broker', name: 'Void Broker', sublabel: 'BROKER', techId: 'void-mcp', animation: 'zero-exposure-orbit', cycleSeconds: 4.2, accentDark: '#F472B6', accentLight: '#BE185D' },
+        { id: 'void-relay', name: 'Void Relay', sublabel: 'RELAY', techId: 'void-relay', animation: 'sync-wave', cycleSeconds: 2.2, accentDark: '#38BDF8', accentLight: '#0284C7' },
+      ],
     };
 
     document.getElementById('btn-copy-tokens').addEventListener('click', (e) => {
       copyText(JSON.stringify(VOID_MOTION_TOKENS, null, 2), e.currentTarget, 'Copied JSON');
     });
+
+    /* ==================== BRAND ECOSYSTEM & LOCKUP GALLERY ==================== */
+    let ecoUid = 0;
+    const nextEcoId = (p) => `${p}-${++ecoUid}`;
+    let ecoMono = false;
+    let showGuides = false;
+    let selectedSizeProduct = 'void-pinentry';
+
+    const ECO_PRODUCTS = [
+      { id: 'void', name: 'Void', sublabel: '', techId: 'void', tier: 'Tier 1 · Flagship', usesFlagship: true, role: 'Desktop Vault (Win/Mac/Linux)', geom: 'Pure Silver Core Mist [◉]', anim: 'Aurora Sweep', cycle: '3.8s', dark: { ring: ['#7C3AED','#B599FF','#38BDF8','#3CD3C1'], caustic: ['#E0D4FF','#F0F9FF','#99F6E4'], accent: '#B599FF', flash: '#E0F2FE', abyssEnd: '#38BDF8' }, light: { ring: ['#5B21B6','#7C3AED','#0284C7','#0D9488'], caustic: ['#DDD6FE','#E0F2FE','#CCFBF1'], accent: '#7C3AED', flash: '#DDD6FE', abyssEnd: '#070510' } },
+      { id: 'void-android', name: 'Void Android', sublabel: 'ANDROID', techId: 'void-android', tier: 'Tier 1 · Flagship', usesFlagship: true, role: 'Android Vault (YubiKey NFC & StrongBox)', geom: 'Pure Silver Core Mist [◉]', anim: 'Aurora Sweep', cycle: '3.8s', dark: { ring: ['#7C3AED','#B599FF','#38BDF8','#3CD3C1'], caustic: ['#E0D4FF','#F0F9FF','#99F6E4'], accent: '#4ADE80', flash: '#DCFCE7', abyssEnd: '#38BDF8' }, light: { ring: ['#5B21B6','#7C3AED','#0284C7','#0D9488'], caustic: ['#DDD6FE','#E0F2FE','#CCFBF1'], accent: '#15803D', flash: '#BBF7D0', abyssEnd: '#070510' } },
+      { id: 'void-core', name: 'Void Core', sublabel: 'CORE', techId: 'void-core', tier: 'Tier 3 · Core', usesFlagship: false, role: 'Rust shared engine (age, OpenPGP, UniFFI)', geom: 'Hexagon + 6 vertex nodes', anim: 'Vertex Cascade', cycle: '2.4s', dark: { ring: ['#EA580C','#FB923C','#FDE68A','#B599FF'], caustic: ['#FFEDD5','#FEF3C7','#E0D4FF'], accent: '#FB923C', flash: '#FEF3C7', abyssEnd: '#FB923C' }, light: { ring: ['#9A3412','#EA580C','#D97706','#6D28D9'], caustic: ['#FED7AA','#FDE68A','#DDD6FE'], accent: '#C2410C', flash: '#FFEDD5', abyssEnd: '#070510' } },
+      { id: 'void-pinentry', name: 'Void Pinentry', sublabel: 'PINENTRY', techId: 'pinentry-void', tier: 'Tier 2 · Companion', usesFlagship: false, role: 'Go GPG Assuan bridge for Gatekeeper', geom: '3 PIN satellites on upper arc', anim: 'PIN Sequence', cycle: '2.4s', dark: { ring: ['#D97706','#F59E0B','#FDE047','#B599FF'], caustic: ['#FEF3C7','#FEF9C3','#E0D4FF'], accent: '#F59E0B', flash: '#FEF9C3', abyssEnd: '#F59E0B' }, light: { ring: ['#92400E','#D97706','#CA8A04','#6D28D9'], caustic: ['#FDE68A','#FEF08A','#DDD6FE'], accent: '#B45309', flash: '#FEF3C7', abyssEnd: '#070510' } },
+      { id: 'void-drop', name: 'Void Drop', sublabel: 'DROP', techId: 'void-drop', tier: 'Tier 2 · Companion', usesFlagship: false, role: 'RAM-only E2EE WebRTC file & note drop', geom: '2 top-right gravity-wave arcs', anim: 'Gravity Ripple', cycle: '2.1s', dark: { ring: ['#0D9488','#3CD3C1','#38BDF8','#E0F2FE'], caustic: ['#CCFBF1','#E0F2FE','#FFFFFF'], accent: '#3CD3C1', flash: '#CCFBF1', abyssEnd: '#3CD3C1' }, light: { ring: ['#115E59','#0D9488','#0284C7','#0369A1'], caustic: ['#99F6E4','#BAE6FD','#E0F2FE'], accent: '#0F766E', flash: '#CCFBF1', abyssEnd: '#070510' } },
+      { id: 'void-cli', name: 'Void CLI', sublabel: 'CLI', techId: 'void-cli', tier: 'Tier 2 · Companion', usesFlagship: false, role: 'Unified terminal CLI & .env.void loader', geom: 'Symmetric < > orbital chevrons', anim: 'Terminal Pulse', cycle: '1.9s', dark: { ring: ['#059669','#4ADE80','#38BDF8','#B599FF'], caustic: ['#DCFCE7','#E0F2FE','#E0D4FF'], accent: '#4ADE80', flash: '#DCFCE7', abyssEnd: '#4ADE80' }, light: { ring: ['#065F46','#15803D','#0284C7','#5B21B6'], caustic: ['#BBF7D0','#BAE6FD','#DDD6FE'], accent: '#15803D', flash: '#DCFCE7', abyssEnd: '#070510' } },
+      { id: 'void-origin-bridge', name: 'Void Origin Bridge', sublabel: 'ORIGIN BRIDGE', techId: 'void-origin-bridge', tier: 'Tier 2 · Companion', usesFlagship: false, role: 'Zero-DOM MV3 browser origin bridge', geom: 'Tilted meridian ellipse + beacon', anim: 'Perimeter Sweep', cycle: '3.2s', dark: { ring: ['#E11D48','#FB7185','#B599FF','#38BDF8'], caustic: ['#FFE4E6','#E0D4FF','#E0F2FE'], accent: '#FB7185', flash: '#FFE4E6', abyssEnd: '#FB7185' }, light: { ring: ['#9F1239','#E11D48','#7C3AED','#0284C7'], caustic: ['#FECDD3','#DDD6FE','#BAE6FD'], accent: '#E11D48', flash: '#FFE4E6', abyssEnd: '#070510' } },
+      { id: 'void-broker', name: 'Void Broker', sublabel: 'BROKER', techId: 'void-mcp', tier: 'Tier 2 · Companion', usesFlagship: false, role: 'Zero-exposure void-mcp & void-run broker', geom: 'Dashed orbit + 2 external satellites', anim: 'Zero-Exposure Orbit', cycle: '4.2s', dark: { ring: ['#DB2777','#F472B6','#B599FF','#38BDF8'], caustic: ['#FCE7F3','#E0D4FF','#E0F2FE'], accent: '#F472B6', flash: '#FCE7F3', abyssEnd: '#F472B6' }, light: { ring: ['#9D174D','#DB2777','#7C3AED','#0284C7'], caustic: ['#FBCFE8','#DDD6FE','#BAE6FD'], accent: '#BE185D', flash: '#FCE7F3', abyssEnd: '#070510' } },
+      { id: 'void-relay', name: 'Void Relay', sublabel: 'RELAY', techId: 'void-relay', tier: 'Tier 3 · Infra', usesFlagship: false, role: 'Self-hostable in-memory Drop signaling relay', geom: 'Symmetric east/west signal arcs', anim: 'Sync Wave', cycle: '2.2s', dark: { ring: ['#0284C7','#38BDF8','#99F6E4','#B599FF'], caustic: ['#E0F2FE','#CCFBF1','#E0D4FF'], accent: '#38BDF8', flash: '#E0F2FE', abyssEnd: '#38BDF8' }, light: { ring: ['#075985','#0284C7','#0D9488','#5B21B6'], caustic: ['#BAE6FD','#99F6E4','#DDD6FE'], accent: '#0284C7', flash: '#E0F2FE', abyssEnd: '#070510' } },
+    ];
+
+    function orbitalSvgInner(p, color, flash, bgRing, animated, compact, mono) {
+      const sw = compact ? 1.28 : 1;
+      const fl = mono ? color : flash;
+      switch (p.id) {
+        case 'void-core': {
+          const pts = [[64,10],[110.8,37],[110.8,91],[64,118],[17.2,91],[17.2,37]];
+          return `<g><polygon points="64,10 110.8,37 110.8,91 64,118 17.2,91 17.2,37" fill="none" stroke="${color}" stroke-width="${(3.2*sw).toFixed(1)}" stroke-linejoin="round" opacity="0.9"/>${pts.map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="${compact?4.8:4.1}" fill="${i===0&&!mono?fl:color}" class="${animated?`orb-vtx orb-vtx-${i+1}`:''}"/>`).join('')}</g>`;
+        }
+        case 'void-pinentry':
+          return `<g>${animated&&!compact?`<circle cx="64" cy="64" r="40" fill="none" stroke="${fl}" stroke-width="2.4" class="orb-pin-exh"/>`:''}<path d="M22,42 A47,47 0 0,1 106,42" fill="none" stroke="${color}" stroke-width="${(2.6*sw).toFixed(1)}" stroke-dasharray="4 5" stroke-linecap="round" opacity="0.72"/><circle cx="28.6" cy="28.6" r="${compact?7.2:6.2}" fill="${color}" stroke="${bgRing}" stroke-width="2.2" class="${animated?'orb-pin orb-pin-1':''}"/><circle cx="64" cy="14" r="${compact?7.2:6.2}" fill="${color}" stroke="${bgRing}" stroke-width="2.2" class="${animated?'orb-pin orb-pin-2':''}"/><circle cx="99.4" cy="28.6" r="${compact?7.2:6.2}" fill="${color}" stroke="${bgRing}" stroke-width="2.2" class="${animated?'orb-pin orb-pin-3':''}"/></g>`;
+        case 'void-drop':
+          return `<g><path d="M64,15 A49,49 0 0,1 113,64" fill="none" stroke="${color}" stroke-width="${(4*sw).toFixed(1)}" stroke-linecap="round" class="${animated?'orb-drop-1':''}"/><path d="M70,7 A58,58 0 0,1 121,58" fill="none" stroke="${fl}" stroke-width="${(3.6*sw).toFixed(1)}" stroke-linecap="round" opacity="0.72" class="${animated?'orb-drop-2':''}"/></g>`;
+        case 'void-cli':
+          return `<g><path d="M22,44 L10,64 L22,84" fill="none" stroke="${color}" stroke-width="${(5*sw).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" class="${animated?'orb-cli-l':''}"/><path d="M106,44 L118,64 L106,84" fill="none" stroke="${color}" stroke-width="${(5*sw).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" class="${animated?'orb-cli-r':''}"/></g>`;
+        case 'void-origin-bridge':
+          return `<g transform="rotate(-24 64 64)"><ellipse cx="64" cy="64" rx="56" ry="20" fill="none" stroke="${color}" stroke-width="${(3.6*sw).toFixed(1)}" class="${animated?'orb-origin-e':''}"/><circle cx="111" cy="49.5" r="${compact?7:6}" fill="${fl}" stroke="${bgRing}" stroke-width="2.2" class="${animated?'orb-origin-b':''}"/></g>`;
+        case 'void-broker':
+          return `<g><circle cx="64" cy="64" r="50" fill="none" stroke="${color}" stroke-width="${(2.8*sw).toFixed(1)}" stroke-dasharray="6 8" stroke-linecap="round" opacity="0.82" class="${animated?'orb-brk-track':''}"/><g class="${animated?'orb-brk-sats':''}"><circle cx="14" cy="64" r="${compact?7.8:7}" fill="${bgRing}" stroke="${color}" stroke-width="${(3.8*sw).toFixed(1)}"/><circle cx="114" cy="64" r="${compact?7.8:7}" fill="${fl}" stroke="${bgRing}" stroke-width="2"/></g></g>`;
+        case 'void-relay':
+          return `<g><path d="M28,28 A50,50 0 0,0 28,100" fill="none" stroke="${color}" stroke-width="${(3.8*sw).toFixed(1)}" stroke-linecap="round" class="${animated?'orb-rel-w1':''}"/><path d="M100,28 A50,50 0 0,1 100,100" fill="none" stroke="${color}" stroke-width="${(3.8*sw).toFixed(1)}" stroke-linecap="round" class="${animated?'orb-rel-e1':''}"/><path d="M20,22 A60,60 0 0,0 20,106" fill="none" stroke="${fl}" stroke-width="${(3.2*sw).toFixed(1)}" stroke-linecap="round" opacity="0.68" class="${animated?'orb-rel-w2':''}"/><path d="M108,22 A60,60 0 0,1 108,106" fill="none" stroke="${fl}" stroke-width="${(3.2*sw).toFixed(1)}" stroke-linecap="round" opacity="0.68" class="${animated?'orb-rel-e2':''}"/></g>`;
+        default:
+          return '';
+      }
+    }
+
+    function renderEcoMark(p, size, animated = true, forceMono = ecoMono, burstAttr = '') {
+      const compact = size <= 24;
+      const ringR = p.usesFlagship ? 44 : 34;
+      const abyssR = p.usesFlagship ? 42.5 : 32.8;
+      const silverR = p.usesFlagship ? 32 : 25;
+      const ringSw = p.usesFlagship ? (compact ? 9 : 7) : (compact ? 7.6 : 5.8);
+      const bloomSw = p.usesFlagship ? 10 : 8.5;
+      const pal = isDark ? p.dark : p.light;
+      const bgRing = isDark ? '#0B0A10' : '#FAF9FD';
+
+      if (forceMono) {
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="${size}" height="${size}" class="block shrink-0" style="overflow:visible;" ${burstAttr} aria-hidden="true"><circle cx="64" cy="64" r="${ringR}" fill="none" stroke="currentColor" stroke-width="${p.usesFlagship?9:7}"/><circle cx="64" cy="64" r="${p.usesFlagship?24:19}" fill="currentColor" opacity="0.22" class="${animated?'orb-mist':''}"/><circle cx="64" cy="64" r="${p.usesFlagship?10:8}" fill="currentColor"/>${p.usesFlagship?'':orbitalSvgInner(p,'currentColor','currentColor',bgRing,animated,compact,true)}</svg>`;
+      }
+
+      const id = nextEcoId('eco');
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="${size}" height="${size}" class="block shrink-0" style="overflow:visible;" ${burstAttr} aria-hidden="true"><defs><radialGradient id="${id}-a" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#020105"/><stop offset="48%" stop-color="#020105"/><stop offset="${isDark?'78%':'76%'}" stop-color="#0D0920"/><stop offset="${isDark?'94%':'92%'}" stop-color="#221647"/><stop offset="100%" stop-color="${pal.abyssEnd}" stop-opacity="${isDark?'0.38':'1'}"/></radialGradient><radialGradient id="${id}-s" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96"/><stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.72"/><stop offset="56%" stop-color="#64748B" stop-opacity="0.34"/><stop offset="100%" stop-color="${isDark?'#020105':'#070510'}" stop-opacity="0"/></radialGradient><linearGradient id="${id}-r" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${pal.ring[0]}"/><stop offset="34%" stop-color="${pal.ring[1]}"/><stop offset="68%" stop-color="${pal.ring[2]}"/><stop offset="100%" stop-color="${pal.ring[3]}"/></linearGradient><linearGradient id="${id}-c" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${pal.caustic[0]}" stop-opacity="${isDark?'0.65':'0.6'}"/><stop offset="50%" stop-color="${pal.caustic[1]}" stop-opacity="${isDark?'0.4':'0.45'}"/><stop offset="100%" stop-color="${pal.caustic[2]}" stop-opacity="${isDark?'0.6':'0.55'}"/></linearGradient>${!compact?`<filter id="${id}-g" x="-35%" y="-35%" width="170%" height="170%"><feGaussianBlur stdDeviation="${isDark?'3.4':'3'}" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`:''}</defs>${!compact?`<circle cx="64" cy="64" r="${ringR}" fill="none" stroke="url(#${id}-r)" stroke-width="${bloomSw}" stroke-opacity="${isDark?'0.42':'0.3'}" filter="url(#${id}-g)" class="${animated?'orb-ring-wipe':''}"/>`:''}<circle cx="64" cy="64" r="${abyssR}" fill="url(#${id}-a)"/><circle cx="64" cy="64" r="${silverR}" fill="url(#${id}-s)" class="${animated?'orb-mist':''}"/><circle cx="64" cy="64" r="${ringR}" fill="none" stroke="url(#${id}-r)" stroke-width="${ringSw}"/><circle cx="64" cy="64" r="${abyssR}" fill="none" stroke="url(#${id}-c)" stroke-width="1.5" stroke-opacity="${isDark?'0.52':'0.45'}"/>${p.usesFlagship?'':orbitalSvgInner(p,pal.accent,pal.flash,bgRing,animated,compact,false)}</svg>`;
+    }
+
+    function renderVoidLettersSvg(heightPx) {
+      const stroke = isDark ? '#E2E8F0' : '#171426';
+      const w = Math.round((heightPx * 166) / 50);
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="72 19 166 50" width="${w}" height="${heightPx}" class="block shrink-0" style="overflow:visible;" aria-hidden="true"><g fill="none" stroke="${stroke}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M 78 24 L 93 64 L 108 24"/><circle cx="143" cy="44" r="20"/><path d="M 179 24 L 179 64"/><path d="M 199 24 L 211 24 A 20 20 0 0 1 211 64 L 199 64 Z"/></g></svg>`;
+    }
+
+    function renderSlashLockup(p, markSize = 42, showGapGuides = false) {
+      const pal = isDark ? p.dark : p.light;
+      const lettersH = Math.round(markSize * 0.56);
+      const gapPx = Math.round(markSize * 0.36);
+      const qualifierColor = ecoMono ? 'currentColor' : pal.accent;
+      const slashColor = isDark ? 'rgba(226,232,240,0.4)' : 'rgba(23,20,38,0.36)';
+      const gapEl = showGapGuides ? `<span class="guide-only guide-gap inline-block self-stretch" style="width:${gapPx}px;"></span>` : `<span style="width:${gapPx}px; display:inline-block;"></span>`;
+      return `<div class="inline-flex items-center justify-center flex-wrap">${renderEcoMark(p, markSize, true, ecoMono)}${gapEl}${renderVoidLettersSvg(lettersH)}${p.sublabel?`${gapEl}<span class="font-light text-lg select-none" style="color:${slashColor}; line-height:1;">/</span>${gapEl}<span class="font-mono text-xs font-semibold uppercase tracking-[0.14em] whitespace-nowrap" style="color:${qualifierColor};">${p.sublabel}</span>`:''}</div>`;
+    }
+
+    function renderBrandSystem() {
+      const ecoGrid = document.getElementById('eco-grid');
+      if (ecoGrid) {
+        ecoGrid.innerHTML = ECO_PRODUCTS.map((p) => {
+          const pal = isDark ? p.dark : p.light;
+          const grad = ecoMono ? 'linear-gradient(90deg,#71717A,#E4E4E7)' : `linear-gradient(90deg, ${pal.ring.join(', ')})`;
+          const pictureSnippet = p.usesFlagship && p.id === 'void'
+            ? `<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="src/assets/lockup-integrated-dark.svg">\n  <source media="(prefers-color-scheme: light)" srcset="src/assets/lockup-integrated-light.svg">\n  <img src="src/assets/lockup-integrated-light.svg" alt="Void" width="260">\n</picture>`
+            : `<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="src/assets/products/${p.id}-lockup-dark.svg">\n  <source media="(prefers-color-scheme: light)" srcset="src/assets/products/${p.id}-lockup-light.svg">\n  <img src="src/assets/products/${p.id}-lockup-light.svg" alt="${p.name}" height="64">\n</picture>`;
+          return `<article class="motion-card rounded-2xl p-5 flex flex-col gap-4">
+            <div class="flex items-start justify-between gap-2">
+              <div class="space-y-1 min-w-0">
+                <span class="font-mono text-xs px-2 py-0.5 rounded-full border inline-block" style="background: var(--bg-pill); border-color: var(--border-hair); color: var(--text-soft);">${p.tier}</span>
+                <h3 class="text-base font-semibold pt-1" style="color: var(--text-main);">${p.name}</h3>
+              </div>
+              <button type="button" data-replay-eco="${p.id}" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer shrink-0">Flash</button>
+            </div>
+            <div class="stage-box rounded-xl py-6 px-4 flex flex-col items-center justify-center gap-4 min-h-[168px] relative overflow-hidden">
+              <div id="burst-${p.id}" class="absolute w-24 h-24 rounded-full pointer-events-none opacity-0" style="border: 2px solid ${pal.flash};"></div>
+              ${renderEcoMark(p, 84, true, ecoMono)}
+              <div class="flex items-center gap-3.5 pt-2 border-t" style="border-color: var(--border-hair);">
+                <div class="flex items-center gap-1">${renderEcoMark(p, 32, false, ecoMono)}<span class="font-mono text-xs" style="color: var(--text-muted);">32</span></div>
+                <div class="flex items-center gap-1">${renderEcoMark(p, 24, false, ecoMono)}<span class="font-mono text-xs" style="color: var(--text-muted);">24</span></div>
+                <div class="flex items-center gap-1">${renderEcoMark(p, 16, false, ecoMono)}<span class="font-mono text-xs" style="color: var(--text-muted);">16</span></div>
+              </div>
+            </div>
+            <div class="h-1.5 w-full rounded-full" style="background:${grad};"></div>
+            <div class="space-y-1.5 text-xs" style="color: var(--text-soft);">
+              <div><strong style="color: var(--text-main);">Orbit:</strong> ${p.geom}</div>
+              <div><strong style="color: var(--text-main);">Motion:</strong> ${p.anim} (<code class="font-mono">${p.cycle}</code>)</div>
+              <div class="flex items-center justify-between gap-2 pt-2 border-t" style="border-color: var(--border-hair);">
+                <code class="font-mono px-1.5 py-0.5 rounded" style="background: var(--bg-pill); color: var(--text-main);">${p.techId}</code>
+                <button type="button" data-copy-picture="${encodeURIComponent(pictureSnippet)}" class="copy-btn text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">Copy &lt;picture&gt;</button>
+              </div>
+            </div>
+          </article>`;
+        }).join('');
+
+        ecoGrid.querySelectorAll('[data-replay-eco]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const burst = document.getElementById(`burst-${btn.dataset.replayEco}`);
+            if (!burst) return;
+            burst.classList.remove('orb-burst-fx');
+            void burst.offsetWidth;
+            burst.classList.add('orb-burst-fx');
+          });
+        });
+
+        ecoGrid.querySelectorAll('[data-copy-picture]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            copyText(decodeURIComponent(btn.dataset.copyPicture), btn, 'Copied HTML');
+          });
+        });
+      }
+
+      const bpSlash = document.getElementById('blueprint-slash-demo');
+      if (bpSlash) {
+        bpSlash.innerHTML = renderSlashLockup(ECO_PRODUCTS.find((x) => x.id === 'void-pinentry'), 46, true);
+      }
+
+      const lockupGallery = document.getElementById('lockup-gallery');
+      if (lockupGallery) {
+        const flagStroke = isDark ? 'url(#bp-flag-tide)' : '#5B21B6';
+        const integratedFlagshipSvg = ecoMono
+          ? `<svg viewBox="0 0 202 88" width="144" height="62" class="block shrink-0" role="img" aria-label="Void"><g fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"><path d="M 22.2 24 L 37.2 64 L 52.2 24"/><path d="M 127.8 24 L 127.8 64"/><path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z"/></g><circle cx="89" cy="44" r="22" fill="none" stroke="currentColor" stroke-width="4.2"/><circle cx="89" cy="44" r="11" fill="currentColor" opacity="0.26"/><circle cx="89" cy="44" r="5" fill="currentColor"/></svg>`
+          : `<svg viewBox="0 0 202 88" width="144" height="62" class="block shrink-0" role="img" aria-label="Void"><g fill="none" stroke="${flagStroke}" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"><path d="M 22.2 24 L 37.2 64 L 52.2 24"/><path d="M 127.8 24 L 127.8 64"/><path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z"/></g><circle cx="89" cy="44" r="20.6" fill="#040309"/><circle cx="89" cy="44" r="16.2" fill="url(#bp-flag-silver)"/><circle cx="89" cy="44" r="22" fill="none" stroke="${flagStroke}" stroke-width="3.6"/></svg>`;
+        lockupGallery.innerHTML = ECO_PRODUCTS.map((p) => `
+          <article class="motion-card rounded-2xl overflow-hidden flex flex-col">
+            <div class="stage-box p-6 min-h-[112px] flex items-center justify-center border-0 border-b rounded-none" style="border-color: var(--border-hair);">
+              ${p.id === 'void' ? integratedFlagshipSvg : renderSlashLockup(p, 38, false)}
+            </div>
+            <div class="px-4 py-3 flex items-center justify-between gap-2 text-xs">
+              <span class="font-medium" style="color: var(--text-main);">${p.name}</span>
+              <code class="font-mono" style="color: var(--text-muted);">${p.id === 'void' ? 'integrated flagship' : p.techId}</code>
+            </div>
+          </article>
+        `).join('');
+      }
+
+      const picker = document.getElementById('size-product-picker');
+      if (picker) {
+        picker.innerHTML = ECO_PRODUCTS.filter((p) => !p.usesFlagship).map((p) => `
+          <button type="button" data-size-prod="${p.id}" class="ctrl-btn ${p.id === selectedSizeProduct ? 'active' : ''} text-xs font-medium px-2.5 py-1 rounded-md cursor-pointer">${p.name.replace('Void ', '')}</button>
+        `).join('');
+        picker.querySelectorAll('[data-size-prod]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedSizeProduct = btn.dataset.sizeProd;
+            renderBrandSystem();
+          });
+        });
+      }
+
+      const ladder = document.getElementById('size-ladder');
+      if (ladder) {
+        const sp = ECO_PRODUCTS.find((x) => x.id === selectedSizeProduct) || ECO_PRODUCTS[3];
+        ladder.innerHTML = [16, 24, 32, 48, 64, 128].map((sz) => `
+          <div class="flex flex-col items-center gap-2.5">
+            <div class="h-32 flex items-center justify-center">
+              ${renderEcoMark(sp, sz, false, ecoMono)}
+            </div>
+            <div class="space-y-0.5">
+              <div class="font-mono text-xs font-semibold" style="color: var(--text-main);">${sz}px</div>
+              <div class="text-xs" style="color: var(--text-muted);">${sz <= 24 ? 'Compact' : 'Full Glow'}</div>
+            </div>
+          </div>
+        `).join('');
+      }
+
+      const androidZone = document.getElementById('android-safe-zone');
+      if (androidZone) {
+        const voidMark = ECO_PRODUCTS[0];
+        const tileBg = isDark ? '#0D0B14' : '#FFFFFF';
+        const monoBg = isDark ? '#2C2540' : '#DDD6FE';
+        androidZone.innerHTML = [
+          ['Circle', 'android-circle', false],
+          ['Squircle', 'android-squircle', false],
+          ['Rounded', 'android-rounded', false],
+          ['Material You', 'android-circle', true],
+        ].map(([lbl, cls, isM]) => `
+          <div class="flex flex-col items-center gap-2">
+            <div class="w-16 h-16 ${cls} flex items-center justify-center border" style="background:${isM ? monoBg : tileBg}; border-color: var(--border-hair); color:${isDark ? '#EADDFF' : '#21005D'};">
+              ${renderEcoMark(voidMark, 40, false, isM)}
+            </div>
+            <span class="text-xs" style="color: var(--text-soft);">${lbl}</span>
+          </div>
+        `).join('');
+      }
+    }
+
+    document.querySelectorAll('.eco-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ecoMono = btn.dataset.ecoMode === 'mono';
+        document.querySelectorAll('.eco-mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        renderBrandSystem();
+      });
+    });
+
+    const btnToggleGuides = document.getElementById('btn-toggle-guides');
+    const blueprintCard = document.getElementById('blueprint-card');
+    btnToggleGuides.addEventListener('click', () => {
+      showGuides = !showGuides;
+      blueprintCard.classList.toggle('show-guides', showGuides);
+      btnToggleGuides.classList.toggle('active', showGuides);
+      btnToggleGuides.textContent = showGuides ? 'Hide Spacing Guides' : 'Show Spacing Guides';
+    });
+
+    renderBrandSystem();
 
     /* ==================== SHARED rAF MOTION LOOP ==================== */
     const hdrStops = [1, 2, 3].map((i) => document.getElementById(`hdr-t${i}`));

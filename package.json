@@ -15,6 +15,7 @@
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:cli && npm run build:renderer",
     "build:pinentry": "node scripts/build-pinentry.js",
+    "generate:brand": "node scripts/generate-brand-assets.js",
     "generate:icons": "node scripts/generate-icons.js",
     "start": "electron . --post-update",
     "test": "vitest run",

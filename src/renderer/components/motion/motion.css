@@ -362,7 +362,258 @@
   animation: void-spectral-lock-sweep 0.85s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
 }
 
-/* Accessibility: honor prefers-reduced-motion across all 7 primitives */
+/* ==========================================================================
+   Void Ecosystem Orbital Geometry Animations (Per-Product Signatures)
+   Option 2 Slash Lockup styles: [Orbital-◉] VOID / SUB
+   ========================================================================== */
+
+.void-product-mark {
+  --void-dur-mult: 1;
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+.void-lockup-product-slash {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+  line-height: 1;
+}
+
+.void-lockup-slash {
+  font-weight: 300;
+  line-height: 1;
+  user-select: none;
+  opacity: 0.42;
+}
+
+.void-lockup-sublabel {
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+/* Shared subtle ring bloom wipe & mist breath */
+@keyframes void-orb-ring-breathe {
+  0%,
+  100% {
+    stroke-opacity: 0.32;
+  }
+  50% {
+    stroke-opacity: 0.68;
+  }
+}
+
+.void-orb-ring-wipe {
+  animation: void-orb-ring-breathe calc(3.8s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-orb-mist {
+  transform-origin: 64px 64px;
+  animation: void-at-mist-breath calc(3.8s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 1. Void Core — Vertex Cascade (6 hex vertices flash clockwise) */
+@keyframes void-orb-vtx-flash {
+  0%,
+  72%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.38);
+  }
+}
+
+.void-orb-vtx {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: void-orb-vtx-flash calc(2.4s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-orb-vtx-1 { animation-delay: 0s; }
+.void-orb-vtx-2 { animation-delay: calc(0.4s * var(--void-dur-mult)); }
+.void-orb-vtx-3 { animation-delay: calc(0.8s * var(--void-dur-mult)); }
+.void-orb-vtx-4 { animation-delay: calc(1.2s * var(--void-dur-mult)); }
+.void-orb-vtx-5 { animation-delay: calc(1.6s * var(--void-dur-mult)); }
+.void-orb-vtx-6 { animation-delay: calc(2.0s * var(--void-dur-mult)); }
+
+/* 2. Void Pinentry — PIN Sequence (1 -> 2 -> 3 ignition + unlock exhale) */
+@keyframes void-orb-pin-beat {
+  0%,
+  65%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.9);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(1.28);
+  }
+}
+
+@keyframes void-orb-pin-unlock {
+  0%,
+  62% {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+  72% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+}
+
+.void-orb-pin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: void-orb-pin-beat calc(2.4s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-orb-pin-1 { animation-delay: 0s; }
+.void-orb-pin-2 { animation-delay: calc(0.42s * var(--void-dur-mult)); }
+.void-orb-pin-3 { animation-delay: calc(0.84s * var(--void-dur-mult)); }
+
+.void-orb-pin-exhale {
+  transform-origin: 64px 64px;
+  animation: void-orb-pin-unlock calc(2.4s * var(--void-dur-mult)) ease-out infinite;
+}
+
+/* 3. Void Drop — Gravity Ripple (staggered outward teal-cyan arcs) */
+@keyframes void-orb-ripple {
+  0% {
+    opacity: 0.18;
+    transform: scale(0.96);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 0.18;
+    transform: scale(1.08);
+  }
+}
+
+.void-orb-drop-1 {
+  transform-origin: 64px 64px;
+  animation: void-orb-ripple calc(2.1s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-orb-drop-2 {
+  transform-origin: 64px 64px;
+  animation: void-orb-ripple calc(2.1s * var(--void-dur-mult)) ease-in-out infinite;
+  animation-delay: calc(0.55s * var(--void-dur-mult));
+}
+
+/* 4. Void CLI — Terminal Pulse (< > symmetric nudge + flash) */
+@keyframes void-orb-cli-left {
+  0%,
+  100% {
+    transform: translateX(0);
+    opacity: 0.72;
+  }
+  45% {
+    transform: translateX(-3px);
+    opacity: 1;
+  }
+}
+
+@keyframes void-orb-cli-right {
+  0%,
+  100% {
+    transform: translateX(0);
+    opacity: 0.72;
+  }
+  45% {
+    transform: translateX(3px);
+    opacity: 1;
+  }
+}
+
+.void-orb-cli-l {
+  animation: void-orb-cli-left calc(1.9s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-orb-cli-r {
+  animation: void-orb-cli-right calc(1.9s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 5. Void Origin Bridge — Perimeter Sweep (tilted meridian beacon flash) */
+@keyframes void-orb-origin-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes void-orb-origin-ring {
+  0%,
+  100% {
+    stroke-opacity: 0.65;
+  }
+  50% {
+    stroke-opacity: 1;
+  }
+}
+
+.void-orb-origin-ellipse {
+  animation: void-orb-origin-ring calc(3.2s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+.void-orb-origin-beacon {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: void-orb-origin-pulse calc(1.6s * var(--void-dur-mult)) ease-in-out infinite;
+}
+
+/* 6. Void Broker — Zero-Exposure Orbit (satellites stay outside horizon) */
+.void-orb-broker-sats {
+  transform-origin: 64px 64px;
+  animation: void-spin-cw calc(8.4s * var(--void-dur-mult)) linear infinite;
+}
+
+.void-orb-broker-track {
+  transform-origin: 64px 64px;
+  animation: void-spin-ccw calc(14s * var(--void-dur-mult)) linear infinite;
+}
+
+/* 7. Void Relay — Sync Wave (alternating west <-> east handshake) */
+@keyframes void-orb-sync {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.25;
+  }
+}
+
+.void-orb-relay-w1 { animation: void-orb-sync calc(2.2s * var(--void-dur-mult)) ease-in-out infinite 0s; }
+.void-orb-relay-w2 { animation: void-orb-sync calc(2.2s * var(--void-dur-mult)) ease-in-out infinite calc(0.22s * var(--void-dur-mult)); }
+.void-orb-relay-e1 { animation: void-orb-sync calc(2.2s * var(--void-dur-mult)) ease-in-out infinite calc(1.1s * var(--void-dur-mult)); }
+.void-orb-relay-e2 { animation: void-orb-sync calc(2.2s * var(--void-dur-mult)) ease-in-out infinite calc(1.32s * var(--void-dur-mult)); }
+
+/* Accessibility: honor prefers-reduced-motion across all primitives & orbitals */
 @media (prefers-reduced-motion: reduce) {
   .void-ul-mist,
   .void-hl-mist,
@@ -381,7 +632,24 @@
   .void-hp-locked .void-hp-mist,
   .void-hp-locked .void-hp-exhale,
   .void-spectral-bar-indeterminate,
-  .void-spectral-bar-lock-shimmer {
+  .void-spectral-bar-lock-shimmer,
+  .void-orb-ring-wipe,
+  .void-orb-mist,
+  .void-orb-vtx,
+  .void-orb-pin,
+  .void-orb-pin-exhale,
+  .void-orb-drop-1,
+  .void-orb-drop-2,
+  .void-orb-cli-l,
+  .void-orb-cli-r,
+  .void-orb-origin-ellipse,
+  .void-orb-origin-beacon,
+  .void-orb-broker-sats,
+  .void-orb-broker-track,
+  .void-orb-relay-w1,
+  .void-orb-relay-w2,
+  .void-orb-relay-e1,
+  .void-orb-relay-e2 {
     animation: none !important;
   }
 

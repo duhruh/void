@@ -226,9 +226,33 @@ ${darkInner}
     console.log(`Generated ${faviconIcoPath}`);
 
     // Generate browser extension icons (extensions/void-origin-bridge/icons/)
+    // Uses canonical Void Origin Bridge orbital mark when generated.
+    const extSvgPath = path.join(assetsDir, 'products', 'void-origin-bridge-dark.svg');
+    const extSvgContent = fs.existsSync(extSvgPath)
+      ? fs.readFileSync(extSvgPath, 'utf8')
+      : svgs.dark;
+    await page.setContent(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
+          svg { width: 100vw; height: 100vh; display: block; }
+        </style>
+      </head>
+      <body>
+        ${extSvgContent}
+      </body>
+      </html>
+    `);
     for (const size of [16, 32, 48, 128]) {
+      await page.setViewportSize({ width: size, height: size });
+      const extPng = await page.screenshot({
+        omitBackground: true,
+        type: 'png'
+      });
       const extIconPath = path.join(extIconsDir, `icon-${size}.png`);
-      fs.writeFileSync(extIconPath, renderedPngs.get(size));
+      fs.writeFileSync(extIconPath, extPng);
       console.log(`Generated ${extIconPath}`);
     }
 

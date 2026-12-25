@@ -1,4 +1,22 @@
-# `void-core`
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/products/void-core-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../src/assets/products/void-core-lockup-light.svg">
+    <img src="../src/assets/products/void-core-lockup-light.svg" alt="Void Core" height="64">
+  </picture>
+</p>
+
+<p align="center">
+  <strong>Shared Rust cryptographic, vault-backend, and secret-model engine powering Void Android and Void Desktop.</strong>
+</p>
+
+<p align="center">
+  <a href="#"><img src="https://img.shields.io/badge/crate-void--core-FB923C?style=flat-square" alt="void-core"></a>
+  <a href="https://mozilla.github.io/uniffi-rs/"><img src="https://img.shields.io/badge/FFI-UniFFI-B599FF?style=flat-square" alt="UniFFI"></a>
+  <a href="../README.md"><img src="https://img.shields.io/badge/part%20of-Void-8F6FD8?style=flat-square" alt="Part of Void"></a>
+</p>
+
+---
 
 Shared Rust cryptographic, vault-backend, and secret-model library for **Void Android** (via [Mozilla UniFFI](https://mozilla.github.io/uniffi-rs/)) and **Void Desktop** (future N-API / CLI reuse per [RFC 0001](../rfcs/0001-post-ai-security-evolution.md) and [RFC 0003](../rfcs/0003-void-android.md)).
 

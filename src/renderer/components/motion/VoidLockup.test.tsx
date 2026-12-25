@@ -83,4 +83,31 @@ describe('VoidLockup', () => {
     expect(ids.length).toBeGreaterThanOrEqual(6);
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it('renders canonical Option 2 slash lockup when product prop is provided', () => {
+    const { container } = render(
+      <div>
+        <VoidLockup product="void-pinentry" height={40} animated label="Void Pinentry" />
+        <VoidLockup product="void-android" height={40} label="Void Android" />
+      </div>
+    );
+
+    const pinentry = screen.getByRole('img', { name: 'Void Pinentry' });
+    expect(pinentry).toHaveAttribute('data-variant', 'product-slash');
+    expect(pinentry).toHaveAttribute('data-product', 'void-pinentry');
+    expect(pinentry.textContent).toContain('/');
+    expect(pinentry.textContent).toContain('PINENTRY');
+    expect(pinentry.querySelector('svg[viewBox="72 19 166 50"]')).toBeInTheDocument();
+
+    const android = screen.getByRole('img', { name: 'Void Android' });
+    expect(android).toHaveAttribute('data-variant', 'product-slash');
+    expect(android).toHaveAttribute('data-product', 'void-android');
+    expect(android.textContent).toContain('ANDROID');
+    expect(android.querySelector('[data-product="void-android"]')).toBeInTheDocument();
+
+    const ids = Array.from(container.querySelectorAll('defs [id]')).map((el) =>
+      el.getAttribute('id')
+    );
+    expect(new Set(ids).size).toBe(ids.length);
+  });
 });
