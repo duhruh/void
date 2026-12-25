@@ -70,6 +70,8 @@ export interface BrokerHttpResponseResult {
 
 export interface BrokerExecRequestInput {
   secrets: Record<string, string>; // ENV_VAR_NAME -> void://<vault>/<entry>
+  /** Optional non-secret static environment variables (e.g., PORT=3000 from .env.void). */
+  env?: Record<string, string>;
   command: string;
   args?: string[];
   cwd?: string;

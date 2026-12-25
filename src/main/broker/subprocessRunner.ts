@@ -333,6 +333,25 @@ export async function executeBrokeredSubprocess(
     return failResult('Secrets must be a mapping of ENV_VAR_NAME to void:// handles');
   }
 
+  const validatedStaticEnv: Record<string, string> = {};
+  if (req.env !== undefined) {
+    if (!req.env || typeof req.env !== 'object' || Array.isArray(req.env)) {
+      return failResult('Static env must be a mapping of ENV_VAR_NAME to string values');
+    }
+    for (const [envVar, val] of Object.entries(req.env)) {
+      if (!ENV_VAR_NAME_RE.test(envVar)) {
+        return failResult(`Invalid environment variable name "${envVar}"`);
+      }
+      if (DANGEROUS_ENV_VARS_UPPER.has(envVar.toUpperCase())) {
+        return failResult(`Blocked unsafe environment variable "${envVar}"`);
+      }
+      if (typeof val !== 'string') {
+        return failResult(`Static env value for "${envVar}" must be a string`);
+      }
+      validatedStaticEnv[envVar] = val;
+    }
+  }
+
   const secretEntries = Object.entries(req.secrets);
   const envVarNames: string[] = [];
   const handles: string[] = [];
@@ -508,8 +527,9 @@ export async function executeBrokeredSubprocess(
     }
 
     // 3. Build isolated child env without mutating process.env.
+    // Non-secret static env loads before brokered secrets so resolved secrets always take precedence.
     const sanitizedBase = buildSanitizedBaseEnv(deps.baseEnv ?? process.env);
-    childEnv = { ...sanitizedBase, ...resolvedSecrets };
+    childEnv = { ...sanitizedBase, ...validatedStaticEnv, ...resolvedSecrets };
 
     const defaultTimeoutMs = deps.defaultTimeoutMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS;
     const requestedTimeout =

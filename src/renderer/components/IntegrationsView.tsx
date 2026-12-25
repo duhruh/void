@@ -56,6 +56,11 @@ export default function IntegrationsView({ isDarkMode, onOpenVault }: Integratio
     severity: 'success' | 'info' | 'warning';
     message: string;
   } | null>(null);
+  const [cliBusy, setCliBusy] = useState(false);
+  const [cliFeedback, setCliFeedback] = useState<{
+    severity: 'success' | 'error' | 'info';
+    message: string;
+  } | null>(null);
   const [repoWizardOpen, setRepoWizardOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -136,6 +141,27 @@ export default function IntegrationsView({ isDarkMode, onOpenVault }: Integratio
     if (!window.broker?.revokeLease) return;
     await window.broker.revokeLease(leaseId);
     setLeases((prev) => prev.filter((l) => l.leaseId !== leaseId));
+  };
+
+  const handleInstallCli = async () => {
+    if (!window.integrations?.installCli) return;
+    setCliBusy(true);
+    setCliFeedback(null);
+    try {
+      const res = await window.integrations.installCli();
+      setCliFeedback({
+        severity: res.ok ? 'success' : 'error',
+        message: res.error ? `${res.message} (${res.error})` : res.message,
+      });
+      await loadStatus();
+    } catch (err: any) {
+      setCliFeedback({
+        severity: 'error',
+        message: err?.message || 'Failed to install void CLI.',
+      });
+    } finally {
+      setCliBusy(false);
+    }
   };
 
   const handleOpenExtensionFolder = async () => {
@@ -573,20 +599,40 @@ export default function IntegrationsView({ isDarkMode, onOpenVault }: Integratio
           </Box>
         </Box>
 
-        {/* Card 3: Project Repo Onboarding */}
+        {/* Card 3: Void CLI & Project Repo Onboarding */}
         <Box sx={glassCardSx} data-testid="integrations-repo-card">
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <FolderSpecialIcon sx={{ color: 'var(--color-primary)' }} />
-            <Typography variant="h6" sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
-              Project Repo Onboarding (.env → Void)
-            </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <FolderSpecialIcon sx={{ color: 'var(--color-primary)' }} />
+              <Typography variant="h6" sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
+                Void CLI &amp; Project Repo Onboarding (.env → Void)
+              </Typography>
+            </Box>
+            {status?.cli && (
+              <Chip
+                size="small"
+                data-testid="void-cli-status-chip"
+                color={status.cli.installed ? 'success' : 'default'}
+                label={status.cli.installed ? 'Installed in PATH' : 'Not in PATH'}
+                sx={{ fontWeight: 600 }}
+              />
+            )}
           </Box>
           <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
-            Scan a local project folder for <code>.env</code> files, import secrets safely into Void, and run commands with <code>void-run</code> so plaintext keys stay off disk.
+            Replace plaintext <code>.env</code> files with a committable <code>.env.void</code> pointer file (containing only <code>void://</code> handles), then launch Node, Python, or <strong>Docker Compose</strong> with <code>void run</code> so secrets stay strictly in RAM.
           </Typography>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
             <Button
               variant="contained"
+              disabled={cliBusy}
+              onClick={() => void handleInstallCli()}
+              data-testid="install-void-cli-btn"
+              sx={{ textTransform: 'none', borderRadius: '10px', fontWeight: 600 }}
+            >
+              {status?.cli?.installed ? 'Reinstall `void` CLI in PATH' : 'Install `void` CLI to PATH'}
+            </Button>
+            <Button
+              variant="outlined"
               startIcon={<FolderSpecialIcon fontSize="small" />}
               onClick={() => setRepoWizardOpen(true)}
               data-testid="integrations-open-repo-wizard"
@@ -594,31 +640,60 @@ export default function IntegrationsView({ isDarkMode, onOpenVault }: Integratio
             >
               Launch Repo Onboarding Wizard
             </Button>
-            {status?.voidRunExample && (
+          </Box>
+          {cliFeedback && (
+            <Alert severity={cliFeedback.severity} data-testid="void-cli-feedback">
+              {cliFeedback.message}
+            </Alert>
+          )}
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: 1,
+            }}
+          >
+            {[
+              { id: 'ex-status', label: 'Check status', cmd: 'void status' },
+              { id: 'ex-dev', label: 'Node / Python / Go', cmd: 'void run -- npm run dev' },
+              { id: 'ex-docker', label: 'Docker Compose', cmd: 'void run -- docker compose up' },
+            ].map((ex) => (
               <Box
+                key={ex.id}
                 sx={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 0.75,
                   px: 1.25,
-                  py: 0.5,
-                  borderRadius: '8px',
+                  py: 0.75,
+                  borderRadius: '10px',
                   border: '1px solid var(--specular-edge)',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '11.5px',
+                  backgroundColor: isDarkMode ? 'rgba(0,0,0,0.28)' : 'rgba(15,23,42,0.035)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 0.75,
                 }}
               >
-                <span>{status.voidRunExample}</span>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography variant="caption" sx={{ color: 'var(--color-outline)', display: 'block', fontSize: '10px' }}>
+                    {ex.label}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    noWrap
+                    sx={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px', color: 'var(--color-on-surface)' }}
+                  >
+                    {ex.cmd}
+                  </Typography>
+                </Box>
                 <Button
                   size="small"
                   sx={{ minWidth: 'auto', p: 0.25 }}
-                  onClick={() => void copyText('void-run', status.voidRunExample)}
-                  aria-label="Copy void-run command"
+                  onClick={() => void copyText(ex.id, ex.cmd)}
+                  aria-label={`Copy ${ex.cmd}`}
                 >
-                  {copiedId === 'void-run' ? <CheckIcon fontSize="small" /> : <ContentCopyIcon fontSize="small" />}
+                  {copiedId === ex.id ? <CheckIcon fontSize="small" /> : <ContentCopyIcon fontSize="small" />}
                 </Button>
               </Box>
-            )}
+            ))}
           </Box>
         </Box>
       </Box>

@@ -64,10 +64,13 @@ import type {
 import {
   buildMcpSnippets,
   checkOriginBridgeHostRegistered,
+  checkVoidCliInPath,
+  installVoidCliToPath,
   registerOriginBridgeNativeHost,
   resolveIntegrationPaths,
   type IntegrationsStatusSnapshot,
   type OriginBridgeRegistrationStatus,
+  type VoidCliInstallStatus,
 } from './integrationsService';
 import {
   probeYubiKeyTouchPolicies,
@@ -5883,13 +5886,31 @@ function setupIpcHandlers() {
       } catch {
         continue;
       }
+      const shouldDecrypt = backend.kind !== 'gopass';
+      let consecutiveFailures = 0;
+      let abortDecrypt = false;
       for (const summary of summaries) {
+        if (!shouldDecrypt || abortDecrypt) {
+          results.push({
+            id: summary.id,
+            path: summary.path,
+            vaultId: v.id,
+            type: summary.type,
+            tags: summary.tags ?? [],
+            brokerable: Boolean(summary.brokerable),
+            updatedAt: summary.updatedAt,
+            metadata: {},
+            classicalOnlyHistory,
+          });
+          continue;
+        }
         try {
           const entry = await backend.get(summary.id, {
             caller: 'void-security-workflows',
             purpose: options?.includeSecret ? 'in-ram-reuse-check' : 'metadata-workflow-scan',
             userInitiated: true,
           });
+          consecutiveFailures = 0;
           results.push({
             id: entry.id,
             path: entry.path,
@@ -5902,8 +5923,13 @@ function setupIpcHandlers() {
             ...(options?.includeSecret ? { secret: entry.secret } : {}),
             classicalOnlyHistory,
           });
-        } catch {
-          // Skip entries that fail to decrypt/read so workflow remains resilient.
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          consecutiveFailures += 1;
+          // Stop decrypting immediately if the user cancels PIN/touch or failures repeat.
+          if (/cancel|abort|83886179|operation cancelled/i.test(msg) || consecutiveFailures >= 2) {
+            abortDecrypt = true;
+          }
           results.push({
             id: summary.id,
             path: summary.path,
@@ -5932,10 +5958,14 @@ function setupIpcHandlers() {
     const brokerable = await listBrokerableEntriesForMain().catch(() => []);
     const currentSnap = originBridge.getCurrentOrigin();
     const userDataDir = app.getPath('userData');
+    const cli = checkVoidCliInPath();
     return {
       paths,
       mcpSnippets,
-      voidRunExample: `"${paths.runLauncherPath}" -- npm run dev`,
+      voidRunExample: cli.installed
+        ? 'void run -- docker compose up'
+        : `"${paths.cliLauncherPath}" run -- docker compose up`,
+      cli,
       brokerableCount: brokerable.length,
       activeLeaseCount: leaseManager.listActive().length,
       extensionConnected: originBridge.hasFreshOrigin(),
@@ -5943,6 +5973,24 @@ function setupIpcHandlers() {
       originBridgeHost: checkOriginBridgeHostRegistered(userDataDir),
     };
   });
+
+  ipcMain.handle(
+    'integrations:install-cli',
+    async (): Promise<{
+      ok: boolean;
+      status: VoidCliInstallStatus;
+      message: string;
+      error?: string;
+    }> => {
+      const paths = resolveIntegrationPaths({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        execPath: process.execPath,
+      });
+      return installVoidCliToPath({ paths });
+    }
+  );
 
   ipcMain.handle(
     'integrations:register-origin-host',

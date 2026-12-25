@@ -89,6 +89,7 @@ import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/fire
 import type {
   IntegrationsStatusSnapshot,
   OriginBridgeRegistrationStatus,
+  VoidCliInstallStatus,
 } from '../main/integrationsService';
 import type {
   RepoOnboardingExecutePlan,
@@ -507,6 +508,12 @@ declare global {
       ): Promise<{ ok: boolean; status?: OriginBridgeRegistrationStatus; error?: string }>;
       openExtensionFolder(): Promise<{ ok: boolean; path: string; error?: string }>;
       testGatekeeper(): Promise<{ ok: boolean; decision: string; leaseGranted: boolean }>;
+      installCli?(): Promise<{
+        ok: boolean;
+        status: VoidCliInstallStatus;
+        message: string;
+        error?: string;
+      }>;
     };
   }
 }

@@ -330,4 +330,40 @@ describe('subprocessRunner', () => {
     expect(res.ok).toBe(false);
     expect(res.error).toContain('timed out');
   });
+
+  it('passes safe non-secret static env vars while blocking dangerous keys', async () => {
+    const okRes = await executeBrokeredSubprocess(
+      {
+        secrets: {},
+        env: { PORT: '3000', APP_MODE: 'dev' },
+        command: process.execPath,
+        args: ['-e', 'console.log(process.env.PORT + ":" + process.env.APP_MODE)'],
+      },
+      CALLER,
+      {
+        getPolicy: async () => makePolicy(),
+        resolveSecret: async () => 'unused',
+      }
+    );
+
+    expect(okRes.ok).toBe(true);
+    expect(okRes.stdout.trim()).toBe('3000:dev');
+
+    const badRes = await executeBrokeredSubprocess(
+      {
+        secrets: {},
+        env: { LD_PRELOAD: '/tmp/evil.so' },
+        command: process.execPath,
+        args: ['-e', 'console.log("nope")'],
+      },
+      CALLER,
+      {
+        getPolicy: async () => makePolicy(),
+        resolveSecret: async () => 'unused',
+      }
+    );
+
+    expect(badRes.ok).toBe(false);
+    expect(badRes.error).toMatch(/unsafe environment variable/i);
+  });
 });

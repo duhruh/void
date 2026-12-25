@@ -9,6 +9,8 @@ describe('IntegrationsView', () => {
     (window as any).integrations = {
       getStatus: vi.fn().mockResolvedValue({
         paths: {
+          cliScriptPath: '/app/cli/void.cjs',
+          cliLauncherPath: '/app/cli/void',
           mcpScriptPath: '/app/cli/void-mcp.cjs',
           mcpLauncherPath: '/app/cli/void-mcp',
           runLauncherPath: '/app/cli/void-run',
@@ -16,6 +18,12 @@ describe('IntegrationsView', () => {
           extensionDirPath: '/app/extensions/void-origin-bridge',
           electronExecPath: '/app/Void',
           isPackaged: true,
+        },
+        cli: {
+          installed: false,
+          binDir: '/home/user/.local/bin',
+          shimPath: '/home/user/.local/bin/void',
+          onPath: true,
         },
         mcpSnippets: [
           {
@@ -53,6 +61,16 @@ describe('IntegrationsView', () => {
         ok: true,
         decision: 'approved_ttl',
         leaseGranted: true,
+      }),
+      installCli: vi.fn().mockResolvedValue({
+        ok: true,
+        status: {
+          installed: true,
+          binDir: '/home/user/.local/bin',
+          shimPath: '/home/user/.local/bin/void',
+          onPath: true,
+        },
+        message: 'Installed "void" CLI symlink at /home/user/.local/bin/void.',
       }),
     };
     (window as any).broker = {
@@ -105,6 +123,21 @@ describe('IntegrationsView', () => {
     });
     expect(await screen.findByTestId('extension-bridge-feedback')).toHaveTextContent(
       /Native bridge registered for Chrome, Edge/i
+    );
+  });
+
+  it('installs unified void CLI to PATH from the Integrations card', async () => {
+    render(<IntegrationsView isDarkMode onOpenVault={vi.fn()} />);
+    await screen.findByTestId('install-void-cli-btn');
+
+    expect(screen.getByTestId('void-cli-status-chip')).toHaveTextContent('Not in PATH');
+    fireEvent.click(screen.getByTestId('install-void-cli-btn'));
+
+    await waitFor(() => {
+      expect(window.integrations!.installCli).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId('void-cli-feedback')).toHaveTextContent(
+      /Installed "void" CLI/i
     );
   });
 });

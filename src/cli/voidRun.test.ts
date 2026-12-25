@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseVoidRunArgs, runVoidRun } from './voidRun';
+import { parseEnvVoidContent, parseVoidRunArgs, runVoidRun } from './voidRun';
 
 describe('voidRun CLI', () => {
   it('parses repeated --secret flags, optional --timeout/--cwd, and trailing command after --', () => {
@@ -94,5 +94,66 @@ describe('voidRun CLI', () => {
     });
     expect(deniedCode).toBe(1);
     expect(err).toContain('Gatekeeper denied env injection');
+  });
+
+  it('parses .env.void files into void:// secrets and non-secret config vars while skipping unsafe keys', () => {
+    const parsed = parseEnvVoidContent([
+      '# comment',
+      'PORT=3000',
+      'export NODE_ENV="production"',
+      'STRIPE_KEY=void://default/api/stripe',
+      "DATABASE_URL='void://default/db/main'",
+      'LD_PRELOAD=/tmp/evil.so',
+      'BAD LINE WITHOUT EQUALS',
+    ].join('\n'));
+
+    expect(parsed.secrets).toEqual({
+      STRIPE_KEY: 'void://default/api/stripe',
+      DATABASE_URL: 'void://default/db/main',
+    });
+    expect(parsed.plainEnv).toEqual({
+      PORT: '3000',
+      NODE_ENV: 'production',
+    });
+    expect(parsed.skipped).toContain('LD_PRELOAD');
+  });
+
+  it('auto-loads .env.void, prints Void banner to stderr only, and keeps stdout pure', async () => {
+    let stdout = '';
+    let stderr = '';
+    const execViaIpc = vi.fn().mockResolvedValue({
+      ok: true,
+      exitCode: 0,
+      stdout: '{"status":"ok"}\n',
+      stderr: '',
+      scrubbedCount: 1,
+    });
+
+    const code = await runVoidRun(['--', 'docker', 'compose', 'up'], {
+      cwd: () => '/repo/app',
+      fileExists: (p) => p.endsWith('.env.void'),
+      readFile: () => 'PORT=3000\nSTRIPE_KEY=void://default/api/stripe\n',
+      execViaIpc,
+      isStderrTty: true,
+      color: false,
+      writeStdout: (t) => (stdout += t),
+      writeStderr: (t) => (stderr += t),
+    });
+
+    expect(code).toBe(0);
+    expect(execViaIpc).toHaveBeenCalledWith(
+      {
+        secrets: { STRIPE_KEY: 'void://default/api/stripe' },
+        env: { PORT: '3000' },
+        command: 'docker',
+        args: ['compose', 'up'],
+      },
+      expect.any(Object)
+    );
+    expect(stdout).toBe('{"status":"ok"}\n');
+    expect(stderr).toContain('◉ VOID');
+    expect(stderr).toContain('1 secret in RAM');
+    expect(stderr).toContain('docker compose up');
+    expect(stderr).toContain('1 secret leak scrubbed');
   });
 });

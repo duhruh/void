@@ -215,6 +215,15 @@ function parseExecRequest(payload: Record<string, unknown>): BrokerExecRequestIn
     return '"cwd" must be a string';
   }
 
+  let env: Record<string, string> | undefined;
+  if (payload.env !== undefined) {
+    const validatedEnv = validateStringRecord(payload.env);
+    if (!validatedEnv) {
+      return '"env" must be an object mapping environment variable names to string values';
+    }
+    env = validatedEnv;
+  }
+
   if (
     payload.timeoutMs !== undefined &&
     (typeof payload.timeoutMs !== 'number' || !Number.isFinite(payload.timeoutMs) || payload.timeoutMs <= 0)
@@ -224,6 +233,7 @@ function parseExecRequest(payload: Record<string, unknown>): BrokerExecRequestIn
 
   return {
     secrets,
+    ...(env ? { env } : {}),
     command: command.trim(),
     ...(args ? { args } : {}),
     ...(typeof payload.cwd === 'string' ? { cwd: payload.cwd } : {}),
