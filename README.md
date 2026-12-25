@@ -263,6 +263,8 @@ node scripts/capture-screenshots.js
 - **[Void Documentation Site](docs/docs.html)** — Multi-page guides covering Void Native PQ vaults, Intent Bar, Privacy Firewall, Agent Broker, and Void Drop.
 - **[Void for Android](docs/android.html)** — Dedicated Void Android marketing page with real screenshots, YubiKey NFC triple-applet overview, and Obtainium APK downloads.
 - **[Void for Android Documentation](docs/android-docs.html)** — Setup, YubiKey NFC (PIV, FIDO2, OpenPGP), GitHub Deploy Key onboarding, 4-layer biometrics, Autofill, and build-from-source guide.
+- **[Void Android Developer Guide](android/README.md)** — Gradle multi-module layout (`:app`, `:core-hardware`, `:core-sync`, `:feature-autofill`), build/test commands, signing env vars, and demo screen intents.
+- **[Void Core (`void-core`)](core/README.md)** — Shared Rust crypto, vault backends, TOTP, pwgen, and UniFFI bindings crate.
 - **[RFC 0003: Void Android Architecture](rfcs/0003-void-android.md)** — Shared Rust `void-core`, UniFFI boundary, triple-applet hardware transport, and Obsidian MD3 design specification.
 - **[Void Native Vault Format (`void-native` v1)](docs/void-native-format.md)** — Post-quantum `age` format specification, opaque UUID layout, three-way merge semantics, and independent CLI recovery.
 - **[Agent Credential Broker (`void-run` & `void-mcp`)](docs/agent-broker.md)** — Setup and security guide for opaque `void://` handles, scoped HTTP proxy, subprocess runner, and MCP integration.
