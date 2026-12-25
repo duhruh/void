@@ -1,8 +1,9 @@
 use crate::crypto::{
-    decrypt_with_hardware, decrypt_with_software_identities, encrypt_to_age_recipients,
-    encrypt_to_piv_p256, generate_pq_keypair, generate_x25519_keypair, inspect_age_header,
-    openpgp_card_decipher, piv_p256_tag, probe_openpgp_card, Fido2IdentitySpec, HardwareTransport,
-    PivIdentitySpec,
+    decrypt_openpgp_message_with_card, decrypt_with_hardware, decrypt_with_software_identities,
+    encrypt_openpgp_message, encrypt_to_age_recipients, encrypt_to_piv_p256,
+    generate_pq_keypair, generate_x25519_keypair, inspect_age_header,
+    inspect_openpgp_public_keys, openpgp_card_decipher, piv_p256_tag, probe_openpgp_card,
+    Fido2IdentitySpec, HardwareTransport, PivIdentitySpec,
 };
 use crate::model::{
     build_quick_create_secret, generate_passphrase, generate_password, generate_pin,
@@ -115,6 +116,14 @@ pub struct FfiFido2Identity {
 pub struct FfiOpenPgpCardInfo {
     pub pw1_retries: u8,
     pub public_key_url: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiOpenPgpPublicKeyInfo {
+    pub primary_fingerprint_hex: String,
+    pub user_id: Option<String>,
+    pub encryption_subkey_fingerprints: Vec<String>,
+    pub armored_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -309,6 +318,46 @@ pub fn openpgp_decipher(
     openpgp_card_decipher(transport.as_ref(), &pin, &cryptogram, allow_last_attempt)
         .map(|z| z.to_vec())
         .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
+}
+
+#[uniffi::export]
+pub fn openpgp_inspect_public_key(raw: Vec<u8>) -> Result<FfiOpenPgpPublicKeyInfo, VoidCoreError> {
+    let info = inspect_openpgp_public_keys(&raw)
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
+    Ok(FfiOpenPgpPublicKeyInfo {
+        primary_fingerprint_hex: info.primary_fingerprint_hex,
+        user_id: info.user_id,
+        encryption_subkey_fingerprints: info.encryption_subkey_fingerprints,
+        armored_keys: info.armored_keys,
+    })
+}
+
+#[uniffi::export]
+pub fn openpgp_encrypt_to_public_keys(
+    plaintext: Vec<u8>,
+    armored_public_keys: Vec<String>,
+) -> Result<Vec<u8>, VoidCoreError> {
+    encrypt_openpgp_message(&plaintext, &armored_public_keys)
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
+}
+
+#[uniffi::export]
+pub fn openpgp_decrypt_message_with_card(
+    ciphertext: Vec<u8>,
+    armored_public_keys: Vec<String>,
+    transport: Box<dyn HardwareTransport>,
+    pin: Vec<u8>,
+    allow_last_attempt: bool,
+) -> Result<Vec<u8>, VoidCoreError> {
+    decrypt_openpgp_message_with_card(
+        &ciphertext,
+        &armored_public_keys,
+        transport.as_ref(),
+        &pin,
+        allow_last_attempt,
+    )
+    .map(|z| z.to_vec())
+    .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]

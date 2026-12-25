@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voidsecurity.app.data.MountedVaultUi
+import com.voidsecurity.app.data.VaultKindUi
 import com.voidsecurity.app.data.VoidSettingsState
 import com.voidsecurity.app.drop.VoidDropCrypto
 import com.voidsecurity.app.ui.components.StatusPill
@@ -433,6 +434,7 @@ fun SettingsScreen(
     onCycleTheme: () -> Unit,
     onAddVault: () -> Unit = {},
     onRemoveVault: (String) -> Unit = {},
+    onImportGpgKeyForVault: (String) -> Unit = {},
     onCopySshKey: () -> Unit = {},
 ) {
     val tokens = LocalVoidTokens.current
@@ -558,11 +560,21 @@ fun SettingsScreen(
                                 color = tokens.textFaint,
                             )
                         }
-                        OutlinedButton(
-                            onClick = { onRemoveVault(vault.id) },
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text("Remove", color = VoidColors.AlertRose, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (vault.kind == VaultKindUi.GOPASS_GPG) {
+                                OutlinedButton(
+                                    onClick = { onImportGpgKeyForVault(vault.id) },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text("Import GPG Key", fontSize = 11.sp)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onRemoveVault(vault.id) },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("Remove", color = VoidColors.AlertRose, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
