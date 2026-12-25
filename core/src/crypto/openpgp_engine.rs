@@ -173,7 +173,7 @@ mod tests {
             _pin: Vec<u8>,
             _peer: Vec<u8>,
         ) -> Result<Vec<u8>, HardwareError> {
-            Err(HardwareError::Unsupported { message: "piv".into() })
+            Err(HardwareError::Unsupported { detail: "piv".into() })
         }
         fn fido2_hmac_secret(
             &self,
@@ -182,7 +182,7 @@ mod tests {
             _salt: Vec<u8>,
             _pin: Option<Vec<u8>>,
         ) -> Result<Vec<u8>, HardwareError> {
-            Err(HardwareError::Unsupported { message: "fido2".into() })
+            Err(HardwareError::Unsupported { detail: "fido2".into() })
         }
         fn openpgp_transceive(&self, apdu: Vec<u8>) -> Result<Vec<u8>, HardwareError> {
             self.seen_apdus.lock().unwrap().push(apdu.clone());

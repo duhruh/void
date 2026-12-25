@@ -23,14 +23,14 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, Error, uniffi::Error)]
 pub enum VoidCoreError {
-    #[error("{message}")]
-    Crypto { message: String },
-    #[error("{message}")]
-    Vault { message: String },
-    #[error("{message}")]
-    InvalidInput { message: String },
-    #[error("{message}")]
-    Io { message: String },
+    #[error("{detail}")]
+    Crypto { detail: String },
+    #[error("{detail}")]
+    Vault { detail: String },
+    #[error("{detail}")]
+    InvalidInput { detail: String },
+    #[error("{detail}")]
+    Io { detail: String },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -165,8 +165,8 @@ pub fn detect_vault(repo_path: String) -> Option<VaultKind> {
 pub fn list_vault_entries(repo_path: String, kind: VaultKind) -> Result<Vec<String>, VoidCoreError> {
     let root = PathBuf::from(repo_path);
     match kind {
-        VaultKind::GopassGpg => list_gpg_entries(&root).map_err(|e| VoidCoreError::Vault { message: e.to_string() }),
-        VaultKind::AgeGit => list_age_entries(&root).map_err(|e| VoidCoreError::Vault { message: e.to_string() }),
+        VaultKind::GopassGpg => list_gpg_entries(&root).map_err(|e| VoidCoreError::Vault { detail: e.to_string() }),
+        VaultKind::AgeGit => list_age_entries(&root).map_err(|e| VoidCoreError::Vault { detail: e.to_string() }),
         VaultKind::VoidNative => Ok(Vec::new()), // VoidNative requires decrypting index.age
     }
 }
@@ -179,15 +179,15 @@ pub fn read_vault_recipients(repo_path: String, kind: VaultKind, entry_rel_path:
         .and_then(|p| root.join(p).parent().map(PathBuf::from));
     match kind {
         VaultKind::AgeGit => read_age_recipients(&root, entry_dir.as_deref())
-            .map_err(|e| VoidCoreError::Vault { message: e.to_string() }),
+            .map_err(|e| VoidCoreError::Vault { detail: e.to_string() }),
         VaultKind::GopassGpg => resolve_gpg_ids(&root, entry_dir.as_deref().unwrap_or(&root))
-            .map_err(|e| VoidCoreError::Vault { message: e.to_string() }),
+            .map_err(|e| VoidCoreError::Vault { detail: e.to_string() }),
         VaultKind::VoidNative => {
             let hdr_path = root.join(VAULT_HEADER_FILE);
             let raw = std::fs::read_to_string(&hdr_path)
-                .map_err(|e| VoidCoreError::Io { message: e.to_string() })?;
+                .map_err(|e| VoidCoreError::Io { detail: e.to_string() })?;
             let hdr: VoidNativeHeader = serde_json::from_str(&raw)
-                .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+                .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
             Ok(hdr.recipients.into_iter().map(|r| r.id).collect())
         }
     }
@@ -207,13 +207,13 @@ pub fn generate_age_x25519_keypair() -> FfiKeypair {
 
 #[uniffi::export]
 pub fn compute_piv_recipient_tag(pubkey_sec1: Vec<u8>) -> Result<String, VoidCoreError> {
-    piv_p256_tag(&pubkey_sec1).map_err(|e| VoidCoreError::Crypto { message: e.to_string() })
+    piv_p256_tag(&pubkey_sec1).map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]
 pub fn inspect_age_ciphertext(ciphertext: Vec<u8>) -> Result<FfiHeaderInfo, VoidCoreError> {
     let info = inspect_age_header(&ciphertext)
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
     Ok(FfiHeaderInfo {
         stanza_types: info.stanza_types,
         needs_piv: info.needs_piv,
@@ -229,13 +229,13 @@ pub fn inspect_age_ciphertext(ciphertext: Vec<u8>) -> Result<FfiHeaderInfo, Void
 #[uniffi::export]
 pub fn encrypt_age_software(plaintext: Vec<u8>, recipients: Vec<String>) -> Result<Vec<u8>, VoidCoreError> {
     encrypt_to_age_recipients(&plaintext, &recipients)
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]
 pub fn encrypt_age_piv(plaintext: Vec<u8>, recipient_pubkey_sec1: Vec<u8>) -> Result<Vec<u8>, VoidCoreError> {
     encrypt_to_piv_p256(&plaintext, &recipient_pubkey_sec1)
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]
@@ -246,7 +246,7 @@ pub fn decrypt_age_software(
 ) -> Result<Vec<u8>, VoidCoreError> {
     decrypt_with_software_identities(&ciphertext, &identities, passphrase.as_deref())
         .map(|z| z.to_vec())
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]
@@ -286,13 +286,13 @@ pub fn decrypt_age_hardware(
         transport.as_ref(),
     )
     .map(|z| z.to_vec())
-    .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })
+    .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]
 pub fn openpgp_probe(transport: Box<dyn HardwareTransport>) -> Result<FfiOpenPgpCardInfo, VoidCoreError> {
     let info = probe_openpgp_card(transport.as_ref())
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
     Ok(FfiOpenPgpCardInfo {
         pw1_retries: info.pw1_retries,
         public_key_url: info.public_key_url,
@@ -308,7 +308,7 @@ pub fn openpgp_decipher(
 ) -> Result<Vec<u8>, VoidCoreError> {
     openpgp_card_decipher(transport.as_ref(), &pin, &cryptogram, allow_last_attempt)
         .map(|z| z.to_vec())
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })
 }
 
 #[uniffi::export]
@@ -365,8 +365,8 @@ pub fn decode_age_entry(plaintext: String) -> FfiVaultEntry {
 #[uniffi::export]
 pub fn parse_void_native_index(index_json: String) -> Result<Vec<FfiVaultEntrySummary>, VoidCoreError> {
     let index: VoidNativeIndex = serde_json::from_str(&index_json)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
-    validate_index(&index).map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
+    validate_index(&index).map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     let mut out: Vec<FfiVaultEntrySummary> = index
         .entries
         .into_values()
@@ -395,18 +395,18 @@ pub fn merge_void_native_index_json(
 ) -> Result<FfiVoidNativeMergeResult, VoidCoreError> {
     let base: Option<VoidNativeIndex> = match base_json {
         Some(s) if !s.trim().is_empty() => Some(
-            serde_json::from_str(&s).map_err(|e| VoidCoreError::Vault { message: e.to_string() })?,
+            serde_json::from_str(&s).map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?,
         ),
         _ => None,
     };
     let local: VoidNativeIndex = serde_json::from_str(&local_json)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     let remote: VoidNativeIndex = serde_json::from_str(&remote_json)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
 
     let result = merge_indices(base.as_ref(), &local, &remote, now_ms);
     let merged_index_json = serde_json::to_string(&result.merged)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     let conflicts = result
         .conflicts
         .into_iter()
@@ -438,7 +438,7 @@ pub fn upsert_void_native_entry_software(
 ) -> Result<String, VoidCoreError> {
     let root = PathBuf::from(repo_path);
     let safe_path = sanitize_logical_path(&entry.path)
-        .map_err(|e| VoidCoreError::InvalidInput { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::InvalidInput { detail: e.to_string() })?;
     let uuid = if entry.id.trim().is_empty() {
         uuid::Uuid::new_v4().to_string()
     } else {
@@ -447,7 +447,7 @@ pub fn upsert_void_native_entry_software(
 
     let mut index: VoidNativeIndex = match index_json {
         Some(s) if !s.trim().is_empty() => serde_json::from_str(&s)
-            .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?,
+            .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?,
         _ => create_empty_index(now_ms),
     };
 
@@ -468,11 +468,11 @@ pub fn upsert_void_native_entry_software(
     };
     let hash = payload.payload_hash();
     let payload_bytes = serde_json::to_vec(&payload)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     let entry_ct = encrypt_to_age_recipients(&payload_bytes, &recipients)
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
     write_atomic(&root.join("entries").join(format!("{uuid}.age")), &entry_ct)
-        .map_err(|e| VoidCoreError::Io { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Io { detail: e.to_string() })?;
 
     index.entries.insert(
         uuid.clone(),
@@ -496,11 +496,11 @@ pub fn upsert_void_native_entry_software(
     index.updated_at = now_ms;
 
     let updated_json = serde_json::to_string(&index)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     let index_ct = encrypt_to_age_recipients(updated_json.as_bytes(), &recipients)
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
     write_atomic(&root.join(INDEX_FILE), &index_ct)
-        .map_err(|e| VoidCoreError::Io { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Io { detail: e.to_string() })?;
     Ok(updated_json)
 }
 
@@ -515,7 +515,7 @@ pub fn delete_void_native_entry_software(
 ) -> Result<String, VoidCoreError> {
     let root = PathBuf::from(repo_path);
     let mut index: VoidNativeIndex = serde_json::from_str(&index_json)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     index.entries.remove(&uuid);
     index.tombstones.insert(
         uuid.clone(),
@@ -533,18 +533,18 @@ pub fn delete_void_native_entry_software(
     }
 
     let updated_json = serde_json::to_string(&index)
-        .map_err(|e| VoidCoreError::Vault { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Vault { detail: e.to_string() })?;
     let index_ct = encrypt_to_age_recipients(updated_json.as_bytes(), &recipients)
-        .map_err(|e| VoidCoreError::Crypto { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
     write_atomic(&root.join(INDEX_FILE), &index_ct)
-        .map_err(|e| VoidCoreError::Io { message: e.to_string() })?;
+        .map_err(|e| VoidCoreError::Io { detail: e.to_string() })?;
     Ok(updated_json)
 }
 
 #[uniffi::export]
 pub fn compute_totp(uri_or_secret: String, unix_seconds: u64) -> Result<FfiTotpCode, VoidCoreError> {
     let params = parse_totp_uri(&uri_or_secret)
-        .map_err(|e| VoidCoreError::InvalidInput { message: e })?;
+        .map_err(|e| VoidCoreError::InvalidInput { detail: e })?;
     let code = generate_totp_at(&params, unix_seconds);
     let _ = match params.algorithm {
         TotpAlgorithm::Sha1 | TotpAlgorithm::Sha256 | TotpAlgorithm::Sha512 => 0,

@@ -37,6 +37,7 @@ jobs:
     outputs:
       app_changed: ${{ steps.filter.outputs.app_changed }}
       pinentry_changed: ${{ steps.filter.outputs.pinentry_changed }}
+      android_changed: ${{ steps.filter.outputs.android_changed }}
       version_only: ${{ steps.filter.outputs.version_only }}
       run_macos: ${{ steps.filter.outputs.run_macos }}
       pinentry_matrix: ${{ steps.filter.outputs.pinentry_matrix }}
@@ -71,6 +72,7 @@ jobs:
             echo "Release tag detected — running full build and release."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "android_changed=true" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -84,6 +86,7 @@ jobs:
               echo "Push has no valid base SHA — failing closed and running full build and tests."
               echo "app_changed=true" >> "$GITHUB_OUTPUT"
               echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+              echo "android_changed=true" >> "$GITHUB_OUTPUT"
               echo "version_only=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -93,6 +96,7 @@ jobs:
               echo "Push compare returned ${FILE_COUNT:-unknown} files (may be truncated) — failing closed and running full build and tests."
               echo "app_changed=true" >> "$GITHUB_OUTPUT"
               echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+              echo "android_changed=true" >> "$GITHUB_OUTPUT"
               echo "version_only=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -101,6 +105,7 @@ jobs:
             echo "Event is ${{ github.event_name }} — running full build and tests."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "android_changed=true" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -109,6 +114,7 @@ jobs:
             echo "No changed files returned from API — failing closed and running full build and tests."
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "android_changed=true" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -121,6 +127,7 @@ jobs:
             echo "Docs/Markdown/marketing-script-only change detected — skipping builds and tests."
             echo "app_changed=false" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+            echo "android_changed=false" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -239,6 +246,7 @@ jobs:
                 echo "Version-bump-only change detected — skipping builds and tests."
                 echo "app_changed=false" >> "$GITHUB_OUTPUT"
                 echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+                echo "android_changed=false" >> "$GITHUB_OUTPUT"
                 echo "version_only=true" >> "$GITHUB_OUTPUT"
                 exit 0
               else
@@ -252,7 +260,8 @@ jobs:
           echo "version_only=false" >> "$GITHUB_OUTPUT"
 
           PINENTRY_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^pinentry/' || true)"
-          APP_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^pinentry/' || true)"
+          ANDROID_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^(core/|android/|scripts/build-android-core\.)' || true)"
+          APP_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^(pinentry/|core/|android/|scripts/build-android-core\.)' || true)"
 
           if [[ -n "$APP_FILES" ]]; then
             echo "App/workflow files changed:"
@@ -268,6 +277,14 @@ jobs:
             echo "pinentry_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ -n "$ANDROID_FILES" ]]; then
+            echo "Android/core files changed:"
+            echo "$ANDROID_FILES"
+            echo "android_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
   pinentry-test-and-build:
@@ -522,9 +539,57 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  android-build-and-test:
+    name: Build & Test Android (void-core + Gradle)
+    needs: changes
+    if: needs.changes.outputs.android_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android NDK 27.2.12479018 & SDK 35
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: cargo install cargo-ndk --locked
+
+      - name: Run void-core Rust Unit Tests
+        working-directory: core
+        run: cargo test --lib
+
+      - name: Cross-Compile void-core & Generate UniFFI Bindings
+        shell: bash
+        env:
+          VOID_ANDROID_TARGETS: ${{ startsWith(github.ref, 'refs/tags/v') && 'arm64-v8a armeabi-v7a x86_64' || 'arm64-v8a' }}
+        run: bash scripts/build-android-core.sh
+
+      - name: Run Android Unit Tests & Build Debug APK
+        working-directory: android
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
   ci-gate:
     name: CI Gate
-    needs: [changes, pinentry-test-and-build, test-and-build]
+    needs: [changes, pinentry-test-and-build, test-and-build, android-build-and-test]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -538,6 +603,7 @@ jobs:
 
           APP_CHANGED="${{ needs.changes.outputs.app_changed }}"
           PINENTRY_CHANGED="${{ needs.changes.outputs.pinentry_changed }}"
+          ANDROID_CHANGED="${{ needs.changes.outputs.android_changed }}"
           VERSION_ONLY="${{ needs.changes.outputs.version_only }}"
 
           if [[ "$APP_CHANGED" != "true" && "$APP_CHANGED" != "false" ]]; then
@@ -550,26 +616,33 @@ jobs:
             exit 1
           fi
 
+          if [[ "$ANDROID_CHANGED" != "true" && "$ANDROID_CHANGED" != "false" ]]; then
+            echo "Unexpected android_changed output: '$ANDROID_CHANGED'."
+            exit 1
+          fi
+
           if [[ "$VERSION_ONLY" != "true" && "$VERSION_ONLY" != "false" ]]; then
             echo "Unexpected version_only output: '$VERSION_ONLY'."
             exit 1
           fi
 
-          if [[ "$APP_CHANGED" == "true" ]]; then
-            if [[ "${{ needs.test-and-build.result }}" != "success" ]]; then
-              echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
-              exit 1
-            fi
-            echo "All required app build & test jobs succeeded."
-            exit 0
+          if [[ "$APP_CHANGED" == "true" && "${{ needs.test-and-build.result }}" != "success" ]]; then
+            echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
+            exit 1
           fi
 
-          if [[ "$PINENTRY_CHANGED" == "true" ]]; then
-            if [[ "${{ needs.pinentry-test-and-build.result }}" != "success" ]]; then
-              echo "Pinentry build & test matrix did not succeed (result: ${{ needs.pinentry-test-and-build.result }})."
-              exit 1
-            fi
-            echo "All required pinentry build & test jobs succeeded."
+          if [[ "$PINENTRY_CHANGED" == "true" && "${{ needs.pinentry-test-and-build.result }}" != "success" ]]; then
+            echo "Pinentry build & test matrix did not succeed (result: ${{ needs.pinentry-test-and-build.result }})."
+            exit 1
+          fi
+
+          if [[ "$ANDROID_CHANGED" == "true" && "${{ needs.android-build-and-test.result }}" != "success" ]]; then
+            echo "Android build & test job did not succeed (result: ${{ needs.android-build-and-test.result }})."
+            exit 1
+          fi
+
+          if [[ "$APP_CHANGED" == "true" || "$PINENTRY_CHANGED" == "true" || "$ANDROID_CHANGED" == "true" ]]; then
+            echo "All required build & test jobs succeeded."
             exit 0
           fi
 

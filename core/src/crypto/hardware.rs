@@ -29,11 +29,11 @@ pub enum HardwareError {
     #[error("User presence touch timed out or was cancelled")]
     UserCancelled,
 
-    #[error("Unsupported card operation or algorithm: {message}")]
-    Unsupported { message: String },
+    #[error("Unsupported card operation or algorithm: {detail}")]
+    Unsupported { detail: String },
 
-    #[error("Hardware transport error: {message}")]
-    Transport { message: String },
+    #[error("Hardware transport error: {detail}")]
+    Transport { detail: String },
 }
 
 /// Unified hardware callback interface implemented in Kotlin (`core-hardware`)
