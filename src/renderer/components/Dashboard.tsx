@@ -51,8 +51,6 @@ import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
 import CleaningServicesIcon from '@mui/icons-material/CleaningServicesOutlined';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafetyOutlined';
 import HubIcon from '@mui/icons-material/HubOutlined';
-import CloudUploadIcon from '@mui/icons-material/CloudUploadOutlined';
-import SearchIcon from '@mui/icons-material/SearchOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData } from '../../main/gopass';
@@ -86,7 +84,12 @@ import DocQaDrawer, { type DocQaSelectableEntry } from './DocQaDrawer';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import SecurityBriefingHome from './SecurityBriefingHome';
 import IntegrationsView from './IntegrationsView';
-import DropAnythingModal from './DropAnythingModal';
+import RepoOnboardingWizard from './RepoOnboardingWizard';
+import DashboardSingularityFooter, {
+  type BinaryVaultImportRequest,
+  type DashboardSingularityFooterHandle,
+  type VoidDropStartRequest,
+} from './DashboardSingularityFooter';
 import VaultManagerDialog, { getVaultKindBadge } from './VaultManagerDialog';
 import MigrationWizardModal from './MigrationWizardModal';
 import VaultCleanupModal from './VaultCleanupModal';
@@ -197,7 +200,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   secretIdByPathRef.current = secretIdByPath;
   const [vaultCleanupOpen, setVaultCleanupOpen] = useState(false);
   const [securityWorkflowsOpen, setSecurityWorkflowsOpen] = useState(false);
-  const [dropAnythingOpen, setDropAnythingOpen] = useState(false);
+  const [repoOnboardingOpen, setRepoOnboardingOpen] = useState(false);
+  const [repoOnboardingInitialDir, setRepoOnboardingInitialDir] = useState<string | undefined>(undefined);
+  const singularityFooterRef = React.useRef<DashboardSingularityFooterHandle | null>(null);
 
   // Binary/File State
   const [binaryBase64, setBinaryBase64] = useState<string | null>(null);
@@ -697,6 +702,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             }
           } else if (action.intent === 'ask') {
             setActiveTab('vault');
+          } else if (action.intent === 'scan') {
+            setRepoOnboardingInitialDir(action.dirPath);
+            setRepoOnboardingOpen(true);
+          } else if (action.intent === 'cleanup') {
+            setVaultCleanupOpen(true);
+          } else if (action.intent === 'workflows') {
+            setSecurityWorkflowsOpen(true);
           }
           return;
         }
@@ -788,6 +800,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     return () => {
       cleanups.forEach(fn => fn());
     };
+  }, []);
+
+  // Local Ctrl+K / Cmd+K focuses/blooms the persistent Dashboard Singularity Footer Bar
+  useEffect(() => {
+    const onSingularityShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        singularityFooterRef.current?.focus({ expand: true });
+      }
+    };
+    window.addEventListener('keydown', onSingularityShortcut);
+    return () => window.removeEventListener('keydown', onSingularityShortcut);
   }, []);
 
   // Local Ctrl+N / Ctrl+Shift+N to open Quick Create and F2 to rename/move selected secret
@@ -1577,6 +1601,122 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     }
   };
 
+  const handleStartVoidDropFromFooter = React.useCallback(
+    async (req: VoidDropStartRequest) => {
+      if (req.vaultPath) {
+        const shortName = req.vaultPath.split('/').pop() || 'Secret';
+        try {
+          let payloadText = req.text ?? '';
+          if (!payloadText) {
+            const currentVault = dataSourceVaultRef.current;
+            if (currentVault && currentVault.kind !== 'gopass' && window.vault?.getEntry) {
+              const entryId = secretIdByPathRef.current[req.vaultPath] || req.vaultPath;
+              const entry = await window.vault.getEntry(currentVault.id, entryId);
+              payloadText = entry.body ? `${entry.secret}\n${entry.body}` : entry.secret || '';
+            } else if (window.gopass?.getSecret) {
+              const secret = await window.gopass.getSecret(req.vaultPath);
+              payloadText = secret.rawBody
+                ? `${secret.password}\n${secret.rawBody}`
+                : secret.password || '';
+            }
+          }
+          setVoidDropPrefill({
+            id: Date.now(),
+            text: payloadText,
+            name: req.name || shortName,
+            quickPreset: req.quickPreset ?? true,
+            redactIntent: req.redactIntent,
+          });
+          setActiveTab('drop');
+          return;
+        } catch (err) {
+          console.error('Failed to load secret for Void Drop prefill:', err);
+          showToast('Opened Void Drop — select payload manually if decrypt was cancelled.');
+          setVoidDropPrefill({
+            id: Date.now(),
+            text: '',
+            name: req.name || shortName,
+            quickPreset: req.quickPreset ?? true,
+            redactIntent: req.redactIntent,
+          });
+          setActiveTab('drop');
+          return;
+        }
+      }
+
+      setVoidDropPrefill({
+        id: Date.now(),
+        text: req.text ?? '',
+        name: req.name || req.file?.name || req.fileToken?.name || 'Void Drop',
+        file: req.file,
+        fileToken: req.fileToken,
+        quickPreset: req.quickPreset ?? true,
+        redactIntent: req.redactIntent,
+      });
+      setActiveTab('drop');
+    },
+    []
+  );
+
+  const handleImportBinaryFromFooter = React.useCallback(
+    async (req: BinaryVaultImportRequest) => {
+      const currentVault = dataSourceVaultRef.current;
+      const sanitizedName = req.file.name.replace(/[/\\]+/g, '-').trim() || 'attachment';
+      setActiveTab('vault');
+      handleAddNewSecret();
+      setNewSecretPath(`files/${sanitizedName}`);
+
+      if (req.fileToken) {
+        setPendingImportFile({
+          path: '',
+          name: req.fileToken.name,
+          size: req.fileToken.size,
+          type: req.file.type || 'application/octet-stream',
+          fileToken: req.fileToken.token,
+        });
+        showToast(`Staged ${req.fileToken.name} — review path and click Save.`);
+        return;
+      }
+
+      if (currentVault && currentVault.kind !== 'gopass') {
+        if (window.fileTokens?.selectFile) {
+          try {
+            const tokenInfo = await window.fileTokens.selectFile();
+            if (tokenInfo) {
+              setNewSecretPath(`files/${tokenInfo.name.replace(/[/\\]+/g, '-').trim() || sanitizedName}`);
+              setPendingImportFile({
+                path: '',
+                name: tokenInfo.name,
+                size: tokenInfo.size,
+                type: req.file.type || 'application/octet-stream',
+                fileToken: tokenInfo.token,
+              });
+              showToast(`Attached ${tokenInfo.name} securely — review path and click Save.`);
+              return;
+            }
+          } catch (err) {
+            console.error('Failed to select file token for encrypted vault import:', err);
+          }
+        }
+        showToast('Use the file picker to attach binaries to Void Native / Age Git vaults.');
+        return;
+      }
+
+      if (req.filePath) {
+        setPendingImportFile({
+          path: req.filePath,
+          name: req.file.name,
+          size: req.file.size,
+          type: req.file.type || 'application/octet-stream',
+        });
+        showToast(`Staged ${req.file.name} — review path and click Save.`);
+      } else {
+        showToast('Choose the file via the attachment button to finish importing.');
+      }
+    },
+    [selectedStore, selectedFolder]
+  );
+
   // Share via Void Drop from Vault
   const handleVoidDropSecret = async () => {
     if (!activeSecret || !selectedSecretPath) return;
@@ -2166,32 +2306,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 .replace(/Control/g, 'Ctrl')}
             </Box>
           </Button>
-          <Button
-            size="small"
-            data-testid="topbar-import-paste-btn"
-            startIcon={<CloudUploadIcon sx={{ fontSize: 14 }} />}
-            onClick={() => setDropAnythingOpen(true)}
-            sx={{
-              mr: 1,
-              px: 1.25,
-              py: 0.25,
-              minWidth: 'auto',
-              fontSize: '11.5px',
-              fontWeight: 600,
-              color: 'var(--color-primary)',
-              backgroundColor: 'rgba(124, 58, 237, 0.12)',
-              border: '1px solid var(--spectral-border)',
-              borderRadius: '999px',
-              height: '24px',
-              textTransform: 'none',
-              whiteSpace: 'nowrap',
-              '&:hover': {
-                backgroundColor: 'rgba(124, 58, 237, 0.22)',
-              },
-            }}
-          >
-            + Import / Paste
-          </Button>
           {updateInfo?.updateAvailable && (
             <Button
               className="pulse"
@@ -2467,6 +2581,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             flex: 1,
             display: 'flex',
             flexDirection: 'column',
+            position: 'relative',
+            minHeight: 0,
             overflow: 'hidden',
             backgroundColor: 'var(--color-surface)',
             borderTopLeftRadius: '16px',
@@ -2479,10 +2595,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               isDarkMode={isDarkMode}
               onOpenVaultInspector={(options) => handleSelectHomeView('vault', options)}
               onNavigateTab={(tab) => setActiveTab(tab)}
-              onOpenDropAnything={() => setDropAnythingOpen(true)}
+              onOpenDropAnything={() => singularityFooterRef.current?.focus({ expand: true })}
             />
           )}
-          <Box sx={{ display: activeTab === 'vault' ? 'flex' : 'none', flex: 1, overflow: 'hidden' }}>
+          <Box sx={{ display: activeTab === 'vault' ? 'flex' : 'none', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             {/* PANE 1: Navigation Tree (Left Pane) */}
       <Box
         sx={{
@@ -2621,23 +2737,6 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         </Box>
 
         <Box sx={{ px: 2, pb: 1.25, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-          <Button
-            size="small"
-            fullWidth
-            variant="contained"
-            startIcon={<CloudUploadIcon fontSize="small" />}
-            onClick={() => setDropAnythingOpen(true)}
-            data-testid="vault-import-paste-btn"
-            sx={{
-              textTransform: 'none',
-              borderRadius: '8px',
-              fontSize: '12px',
-              fontWeight: 600,
-              py: '4px',
-            }}
-          >
-            Import / Paste Anything
-          </Button>
           <Button
             size="small"
             fullWidth
@@ -3007,16 +3106,17 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               return (
                 <ListItem
                   key={s}
-                  draggable={!isReadOnlyVault}
+                  draggable
                   onDragStart={(e) => {
-                    if (isReadOnlyVault) return;
                     const payload =
                       selectedSecretPaths.has(s) && selectedSecretPaths.size > 1
                         ? Array.from(selectedSecretPaths)
                         : [s];
-                    setDraggedSecrets(payload);
+                    if (!isReadOnlyVault) {
+                      setDraggedSecrets(payload);
+                    }
                     e.dataTransfer.setData(SECRET_DRAG_MIME, JSON.stringify(payload));
-                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.effectAllowed = isReadOnlyVault ? 'copy' : 'copyMove';
                   }}
                   onDragEnd={() => {
                     clearDragExpandTimer();
@@ -3645,7 +3745,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Box>
         )}
         {activeTab === 'developer' && config.developer?.enabled && (
-          <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+          <Box sx={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             <DeveloperView
               config={config}
               onUpdateConfig={handleUpdateConfig}
@@ -3659,6 +3759,53 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             />
           </Box>
         )}
+
+        {/* Persistent Dashboard Singularity Footer Bar (minimizable to Black Hole Orb) */}
+        <DashboardSingularityFooter
+          ref={singularityFooterRef}
+          activeTab={activeTab}
+          secrets={secrets}
+          secretIdByPath={secretIdByPath}
+          selectedSecretPath={selectedSecretPath}
+          defaultVaultId={
+            dataSourceVault?.id ??
+            (selectedStore !== 'all' ? selectedStore : vaults.find((v) => v.isDefault)?.id ?? vaults[0]?.id)
+          }
+          activeVaultKind={dataSourceVault?.kind}
+          isDarkMode={isDarkMode}
+          docQaAvailableEntries={docQaAvailableEntries}
+          onSelectSecret={(secretPath) => {
+            setActiveTab('vault');
+            void selectSecret(secretPath);
+          }}
+          onSecretSaved={async () => {
+            await loadSecretsList(selectedStore);
+          }}
+          onStartVoidDrop={handleStartVoidDropFromFooter}
+          onImportBinaryToVault={handleImportBinaryFromFooter}
+          onOpenDocQaDrawer={(options) => {
+            setDocQaVaultIdOverride(options?.vaultId ?? null);
+            setDocQaEntryId(options?.entryId ?? null);
+            setDocQaOpen(true);
+          }}
+          onOpenRepoOnboarding={(dirPath) => {
+            setRepoOnboardingInitialDir(dirPath);
+            setRepoOnboardingOpen(true);
+          }}
+          onOpenAuditLog={() => setActiveTab('audit')}
+          onOpenVaultCleanup={() => setVaultCleanupOpen(true)}
+          onOpenSecurityWorkflows={() => setSecurityWorkflowsOpen(true)}
+          onOpenBrokerLease={(handle) => {
+            if (configRef.current.developer?.enabled) {
+              setActiveTab('developer');
+            } else {
+              setActiveTab('vault');
+              if (handle) {
+                void selectSecret(handle);
+              }
+            }
+          }}
+        />
       </Box>
 
       {/* File Menu */}
@@ -3869,17 +4016,15 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         }}
       />
 
-      {/* DEDICATED IMPORT / DROP ANYTHING MODAL */}
-      <DropAnythingModal
-        open={dropAnythingOpen}
-        onClose={() => setDropAnythingOpen(false)}
-        secrets={secrets}
-        defaultVaultId={
-          dataSourceVault?.id ??
-          (selectedStore !== 'all' ? selectedStore : vaults.find((v) => v.isDefault)?.id ?? vaults[0]?.id)
-        }
-        isDarkMode={isDarkMode}
-        onSecretSaved={async () => {
+      {/* REPO ONBOARDING WIZARD (launched from Singularity Footer Bar or /scan) */}
+      <RepoOnboardingWizard
+        open={repoOnboardingOpen}
+        initialDirPath={repoOnboardingInitialDir}
+        onClose={() => {
+          setRepoOnboardingOpen(false);
+          setRepoOnboardingInitialDir(undefined);
+        }}
+        onComplete={async () => {
           await loadSecretsList(selectedStore);
         }}
       />

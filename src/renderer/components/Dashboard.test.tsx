@@ -1418,4 +1418,26 @@ describe('Dashboard Component', () => {
       })
     );
   });
+
+  it('removes legacy Import/Paste buttons and renders persistent Singularity Footer Bar focusable via Ctrl+K', async () => {
+    localStorage.clear();
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={vi.fn()} />);
+    });
+
+    expect(screen.queryByTestId('topbar-import-paste-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('vault-import-paste-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('topbar-quick-access-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('singularity-footer-dock')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('singularity-footer-minimize-btn'));
+    });
+    expect(screen.getByTestId('singularity-orb-minimized')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    });
+    expect(screen.getByTestId('singularity-footer-dock')).toBeInTheDocument();
+  });
 });

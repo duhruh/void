@@ -136,13 +136,17 @@ export {
   toDashboardAction,
   type AskIntentCommand,
   type AuditIntentCommand,
+  type CleanupIntentCommand,
   type ContextBoostResult,
   type IntentCommandKind,
   type IntentCommandMode,
   type LeaseIntentCommand,
   type ParsedIntentCommand,
   type RedactDropIntentCommand,
+  type ScanIntentCommand,
+  type SecurityWorkflowHint,
   type ShareIntentCommand,
+  type WorkflowsIntentCommand,
 } from './intentCommandParser';
 export {
   BRIEFING_DEFAULT_WINDOW_HOURS,

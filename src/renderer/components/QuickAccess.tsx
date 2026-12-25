@@ -149,6 +149,10 @@ const renderIntentIcon = (kind: ParsedIntentCommand['kind']) => {
       return <ShieldIcon fontSize="small" />;
     case 'ask':
       return <HelpOutlineIcon fontSize="small" />;
+    case 'scan':
+    case 'cleanup':
+    case 'workflows':
+      return <ShieldIcon fontSize="small" />;
   }
 };
 

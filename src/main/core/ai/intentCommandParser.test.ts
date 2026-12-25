@@ -193,6 +193,128 @@ describe('parseIntentCommand', () => {
       intent: 'ask',
       query: 'passport expiry',
     });
+
+    expect(toDashboardAction(parseIntentCommand('/scan "C:\\code\\acme"')!)).toEqual({
+      action: 'intent',
+      intent: 'scan',
+      dirPath: 'C:\\code\\acme',
+    });
+
+    expect(toDashboardAction(parseIntentCommand('/cleanup')!)).toEqual({
+      action: 'intent',
+      intent: 'cleanup',
+    });
+
+    expect(toDashboardAction(parseIntentCommand('/panic')!)).toEqual({
+      action: 'intent',
+      intent: 'workflows',
+      workflowHint: 'panic',
+    });
+  });
+
+  it('parses /drop, /scan, /onboard, /cleanup, /refactor, and workflow commands', () => {
+    expect(parseIntentCommand('/drop staging/api for 1h signed')).toMatchObject({
+      kind: 'share',
+      mode: 'command',
+      entry: 'staging/api',
+      duration: '1h',
+      durationSeconds: 3600,
+      signed: true,
+      confirmationTarget: 'drop',
+    });
+
+    expect(parseIntentCommand('/scan "C:\\code\\my-app"')).toMatchObject({
+      kind: 'scan',
+      mode: 'command',
+      dirPath: 'C:\\code\\my-app',
+      confirmationTarget: 'repo-onboarding',
+    });
+
+    expect(parseIntentCommand('/onboard /Users/dev/app')).toMatchObject({
+      kind: 'scan',
+      mode: 'command',
+      dirPath: '/Users/dev/app',
+      confirmationTarget: 'repo-onboarding',
+    });
+
+    expect(parseIntentCommand('/scan')).toMatchObject({
+      kind: 'scan',
+      mode: 'command',
+      dirPath: undefined,
+      confirmationTarget: 'repo-onboarding',
+    });
+
+    expect(parseIntentCommand('/cleanup')).toMatchObject({
+      kind: 'cleanup',
+      mode: 'command',
+      confirmationTarget: 'vault-cleanup',
+    });
+
+    expect(parseIntentCommand('/refactor')).toMatchObject({
+      kind: 'cleanup',
+      mode: 'command',
+      confirmationTarget: 'vault-cleanup',
+    });
+
+    expect(parseIntentCommand('/workflows')).toMatchObject({
+      kind: 'workflows',
+      mode: 'command',
+      workflowHint: undefined,
+      confirmationTarget: 'security-workflows',
+    });
+
+    expect(parseIntentCommand('/rotate')).toMatchObject({
+      kind: 'workflows',
+      mode: 'command',
+      workflowHint: 'rotate',
+    });
+
+    expect(parseIntentCommand('/pwgen')).toMatchObject({
+      kind: 'workflows',
+      mode: 'command',
+      workflowHint: 'pwgen',
+    });
+
+    expect(parseIntentCommand('/pq')).toMatchObject({
+      kind: 'workflows',
+      mode: 'command',
+      workflowHint: 'pq',
+    });
+
+    expect(parseIntentCommand('/panic')).toMatchObject({
+      kind: 'workflows',
+      mode: 'command',
+      workflowHint: 'panic',
+    });
+
+    expect(parseIntentCommand('drop staging/key for 10m')).toMatchObject({
+      kind: 'share',
+      mode: 'suggestion',
+      entry: 'staging/key',
+      duration: '10m',
+    });
+
+    expect(parseIntentCommand('scan repo C:\\code\\demo')).toMatchObject({
+      kind: 'scan',
+      mode: 'suggestion',
+      dirPath: 'C:\\code\\demo',
+    });
+
+    expect(parseIntentCommand('onboard repo')).toMatchObject({
+      kind: 'scan',
+      mode: 'suggestion',
+      dirPath: undefined,
+    });
+
+    expect(parseIntentCommand('cleanup vault')).toMatchObject({
+      kind: 'cleanup',
+      mode: 'suggestion',
+    });
+
+    expect(parseIntentCommand('refactor vault')).toMatchObject({
+      kind: 'cleanup',
+      mode: 'suggestion',
+    });
   });
 });
 

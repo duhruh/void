@@ -41,6 +41,20 @@ export type DashboardIntentAction =
       action: 'intent';
       intent: 'ask';
       query?: string;
+    }
+  | {
+      action: 'intent';
+      intent: 'scan';
+      dirPath?: string;
+    }
+  | {
+      action: 'intent';
+      intent: 'cleanup';
+    }
+  | {
+      action: 'intent';
+      intent: 'workflows';
+      workflowHint?: 'email' | 'rotate' | 'pwgen' | 'pq' | 'panic';
     };
 
 export type DashboardAction =
