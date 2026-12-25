@@ -61,7 +61,19 @@ import type {
   GatekeeperPromptRequest,
   GatekeeperPromptResponse,
 } from './gatekeeper/types';
-import { runSecurityPostureAudit } from './securityPosture';
+import {
+  buildMcpSnippets,
+  checkOriginBridgeHostRegistered,
+  registerOriginBridgeNativeHost,
+  resolveIntegrationPaths,
+  type IntegrationsStatusSnapshot,
+  type OriginBridgeRegistrationStatus,
+} from './integrationsService';
+import {
+  probeYubiKeyTouchPolicies,
+  runSecurityPostureAudit,
+  type YubiKeyTouchPolicy,
+} from './securityPosture';
 import {
   hardenGpgAgentTtl,
   setYubiKeyTouchPolicy,
@@ -684,7 +696,120 @@ function recordAuditEvent(input: AuditLogInput): void {
   }
 }
 
+let cachedYubiKeyDecTouchPolicy: YubiKeyTouchPolicy = 'unknown';
+let activeGpgDecryptCount = 0;
+let activeGpgDecryptLabel = '';
+let hardwareTouchHintVisible = false;
+let hardwareTouchHintTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isHardwareTouchPolicyActive(policy: YubiKeyTouchPolicy): boolean {
+  return (
+    policy === 'on' ||
+    policy === 'fixed' ||
+    policy === 'cached' ||
+    policy === 'cached-fixed'
+  );
+}
+
+function clearHardwareTouchHintTimer(): void {
+  if (hardwareTouchHintTimer) {
+    clearTimeout(hardwareTouchHintTimer);
+    hardwareTouchHintTimer = null;
+  }
+}
+
+function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): void {
+  if (process.env.VITEST === 'true' || process.env.E2E_TEST === 'true') return;
+  if (pendingGatekeeperResolve || !pinentryWindow || pinentryWindow.isDestroyed()) return;
+  hardwareTouchHintVisible = true;
+  const req: GatekeeperPromptRequest = {
+    id: generateGatekeeperPromptId('touch-hint'),
+    mode: 'hardware-touch',
+    payload: {
+      title: 'Touch your YubiKey',
+      message: 'Tap the metal contact on your YubiKey to confirm decryption.',
+      ...(secretLabel ? { secretLabel } : {}),
+      mechanism: 'yubikey-openpgp',
+      ...(cachedYubiKeyDecTouchPolicy !== 'unknown'
+        ? { policy: cachedYubiKeyDecTouchPolicy }
+        : {}),
+      afterPinAccepted,
+    },
+  };
+  centerWindowOnCursorDisplay(pinentryWindow);
+  pinentryWindow.webContents.send('gatekeeper:prompt', req);
+  if (typeof pinentryWindow.showInactive === 'function') {
+    pinentryWindow.showInactive();
+  } else {
+    pinentryWindow.show();
+  }
+  try {
+    pinentryWindow.setAlwaysOnTop(true, 'screen-saver');
+  } catch {
+    pinentryWindow.setAlwaysOnTop(true);
+  }
+}
+
+function hideHardwareTouchHint(): void {
+  clearHardwareTouchHintTimer();
+  if (!hardwareTouchHintVisible) return;
+  hardwareTouchHintVisible = false;
+  if (pinentryWindow && !pinentryWindow.isDestroyed() && !pendingGatekeeperResolve) {
+    pinentryWindow.webContents.send('gatekeeper:dismiss', {});
+    pinentryWindow.hide();
+  }
+}
+
+async function withGpgDecryptTracking<T>(
+  secretPath: string,
+  fn: () => Promise<T>
+): Promise<{ value: T; hardwareTouchVerified: boolean; touchPolicy?: YubiKeyTouchPolicy }> {
+  const sanitizedLabel = String(secretPath || '').slice(0, 120);
+  activeGpgDecryptCount += 1;
+  activeGpgDecryptLabel = sanitizedLabel;
+  clearHardwareTouchHintTimer();
+
+  if (isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy)) {
+    hardwareTouchHintTimer = setTimeout(() => {
+      hardwareTouchHintTimer = null;
+      if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
+        showHardwareTouchHint(activeGpgDecryptLabel, false);
+      }
+    }, 350);
+    if (typeof hardwareTouchHintTimer.unref === 'function') {
+      hardwareTouchHintTimer.unref();
+    }
+  }
+
+  try {
+    const value = await fn();
+    const verified = isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
+    return {
+      value,
+      hardwareTouchVerified: verified,
+      ...(verified ? { touchPolicy: cachedYubiKeyDecTouchPolicy } : {}),
+    };
+  } finally {
+    activeGpgDecryptCount = Math.max(0, activeGpgDecryptCount - 1);
+    if (activeGpgDecryptCount === 0) {
+      activeGpgDecryptLabel = '';
+      hideHardwareTouchHint();
+    }
+  }
+}
+
+function getVaultKindSafe(vaultId?: string): string | undefined {
+  if (!vaultId) return undefined;
+  return vaultRegistry.listVaults().find((v) => v.id === vaultId)?.kind;
+}
+
 vaultRegistry.setAuditHook((event) => {
+  const vaultKind = getVaultKindSafe(event.vaultId);
+  const gpgTouchVerified =
+    event.eventType === 'vault_read' &&
+    event.decision === 'approved' &&
+    (vaultKind === 'gopass' || !vaultKind) &&
+    isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
   recordAuditEvent({
     eventType: event.eventType,
     decision: event.decision,
@@ -694,10 +819,13 @@ vaultRegistry.setAuditHook((event) => {
       verified: event.caller !== undefined && event.caller !== 'unknown',
     },
     targetHandle: event.targetHandle,
-    touchVerified: false,
+    touchVerified: gpgTouchVerified,
     metadata: {
       operation: event.operation,
       vaultId: event.vaultId,
+      ...(gpgTouchVerified
+        ? { touchSource: 'yubikey-openpgp', touchPolicy: cachedYubiKeyDecTouchPolicy }
+        : {}),
       ...(event.errorCode ? { errorCode: event.errorCode } : {}),
     },
   });
@@ -1790,7 +1918,37 @@ function resolveActiveGatekeeperPrompt(response: GatekeeperPromptResponse) {
   pendingGatekeeperResolve = null;
   clearActiveGatekeeperState();
   if (pinentryWindow && !pinentryWindow.isDestroyed()) {
-    pinentryWindow.hide();
+    const shouldTransitionToTouchHint =
+      reqSnapshot?.mode === 'legacy-pin' &&
+      Boolean(response.ok) &&
+      activeGpgDecryptCount > 0 &&
+      isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
+    if (shouldTransitionToTouchHint) {
+      setImmediate(() => {
+        if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
+          showHardwareTouchHint(activeGpgDecryptLabel, true);
+        }
+      });
+    } else if (
+      reqSnapshot?.mode === 'legacy-pin' &&
+      Boolean(response.ok) &&
+      activeGpgDecryptCount > 0 &&
+      cachedYubiKeyDecTouchPolicy === 'unknown'
+    ) {
+      pinentryWindow.hide();
+      clearHardwareTouchHintTimer();
+      hardwareTouchHintTimer = setTimeout(() => {
+        hardwareTouchHintTimer = null;
+        if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
+          showHardwareTouchHint(activeGpgDecryptLabel, true);
+        }
+      }, 350);
+      if (typeof hardwareTouchHintTimer.unref === 'function') {
+        hardwareTouchHintTimer.unref();
+      }
+    } else {
+      pinentryWindow.hide();
+    }
   }
   if (reqSnapshot) {
     const decision: AuditDecision =
@@ -1818,7 +1976,9 @@ function resolveActiveGatekeeperPrompt(response: GatekeeperPromptResponse) {
           ? `pinentry://${reqSnapshot.payload.action}`
           : reqSnapshot.mode === 'age-plugin'
             ? `age-plugin://${reqSnapshot.payload.plugin}/${reqSnapshot.payload.kind}`
-            : `biometric://${reqSnapshot.payload.vaultId || reqSnapshot.payload.mechanism}`;
+            : reqSnapshot.mode === 'biometric'
+              ? `biometric://${reqSnapshot.payload.vaultId || reqSnapshot.payload.mechanism}`
+              : `hardware-touch://${reqSnapshot.payload.mechanism}`;
     recordAuditEvent({
       eventType: reqSnapshot.mode === 'agent-consent' ? 'broker_request' : 'gatekeeper_prompt',
       caller,
@@ -2350,16 +2510,22 @@ function setupIpcHandlers() {
   ipcMain.handle('gopass:show', async (event, secretPath: string) => {
     const ctx = buildRendererAccessContext(event);
     try {
-      const data = await showSecret(secretPath);
+      const tracked = await withGpgDecryptTracking(secretPath, () => showSecret(secretPath));
       recordAuditEvent({
         eventType: 'vault_read',
         caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
         targetHandle: `void://gopass/${secretPath}`,
         decision: 'approved',
-        touchVerified: false,
-        metadata: { operation: 'legacy_show', vaultId: 'gopass' },
+        touchVerified: tracked.hardwareTouchVerified,
+        metadata: {
+          operation: 'legacy_show',
+          vaultId: 'gopass',
+          ...(tracked.hardwareTouchVerified
+            ? { touchSource: 'yubikey-openpgp', touchPolicy: tracked.touchPolicy }
+            : {}),
+        },
       });
-      return data;
+      return tracked.value;
     } catch (err) {
       recordAuditEvent({
         eventType: err instanceof PolicyViolationError ? 'policy_deny' : 'vault_read',
@@ -2919,6 +3085,10 @@ function setupIpcHandlers() {
     resolveActiveGatekeeperPrompt(response);
   });
 
+  ipcMain.handle('gatekeeper:hide-hint', async () => {
+    hideHardwareTouchHint();
+  });
+
   ipcMain.handle('gatekeeper:status', async () => {
     return getPinentryStatus(currentConfig);
   });
@@ -2991,7 +3161,11 @@ function setupIpcHandlers() {
     });
 
   ipcMain.handle('security:posture-audit', async () => {
-    return runCurrentSecurityPostureAudit();
+    const report = await runCurrentSecurityPostureAudit();
+    if (report?.yubikey?.dec) {
+      cachedYubiKeyDecTouchPolicy = report.yubikey.dec;
+    }
+    return report;
   });
 
   ipcMain.handle('security:harden-gpg-agent-ttl', async () => {
@@ -3040,11 +3214,15 @@ function setupIpcHandlers() {
         return { ok: false, slot: 'dec' as const, policy: 'on' as const, error: 'Invalid request payload.' };
       }
       await refreshProcessPath();
-      return setYubiKeyTouchPolicy({
+      const result = await setYubiKeyTouchPolicy({
         policy: req.policy,
         adminPin: req.adminPin,
         slot: req.slot,
       });
+      if (result.ok && (!req.slot || req.slot === 'dec')) {
+        cachedYubiKeyDecTouchPolicy = result.policy;
+      }
+      return result;
     }
   );
 
@@ -3065,6 +3243,14 @@ function setupIpcHandlers() {
 
   ipcMain.handle('security:tool-catalog', async () => {
     return getToolCatalog();
+  });
+
+  ipcMain.handle('win:show-quick-access', async () => {
+    if (!quickAccessWindow || quickAccessWindow.isDestroyed()) return;
+    quickAccessWindow.center();
+    quickAccessWindow.show();
+    quickAccessWindow.focus();
+    quickAccessWindow.webContents.send('quick-access:show');
   });
 
   ipcMain.handle('win:hide-quick-access', async () => {
@@ -3250,6 +3436,9 @@ function setupIpcHandlers() {
 
     const ctx = buildRendererAccessContext(event);
     let auditVaultId = vaultId || 'gopass';
+    const correlationId = randomUUID();
+    let hardwareTouchVerified = false;
+    let touchPolicy: YubiKeyTouchPolicy | undefined;
     let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
     const registeredVaults = vaultRegistry.listVaults();
     if (registeredVaults.length > 0) {
@@ -3258,7 +3447,16 @@ function setupIpcHandlers() {
         throw new Error('No default vault is registered.');
       }
       auditVaultId = targetVaultId;
-      const entry = await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
+      const isGopassVault = getVaultKindSafe(targetVaultId) === 'gopass';
+      const entry = isGopassVault
+        ? await withGpgDecryptTracking(secretPath, () =>
+            vaultRegistry.getEntry(targetVaultId, secretPath, ctx)
+          ).then((t) => {
+            hardwareTouchVerified = t.hardwareTouchVerified;
+            touchPolicy = t.touchPolicy;
+            return t.value;
+          })
+        : await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
       data = {
         password: entry.secret,
         metadata: entry.metadata,
@@ -3266,7 +3464,10 @@ function setupIpcHandlers() {
         ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
       };
     } else {
-      data = await showSecret(secretPath);
+      const tracked = await withGpgDecryptTracking(secretPath, () => showSecret(secretPath));
+      data = tracked.value;
+      hardwareTouchVerified = tracked.hardwareTouchVerified;
+      touchPolicy = tracked.touchPolicy;
     }
 
     const uri = extractTotpFromSecret(data);
@@ -3276,8 +3477,13 @@ function setupIpcHandlers() {
         caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
         targetHandle: `void://${auditVaultId}/${secretPath}`,
         decision: 'approved',
-        touchVerified: false,
-        metadata: { field: 'totp', copied: false },
+        touchVerified: hardwareTouchVerified,
+        metadata: {
+          field: 'totp',
+          copied: false,
+          correlationId,
+          ...(hardwareTouchVerified ? { touchSource: 'yubikey-openpgp', touchPolicy } : {}),
+        },
       });
       return { copied: false, reason: 'No TOTP configured for this secret' };
     }
@@ -3292,8 +3498,13 @@ function setupIpcHandlers() {
       caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
       targetHandle: `void://${auditVaultId}/${secretPath}`,
       decision: 'approved',
-      touchVerified: false,
-      metadata: { field: 'totp', copied: true },
+      touchVerified: hardwareTouchVerified,
+      metadata: {
+        field: 'totp',
+        copied: true,
+        correlationId,
+        ...(hardwareTouchVerified ? { touchSource: 'yubikey-openpgp', touchPolicy } : {}),
+      },
     });
     return {
       copied: true,
@@ -3309,6 +3520,8 @@ function setupIpcHandlers() {
 
     const ctx = buildRendererAccessContext(event);
     let auditVaultId = vaultId || 'gopass';
+    let hardwareTouchVerified = false;
+    let touchPolicy: YubiKeyTouchPolicy | undefined;
     let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
     const registeredVaults = vaultRegistry.listVaults();
     if (registeredVaults.length > 0) {
@@ -3317,7 +3530,16 @@ function setupIpcHandlers() {
         throw new Error('No default vault is registered.');
       }
       auditVaultId = targetVaultId;
-      const entry = await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
+      const isGopassVault = getVaultKindSafe(targetVaultId) === 'gopass';
+      const entry = isGopassVault
+        ? await withGpgDecryptTracking(secretPath, () =>
+            vaultRegistry.getEntry(targetVaultId, secretPath, ctx)
+          ).then((t) => {
+            hardwareTouchVerified = t.hardwareTouchVerified;
+            touchPolicy = t.touchPolicy;
+            return t.value;
+          })
+        : await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
       data = {
         password: entry.secret,
         metadata: entry.metadata,
@@ -3325,7 +3547,10 @@ function setupIpcHandlers() {
         ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
       };
     } else {
-      data = await showSecret(secretPath);
+      const tracked = await withGpgDecryptTracking(secretPath, () => showSecret(secretPath));
+      data = tracked.value;
+      hardwareTouchVerified = tracked.hardwareTouchVerified;
+      touchPolicy = tracked.touchPolicy;
     }
 
     const uri = extractTotpFromSecret(data);
@@ -3335,8 +3560,12 @@ function setupIpcHandlers() {
         caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
         targetHandle: `void://${auditVaultId}/${secretPath}`,
         decision: 'approved',
-        touchVerified: false,
-        metadata: { field: 'totp_preview', hasTotp: false },
+        touchVerified: hardwareTouchVerified,
+        metadata: {
+          field: 'totp_preview',
+          hasTotp: false,
+          ...(hardwareTouchVerified ? { touchSource: 'yubikey-openpgp', touchPolicy } : {}),
+        },
       });
       return { hasTotp: false, reason: 'No TOTP configured for this secret' };
     }
@@ -3391,6 +3620,9 @@ function setupIpcHandlers() {
 
     const ctx = buildRendererAccessContext(event);
     let auditVaultId = vaultId || 'gopass';
+    const correlationId = randomUUID();
+    let hardwareTouchVerified = false;
+    let touchPolicy: YubiKeyTouchPolicy | undefined;
     try {
       let data: { password: string; metadata: Record<string, string>; rawBody: string; totpUri?: string };
       const registeredVaults = vaultRegistry.listVaults();
@@ -3400,11 +3632,16 @@ function setupIpcHandlers() {
           throw new Error('No default vault is registered.');
         }
         auditVaultId = targetVaultId;
-        const entry = await vaultRegistry.getEntry(
-          targetVaultId,
-          secretPath,
-          ctx
-        );
+        const isGopassVault = getVaultKindSafe(targetVaultId) === 'gopass';
+        const entry = isGopassVault
+          ? await withGpgDecryptTracking(secretPath, () =>
+              vaultRegistry.getEntry(targetVaultId, secretPath, ctx)
+            ).then((t) => {
+              hardwareTouchVerified = t.hardwareTouchVerified;
+              touchPolicy = t.touchPolicy;
+              return t.value;
+            })
+          : await vaultRegistry.getEntry(targetVaultId, secretPath, ctx);
         data = {
           password: entry.secret,
           metadata: entry.metadata,
@@ -3412,7 +3649,10 @@ function setupIpcHandlers() {
           ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
         };
       } else {
-        data = await showSecret(secretPath);
+        const tracked = await withGpgDecryptTracking(secretPath, () => showSecret(secretPath));
+        data = tracked.value;
+        hardwareTouchVerified = tracked.hardwareTouchVerified;
+        touchPolicy = tracked.touchPolicy;
       }
 
       let value: string | undefined;
@@ -3430,8 +3670,13 @@ function setupIpcHandlers() {
           caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
           targetHandle: `void://${auditVaultId}/${secretPath}`,
           decision: 'approved',
-          touchVerified: false,
-          metadata: { field, copied: false },
+          touchVerified: hardwareTouchVerified,
+          metadata: {
+            field,
+            copied: false,
+            correlationId,
+            ...(hardwareTouchVerified ? { touchSource: 'yubikey-openpgp', touchPolicy } : {}),
+          },
         });
         return { ok: true, copied: false };
       }
@@ -3444,8 +3689,13 @@ function setupIpcHandlers() {
         caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
         targetHandle: `void://${auditVaultId}/${secretPath}`,
         decision: 'approved',
-        touchVerified: false,
-        metadata: { field, copied: true },
+        touchVerified: hardwareTouchVerified,
+        metadata: {
+          field,
+          copied: true,
+          correlationId,
+          ...(hardwareTouchVerified ? { touchSource: 'yubikey-openpgp', touchPolicy } : {}),
+        },
       });
       return { ok: true, copied: true };
     } catch (err) {
@@ -3567,6 +3817,12 @@ function setupIpcHandlers() {
     assertNonEmptyString(vaultId, 'vaultId');
     assertNonEmptyString(id, 'entry id');
     const ctx = buildRendererAccessContext(event);
+    if (getVaultKindSafe(vaultId) === 'gopass') {
+      const tracked = await withGpgDecryptTracking(id, () =>
+        vaultRegistry.getEntry(vaultId, id, ctx)
+      );
+      return tracked.value;
+    }
     return vaultRegistry.getEntry(vaultId, id, ctx);
   });
 
@@ -5620,6 +5876,120 @@ function setupIpcHandlers() {
     return results;
   };
 
+  ipcMain.handle('integrations:get-status', async (): Promise<IntegrationsStatusSnapshot> => {
+    const paths = resolveIntegrationPaths({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appPath: app.getAppPath(),
+      execPath: process.execPath,
+    });
+    const mcpSnippets = buildMcpSnippets(paths);
+    const brokerable = await listBrokerableEntriesForMain().catch(() => []);
+    const currentSnap = originBridge.getCurrentOrigin();
+    const userDataDir = app.getPath('userData');
+    return {
+      paths,
+      mcpSnippets,
+      voidRunExample: `"${paths.runLauncherPath}" -- npm run dev`,
+      brokerableCount: brokerable.length,
+      activeLeaseCount: leaseManager.listActive().length,
+      extensionConnected: originBridge.hasFreshOrigin(),
+      ...(currentSnap?.origin ? { currentOrigin: currentSnap.origin } : {}),
+      originBridgeHost: checkOriginBridgeHostRegistered(userDataDir),
+    };
+  });
+
+  ipcMain.handle(
+    'integrations:register-origin-host',
+    async (
+      _,
+      extensionId?: string
+    ): Promise<{ ok: boolean; status?: OriginBridgeRegistrationStatus; error?: string }> => {
+      const paths = resolveIntegrationPaths({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        execPath: process.execPath,
+      });
+      return registerOriginBridgeNativeHost({
+        extensionId,
+        originHostPath: paths.originHostLauncherPath,
+        userDataDir: app.getPath('userData'),
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'integrations:open-extension-folder',
+    async (): Promise<{ ok: boolean; path: string; error?: string }> => {
+      const paths = resolveIntegrationPaths({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        execPath: process.execPath,
+      });
+      const errMsg = await shell.openPath(paths.extensionDirPath);
+      return {
+        ok: !errMsg,
+        path: paths.extensionDirPath,
+        ...(errMsg ? { error: errMsg } : {}),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'integrations:test-gatekeeper',
+    async (): Promise<{ ok: boolean; decision: string; leaseGranted: boolean }> => {
+      const caller: CallerAttribution = {
+        pid: process.pid,
+        processName: 'Void Walkthrough (Demo)',
+        verified: true,
+        transport: 'internal',
+      };
+      const res = await showGatekeeperPrompt({
+        id: generateGatekeeperPromptId('demo'),
+        mode: 'agent-consent',
+        caller,
+        intentSummary: {
+          summary: 'Interactive walkthrough test — no real secret will be accessed.',
+          riskLevel: 'low',
+          signals: ['read_only'],
+        },
+        payload: {
+          targetHandle: 'void://demo/stripe-sandbox',
+          allowedHosts: ['api.stripe.com'],
+          injectMode: 'http_header',
+          requestedTtlSeconds: 60,
+          requireTouch: false,
+          reason: 'Interactive walkthrough test — no real secret will be accessed.',
+        },
+      });
+      const approved = Boolean(
+        res.ok ||
+          res.decision === 'approved' ||
+          res.decision === 'approved_once' ||
+          res.decision === 'approved_ttl'
+      );
+      if (approved) {
+        leaseManager.grant({
+          callerFingerprint: buildCallerFingerprint(caller),
+          callerName: 'Void Walkthrough (Demo)',
+          callerPid: process.pid,
+          handle: 'void://demo/stripe-sandbox',
+          scope: 'api.stripe.com',
+          injectMode: 'http_header',
+          ttlSeconds: res.leaseTtlSeconds && res.leaseTtlSeconds > 0 ? res.leaseTtlSeconds : 60,
+          touchVerified: Boolean(res.touchVerified),
+        });
+      }
+      return {
+        ok: approved,
+        decision: res.decision || (approved ? 'approved' : 'denied'),
+        leaseGranted: approved,
+      };
+    }
+  );
+
   ipcMain.handle(
     'workflows:email-migration',
     async (_, req: EmailMigrationIpcRequest) => {
@@ -6286,6 +6656,10 @@ app.whenReady().then(async () => {
       endpoint: getGatekeeperEndpointPath(),
       bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
       onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
+      onOriginReport: (report) => {
+        const snap = originBridge.reportOrigin(report);
+        return snap ? { ok: true, origin: snap.origin } : { ok: false, error: 'Invalid origin' };
+      },
       onBrokerAction: createIpcBrokerRouter(
         {
           listBrokerable: () => listBrokerableEntriesForMain(),
@@ -6300,6 +6674,14 @@ app.whenReady().then(async () => {
     gatekeeperServer.start().catch((err) => {
       console.error('Failed to start Gatekeeper IPC server:', err);
     });
+
+    probeYubiKeyTouchPolicies()
+      .then((policies) => {
+        if (policies.detected) {
+          cachedYubiKeyDecTouchPolicy = policies.dec;
+        }
+      })
+      .catch(() => {});
 
     reconcilePinentry(currentConfig, {
       appVersion: app.getVersion(),

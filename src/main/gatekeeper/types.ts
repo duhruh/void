@@ -23,7 +23,8 @@ export type GatekeeperPromptMode =
   | 'legacy-pin'
   | 'age-plugin'
   | 'biometric'
-  | 'agent-consent';
+  | 'agent-consent'
+  | 'hardware-touch';
 
 export type GatekeeperDecision =
   | 'approved'
@@ -78,11 +79,21 @@ export interface AgentConsentPromptPayload {
   reason?: string;
 }
 
+export interface HardwareTouchPromptPayload {
+  title?: string;
+  message: string;
+  secretLabel?: string;
+  mechanism: 'yubikey-openpgp' | 'yubikey-age' | 'security-key';
+  policy?: string;
+  afterPinAccepted?: boolean;
+}
+
 export type GatekeeperPromptRequest =
   | { id: string; mode: 'legacy-pin'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: LegacyPinPromptPayload; timeoutMs?: number }
   | { id: string; mode: 'age-plugin'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: AgePluginPromptPayload; timeoutMs?: number }
   | { id: string; mode: 'biometric'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: BiometricPromptPayload; timeoutMs?: number }
-  | { id: string; mode: 'agent-consent'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: AgentConsentPromptPayload; timeoutMs?: number };
+  | { id: string; mode: 'agent-consent'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: AgentConsentPromptPayload; timeoutMs?: number }
+  | { id: string; mode: 'hardware-touch'; caller?: CallerAttribution; intentSummary?: BrokerIntentSummary; payload: HardwareTouchPromptPayload; timeoutMs?: number };
 
 export interface GatekeeperPromptResponse {
   id?: string;

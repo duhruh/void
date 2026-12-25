@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import AuditLogView from './AuditLogView';
+import AuditLogView, { groupAuditEntries } from './AuditLogView';
 import type { AuditLogEntry } from '../../main/gatekeeper/auditLog';
 
 const sampleEntries: AuditLogEntry[] = [
@@ -260,5 +260,71 @@ describe('AuditLogView Component', () => {
     expect(screen.getAllByText('Swapped Handle').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Allowed Once').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Allowlisted').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('groups pinentry + vault_read + clipboard_copy into one expandable row with Touch badge', async () => {
+    const groupedEntries: AuditLogEntry[] = [
+      {
+        timestamp: '2026-12-25T01:51:14.000Z',
+        eventId: 'evt-copy',
+        prevHash: '2'.repeat(64),
+        entryHash: '3'.repeat(64),
+        eventType: 'clipboard_copy',
+        caller: { id: 'quick-access', verified: true },
+        targetHandle: 'void://default/archive/homelab/pallet/deluge',
+        decision: 'approved',
+        touchVerified: true,
+        metadata: { touchSource: 'yubikey-openpgp', touchPolicy: 'on' },
+      },
+      {
+        timestamp: '2026-12-25T01:51:14.000Z',
+        eventId: 'evt-read',
+        prevHash: '1'.repeat(64),
+        entryHash: '2'.repeat(64),
+        eventType: 'vault_read',
+        caller: { id: 'quick-access', verified: true },
+        targetHandle: 'void://default/archive/homelab/pallet/deluge',
+        decision: 'approved',
+        touchVerified: true,
+        metadata: { touchSource: 'yubikey-openpgp', touchPolicy: 'on' },
+      },
+      {
+        timestamp: '2026-12-25T01:51:11.000Z',
+        eventId: 'evt-pin',
+        prevHash: '0'.repeat(64),
+        entryHash: '1'.repeat(64),
+        eventType: 'gatekeeper_prompt',
+        caller: { id: 'pinentry-void.exe', verified: true },
+        targetHandle: 'pinentry://getpin',
+        decision: 'approved',
+        touchVerified: false,
+      },
+    ];
+
+    const grouped = groupAuditEntries(groupedEntries);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0].label).toBe('Quick Access Copy');
+    expect(grouped[0].children).toHaveLength(3);
+    expect(grouped[0].touchVerified).toBe(true);
+    expect(grouped[0].touchTooltip).toContain('OpenPGP dec: on');
+
+    vi.mocked(window.audit!.query).mockResolvedValue(groupedEntries);
+    await act(async () => {
+      render(<AuditLogView />);
+    });
+
+    expect(screen.getAllByTestId('audit-grouped-row')).toHaveLength(1);
+    expect(screen.getByText('Quick Access Copy')).toBeInTheDocument();
+    expect(screen.getByText('+3 steps')).toBeInTheDocument();
+    expect(screen.getByTestId('touch-verified-chip')).toHaveTextContent('Touch ✓');
+
+    // Expand sub-rows
+    fireEvent.click(screen.getByTestId('audit-group-expand-btn'));
+    expect(screen.getByTestId('audit-grouped-details')).toBeInTheDocument();
+    expect(screen.getByText('pinentry://getpin')).toBeInTheDocument();
+
+    // Turn grouping off -> all 3 atomic rows shown
+    fireEvent.click(screen.getByLabelText('Group related actions'));
+    expect(screen.getAllByTestId('audit-row')).toHaveLength(3);
   });
 });

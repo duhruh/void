@@ -29,6 +29,10 @@ import HistoryIcon from '@mui/icons-material/HistoryOutlined';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
+import EditIcon from '@mui/icons-material/EditOutlined';
+import PhonelinkLockIcon from '@mui/icons-material/PhonelinkLockOutlined';
+import PersonIcon from '@mui/icons-material/PersonOutlineOutlined';
+import MoreHorizIcon from '@mui/icons-material/MoreHorizOutlined';
 import Fuse from 'fuse.js';
 import { AppConfig } from '../../main/config';
 import type { TotpEncoder } from '../../main/totp';
@@ -148,6 +152,90 @@ const renderIntentIcon = (kind: ParsedIntentCommand['kind']) => {
   }
 };
 
+interface QuickAccessPaletteCommand {
+  command: string;
+  title: string;
+  description: string;
+  syntax?: string;
+  immediate: boolean;
+  kind: 'share' | 'lease' | 'redact' | 'ask' | 'audit' | 'new' | 'totp';
+}
+
+export const QUICK_ACCESS_COMMANDS: QuickAccessPaletteCommand[] = [
+  {
+    command: '/share',
+    title: 'Send one-time secret',
+    description: 'Create an encrypted, self-destructing Void Drop link or QR',
+    syntax: '/share <secret> 10m',
+    immediate: false,
+    kind: 'share',
+  },
+  {
+    command: '/lease',
+    title: 'Grant agent access',
+    description: 'Give an AI agent temporary scoped access without revealing the secret',
+    syntax: '/lease <handle> 5m',
+    immediate: false,
+    kind: 'lease',
+  },
+  {
+    command: '/redact',
+    title: 'Scrub secrets from text',
+    description: 'Strip API keys and tokens before sharing',
+    immediate: true,
+    kind: 'redact',
+  },
+  {
+    command: '/ask',
+    title: 'Ask local AI about a note',
+    description: 'Private RAM-only Q&A on notes and PDFs',
+    syntax: '/ask <question>',
+    immediate: false,
+    kind: 'ask',
+  },
+  {
+    command: '/audit',
+    title: 'Inspect activity log',
+    description: 'Filter verified vault access and touch events',
+    immediate: true,
+    kind: 'audit',
+  },
+  {
+    command: '/new',
+    title: 'Quick-create secret',
+    description: 'Generate and save a new login',
+    syntax: '/new domain user',
+    immediate: false,
+    kind: 'new',
+  },
+  {
+    command: '/totp',
+    title: '2FA codes only',
+    description: 'Filter to secrets with authenticator codes',
+    immediate: true,
+    kind: 'totp',
+  },
+];
+
+const renderPaletteCommandIcon = (kind: QuickAccessPaletteCommand['kind']) => {
+  switch (kind) {
+    case 'share':
+      return <ShareIcon fontSize="small" />;
+    case 'lease':
+      return <KeyIcon fontSize="small" />;
+    case 'redact':
+      return <ShieldIcon fontSize="small" />;
+    case 'ask':
+      return <HelpOutlineIcon fontSize="small" />;
+    case 'audit':
+      return <HistoryIcon fontSize="small" />;
+    case 'new':
+      return <AddCircleIcon fontSize="small" />;
+    case 'totp':
+      return <PhonelinkLockIcon fontSize="small" />;
+  }
+};
+
 export default function QuickAccess({ config }: QuickAccessProps) {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
@@ -171,6 +259,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const [localContext, setLocalContext] = useState<LocalContextSnapshot | null>(null);
   const [semanticResults, setSemanticResults] = useState<SemanticIndexSearchResult[]>([]);
   const [isSemanticLoading, setIsSemanticLoading] = useState(false);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [actionsMenuIndex, setActionsMenuIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const previewRequestIdRef = useRef(0);
@@ -192,7 +282,10 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     setIngestError('');
   };
 
-  const activeCommand = useMemo(() => parseQuickAccessCommand(query), [query]);
+  const activeCommand = useMemo(
+    () => (query.trim() === '/' ? null : parseQuickAccessCommand(query)),
+    [query]
+  );
   const totpMode = useMemo(() => parseTotpModeQuery(query), [query]);
   const parsedIntent = useMemo(
     () => (activeCommand || totpMode.active ? null : parseIntentCommand(query)),
@@ -200,6 +293,22 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   );
   const directIntentCommand = parsedIntent?.mode === 'command' ? parsedIntent : null;
   const suggestedIntentAction = parsedIntent?.mode === 'suggestion' ? parsedIntent : null;
+  const slashPaletteQuery = query.trim();
+  const isSlashPaletteOpen =
+    slashPaletteQuery.startsWith('/') &&
+    !activeCommand &&
+    !directIntentCommand &&
+    !totpMode.active;
+  const filteredPaletteCommands = useMemo(() => {
+    if (!isSlashPaletteOpen) return [];
+    const token = slashPaletteQuery.split(/\s+/)[0].toLowerCase();
+    if (token === '/') return QUICK_ACCESS_COMMANDS;
+    return QUICK_ACCESS_COMMANDS.filter(
+      (cmd) =>
+        cmd.command.toLowerCase().startsWith(token) ||
+        cmd.title.toLowerCase().includes(token.slice(1))
+    );
+  }, [isSlashPaletteOpen, slashPaletteQuery]);
   const instantDuplicate =
     activeCommand?.kind === 'instant-create' && secrets.includes(activeCommand.path);
 
@@ -395,6 +504,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         resetIngestState(true);
         clearSemanticState();
         setLocalContext(null);
+        setActionsMenuOpen(false);
+        setActionsMenuIndex(0);
       });
       if (unsubPurge) cleanups.push(unsubPurge);
     }
@@ -420,6 +531,8 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   // Reset selection to the top match whenever the query or active mode changes
   useEffect(() => {
     setSelectedIndex(0);
+    setActionsMenuOpen(false);
+    setActionsMenuIndex(0);
   }, [query, activeCommand, directIntentCommand, totpMode.active, totpMode.searchTerm]);
 
   // Layer asynchronous encrypted semantic search (ai-index.age) beneath deterministic matches
@@ -802,6 +915,106 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   const scPreviewTotp = config.application.shortcut_preview_totp || 'Alt+T';
   const scEdit = config.application.shortcut_edit_secret || 'Alt+E';
 
+  const executePaletteCommand = async (cmd: QuickAccessPaletteCommand) => {
+    if (cmd.immediate) {
+      if (cmd.kind === 'totp') {
+        setQuery('/totp ');
+        setTimeout(() => inputRef.current?.focus(), 10);
+        return;
+      }
+      if (cmd.kind === 'audit') {
+        const parsed = parseIntentCommand('/audit');
+        if (parsed) {
+          await executeIntentCommand(parsed);
+        }
+        return;
+      }
+      if (cmd.kind === 'redact') {
+        const parsed = parseIntentCommand('/redact');
+        if (parsed) {
+          await executeIntentCommand(parsed);
+        }
+        return;
+      }
+    }
+    setQuery(`${cmd.command} `);
+    setSelectedIndex(0);
+    setTimeout(() => inputRef.current?.focus(), 10);
+  };
+
+  const buildQuickActions = (activePath: string) => [
+    {
+      id: 'copy-password',
+      label: 'Copy Password',
+      shortcut: 'Enter',
+      icon: <CopyIcon fontSize="small" />,
+      run: () => void copyToClipboardAndClose(activePath, 'password'),
+    },
+    {
+      id: 'copy-username',
+      label: 'Copy Username',
+      shortcut: formatShortcutForDisplay(scUsername),
+      icon: <PersonIcon fontSize="small" />,
+      run: () => void copyToClipboardAndClose(activePath, 'username'),
+    },
+    {
+      id: 'copy-totp',
+      label: 'Copy 2FA Code',
+      shortcut: formatShortcutForDisplay(scTotp),
+      icon: <PhonelinkLockIcon fontSize="small" />,
+      run: () => void copyToClipboardAndClose(activePath, 'totp'),
+    },
+    {
+      id: 'preview-totp',
+      label: 'Live 2FA Preview',
+      shortcut: formatShortcutForDisplay(scPreviewTotp),
+      icon: <VisibilityIcon fontSize="small" />,
+      run: () => {
+        setActionsMenuOpen(false);
+        void togglePreviewTotp(activePath);
+      },
+    },
+    {
+      id: 'edit-secret',
+      label: 'Edit & Agent Policy in Vault',
+      shortcut: formatShortcutForDisplay(scEdit),
+      icon: <EditIcon fontSize="small" />,
+      run: () => {
+        setActionsMenuOpen(false);
+        clearPreviewState();
+        if (window.windowControl) {
+          if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+            localStorage.setItem('focused-secret-path', activePath);
+          }
+          void window.windowControl.openDashboard({ action: 'edit', path: activePath });
+          void window.windowControl.hideQuickAccess();
+        }
+      },
+    },
+    {
+      id: 'share-drop',
+      label: 'Share via Void Drop',
+      shortcut: '/share',
+      icon: <ShareIcon fontSize="small" />,
+      run: () => {
+        setActionsMenuOpen(false);
+        setQuery(`/share ${activePath} 10m`);
+        setTimeout(() => inputRef.current?.focus(), 10);
+      },
+    },
+    {
+      id: 'lease-agent',
+      label: 'Grant Agent Lease',
+      shortcut: '/lease',
+      icon: <KeyIcon fontSize="small" />,
+      run: () => {
+        setActionsMenuOpen(false);
+        setQuery(`/lease ${activePath} 5m`);
+        setTimeout(() => inputRef.current?.focus(), 10);
+      },
+    },
+  ];
+
   // Keyboard Navigation
   const handleKeyDown = async (e: React.KeyboardEvent) => {
     // Local Ctrl+N / Ctrl+Shift+N (Cmd on macOS): open Quick Create even when search has 0 results
@@ -822,14 +1035,57 @@ export default function QuickAccess({ config }: QuickAccessProps) {
       return;
     }
 
+    if (e.key === 'Tab') {
+      const activePath = getPathAtIndex(selectedIndex);
+      if (activePath && !ingestOpen && !activeCommand && !directIntentCommand && !isSlashPaletteOpen) {
+        e.preventDefault();
+        setActionsMenuOpen((prev) => !prev);
+        setActionsMenuIndex(0);
+        return;
+      }
+    }
+
+    if (actionsMenuOpen) {
+      const activePath = getPathAtIndex(selectedIndex);
+      const actions = activePath ? buildQuickActions(activePath) : [];
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setActionsMenuOpen(false);
+        return;
+      }
+      if (e.key === 'ArrowDown' && actions.length > 0) {
+        e.preventDefault();
+        setActionsMenuIndex((prev) => (prev < actions.length - 1 ? prev + 1 : 0));
+        return;
+      }
+      if (e.key === 'ArrowUp' && actions.length > 0) {
+        e.preventDefault();
+        setActionsMenuIndex((prev) => (prev > 0 ? prev - 1 : actions.length - 1));
+        return;
+      }
+      if (e.key === 'Enter' && actions[actionsMenuIndex]) {
+        e.preventDefault();
+        actions[actionsMenuIndex].run();
+        return;
+      }
+    }
+
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex((prev) => (prev < totalResultCount - 1 ? prev + 1 : prev));
+      if (isSlashPaletteOpen && filteredPaletteCommands.length > 0) {
+        setSelectedIndex((prev) => (prev < filteredPaletteCommands.length - 1 ? prev + 1 : prev));
+      } else {
+        setSelectedIndex((prev) => (prev < totalResultCount - 1 ? prev + 1 : prev));
+      }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIndex((prev) => (prev > 0 ? prev - 1 : prev));
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (actionsMenuOpen) {
+        setActionsMenuOpen(false);
+        return;
+      }
       if (ingestOpen) {
         void handleIngestCancel();
         return;
@@ -849,6 +1105,11 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
       if (directIntentCommand) {
         await executeIntentCommand(directIntentCommand);
+        return;
+      }
+
+      if (isSlashPaletteOpen && filteredPaletteCommands[selectedIndex]) {
+        await executePaletteCommand(filteredPaletteCommands[selectedIndex]);
         return;
       }
 
@@ -1175,6 +1436,102 @@ export default function QuickAccess({ config }: QuickAccessProps) {
                 </ListItem>
               </List>
             </Box>
+          ) : isSlashPaletteOpen && filteredPaletteCommands.length > 0 ? (
+            <List
+              disablePadding
+              data-testid="quick-access-command-palette"
+              aria-label="Quick Access commands"
+            >
+              <Typography
+                variant="caption"
+                sx={{
+                  px: 2,
+                  py: 0.75,
+                  display: 'block',
+                  color: 'var(--color-outline)',
+                  fontWeight: 600,
+                  letterSpacing: '0.04em',
+                  textTransform: 'uppercase',
+                  fontSize: '10.5px',
+                }}
+              >
+                Commands — Select to run or fill in
+              </Typography>
+              {filteredPaletteCommands.map((cmd, idx) => {
+                const isSelected = idx === selectedIndex;
+                return (
+                  <ListItem
+                    key={cmd.command}
+                    data-testid={`palette-cmd-${cmd.kind}`}
+                    onClick={() => void executePaletteCommand(cmd)}
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    sx={{
+                      padding: '10px 16px',
+                      borderRadius: '12px',
+                      mb: '2px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1.5,
+                      backgroundColor: isSelected
+                        ? 'var(--color-primary-container)'
+                        : 'transparent',
+                      color: isSelected
+                        ? 'var(--color-on-primary-container)'
+                        : 'inherit',
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                      <ListItemIcon
+                        sx={{
+                          minWidth: 36,
+                          color: isSelected ? 'var(--color-primary)' : 'var(--color-outline)',
+                        }}
+                      >
+                        {renderPaletteCommandIcon(cmd.kind)}
+                      </ListItemIcon>
+                      <ListItemText
+                        primary={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <Typography
+                              component="span"
+                              sx={{
+                                fontFamily: 'var(--font-mono)',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                color: 'var(--color-primary)',
+                              }}
+                            >
+                              {cmd.command}
+                            </Typography>
+                            <Typography component="span" sx={{ fontSize: '13.5px', fontWeight: 600 }}>
+                              {cmd.title}
+                            </Typography>
+                          </Box>
+                        }
+                        secondary={cmd.description}
+                        secondaryTypographyProps={{
+                          fontSize: '11.5px',
+                          color: 'var(--color-on-surface-variant)',
+                        }}
+                      />
+                    </Box>
+                    <Chip
+                      size="small"
+                      label={cmd.immediate ? 'Run ↵' : cmd.syntax || 'Fill ↵'}
+                      variant="outlined"
+                      sx={{
+                        height: 21,
+                        fontSize: '10.5px',
+                        fontFamily: cmd.immediate ? 'inherit' : 'var(--font-mono)',
+                        flexShrink: 0,
+                      }}
+                    />
+                  </ListItem>
+                );
+              })}
+            </List>
           ) : filtered.length === 0 && visibleSemanticResults.length === 0 ? (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
               <Box sx={{ padding: '32px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -1686,24 +2043,123 @@ export default function QuickAccess({ config }: QuickAccessProps) {
           </Typography>
         )}
 
-        {/* Footer shortcuts */}
+        {/* Contextual Actions Popover (Tab) */}
+        {actionsMenuOpen && (() => {
+          const activePath = getPathAtIndex(selectedIndex);
+          if (!activePath) return null;
+          const actions = buildQuickActions(activePath);
+          return (
+            <Paper
+              elevation={4}
+              data-testid="quick-access-actions-menu"
+              aria-label="Actions for selected secret"
+              sx={{
+                position: 'absolute',
+                right: 16,
+                bottom: 54,
+                width: 280,
+                borderRadius: '14px',
+                border: '1px solid var(--specular-edge-strong)',
+                backgroundColor: 'var(--color-surface)',
+                boxShadow: 'var(--elevation-3)',
+                p: 0.75,
+                zIndex: 20,
+              }}
+            >
+              <Typography
+                variant="caption"
+                noWrap
+                sx={{
+                  px: 1.25,
+                  py: 0.5,
+                  display: 'block',
+                  color: 'var(--color-outline)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '10.5px',
+                  borderBottom: '1px solid var(--specular-edge)',
+                  mb: 0.5,
+                }}
+              >
+                {activePath}
+              </Typography>
+              <List disablePadding>
+                {actions.map((act, idx) => (
+                  <ListItem
+                    key={act.id}
+                    data-testid={`quick-action-${act.id}`}
+                    onClick={act.run}
+                    onMouseEnter={() => setActionsMenuIndex(idx)}
+                    sx={{
+                      px: 1.25,
+                      py: 0.6,
+                      borderRadius: '8px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1,
+                      backgroundColor:
+                        idx === actionsMenuIndex ? 'var(--color-primary-container)' : 'transparent',
+                      color:
+                        idx === actionsMenuIndex
+                          ? 'var(--color-on-primary-container)'
+                          : 'var(--color-on-surface)',
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                      <Box sx={{ display: 'flex', color: 'var(--color-primary)' }}>{act.icon}</Box>
+                      <Typography variant="body2" noWrap sx={{ fontSize: '12.5px', fontWeight: 500 }}>
+                        {act.label}
+                      </Typography>
+                    </Box>
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: '10.5px',
+                        color: 'var(--color-outline)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {act.shortcut}
+                    </Typography>
+                  </ListItem>
+                ))}
+              </List>
+            </Paper>
+          );
+        })()}
+
+        {/* Footer shortcuts — calm single line */}
         <Box
+          data-testid="quick-access-footer"
           sx={{
-            padding: '12px 20px',
+            padding: '10px 20px',
             backgroundColor: 'var(--color-surface-variant)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            gap: 1.5,
             borderTop: '1px solid var(--color-surface-variant)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
           }}
         >
-          <Typography
-            variant="caption"
-            sx={{ color: 'var(--color-on-surface-variant)', display: 'flex', gap: 1.5, flexWrap: 'wrap' }}
+          <Box
+            sx={{
+              color: 'var(--color-on-surface-variant)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1.25,
+              fontSize: '12px',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
           >
             {totpMode.active ? (
               <>
-                <span><strong>Enter</strong> Copy TOTP</span>
+                <span><strong>↵</strong> Copy 2FA</span>
                 <span>•</span>
                 <span><strong>{formatShortcutForDisplay(scPreviewTotp)}</strong> Preview</span>
                 <span>•</span>
@@ -1711,27 +2167,63 @@ export default function QuickAccess({ config }: QuickAccessProps) {
               </>
             ) : (
               <>
-                <span><strong>Ctrl+N</strong> Quick Create</span>
+                <span><strong>↵</strong> Copy</span>
                 <span>•</span>
-                <span><strong>/new</strong> domain user</span>
+                <Button
+                  size="small"
+                  variant="text"
+                  data-testid="quick-access-tab-actions-btn"
+                  disabled={!getPathAtIndex(selectedIndex) || isSlashPaletteOpen || ingestOpen}
+                  startIcon={<MoreHorizIcon sx={{ fontSize: 15 }} />}
+                  onClick={() => {
+                    setActionsMenuOpen((prev) => !prev);
+                    setActionsMenuIndex(0);
+                  }}
+                  sx={{
+                    minWidth: 'auto',
+                    px: 0.75,
+                    py: 0,
+                    height: 22,
+                    fontSize: '12px',
+                    textTransform: 'none',
+                    color: 'var(--color-on-surface-variant)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <strong>Tab</strong>&nbsp;Actions
+                </Button>
                 <span>•</span>
-                <span><strong>/totp</strong> 2FA</span>
+                <Button
+                  size="small"
+                  variant="text"
+                  data-testid="quick-access-commands-btn"
+                  onClick={() => {
+                    setQuery('/');
+                    setActionsMenuOpen(false);
+                    setTimeout(() => inputRef.current?.focus(), 10);
+                  }}
+                  sx={{
+                    minWidth: 'auto',
+                    px: 0.75,
+                    py: 0,
+                    height: 22,
+                    fontSize: '12px',
+                    textTransform: 'none',
+                    color: 'var(--color-on-surface-variant)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <strong>/</strong>&nbsp;Commands
+                </Button>
                 <span>•</span>
-                <span><strong>/share /lease /audit /redact /ask</strong></span>
-                <span>•</span>
-                <span><strong>{formatShortcutForDisplay(scPassword)}</strong> Pass</span>
-                <span>•</span>
-                <span><strong>{formatShortcutForDisplay(scUsername)}</strong> User</span>
-                <span>•</span>
-                <span><strong>{formatShortcutForDisplay(scTotp)}</strong> TOTP</span>
-                <span>•</span>
-                <span><strong>{formatShortcutForDisplay(scPreviewTotp)}</strong> Preview</span>
-                <span>•</span>
-                <span><strong>{formatShortcutForDisplay(scEdit)}</strong> Edit</span>
+                <span><strong>Esc</strong> Close</span>
               </>
             )}
-          </Typography>
-          <Typography variant="caption" sx={{ color: 'var(--color-outline)', fontWeight: 500 }}>
+          </Box>
+          <Typography
+            variant="caption"
+            sx={{ color: 'var(--color-outline)', fontWeight: 500, flexShrink: 0 }}
+          >
             Void (Q)
           </Typography>
         </Box>

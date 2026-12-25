@@ -87,6 +87,10 @@ import type { DestinationPermissionStatus } from '../main/firewall/targetInspect
 import type { LocalContextSnapshot } from '../main/firewall/contextAwareness';
 import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/firewall/originBridge';
 import type {
+  IntegrationsStatusSnapshot,
+  OriginBridgeRegistrationStatus,
+} from '../main/integrationsService';
+import type {
   RepoOnboardingExecutePlan,
   RepoOnboardingExecuteResult,
   RepoOnboardingPreviewInput,
@@ -193,6 +197,7 @@ declare global {
       onConfigChanged(callback: (config: AppConfig) => void): () => void;
     };
     windowControl: {
+      showQuickAccess?(): Promise<void>;
       hideQuickAccess(): Promise<void>;
       openQuickCreate(draft?: QuickCreateDraft): Promise<void>;
       hideQuickCreate(): Promise<void>;
@@ -319,6 +324,7 @@ declare global {
       getActivePrompt(): Promise<GatekeeperPromptRequest | null>;
       resize?(height: number): Promise<void>;
       respond(response: GatekeeperPromptResponse): Promise<void>;
+      hideHint?(): Promise<void>;
       getStatus(): Promise<PinentryStatus>;
       testPrompt(): Promise<{ ok: boolean; error?: string }>;
       requestBiometric(payload: BiometricPromptPayload): Promise<GatekeeperPromptResponse>;
@@ -493,6 +499,14 @@ declare global {
       repoOnboardingScan(dirPath: string): Promise<RepoOnboardingScanResult>;
       repoOnboardingPreview(input: RepoOnboardingPreviewInput): Promise<RepoOnboardingPreviewResult>;
       repoOnboardingExecute(plan: RepoOnboardingExecutePlan): Promise<RepoOnboardingExecuteResult>;
+    };
+    integrations?: {
+      getStatus(): Promise<IntegrationsStatusSnapshot>;
+      registerOriginHost(
+        extensionId?: string
+      ): Promise<{ ok: boolean; status?: OriginBridgeRegistrationStatus; error?: string }>;
+      openExtensionFolder(): Promise<{ ok: boolean; path: string; error?: string }>;
+      testGatekeeper(): Promise<{ ok: boolean; decision: string; leaseGranted: boolean }>;
     };
   }
 }
