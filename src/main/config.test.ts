@@ -719,4 +719,27 @@ describe('Config Manager', () => {
       });
     });
   });
+
+  describe('default_home_view', () => {
+    it('defaults to briefing and preserves valid vault override on load and save', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+      expect(loadConfig('/mock/dir/config.json').application.default_home_view).toBe('briefing');
+
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ application: { default_home_view: 'vault' } })
+      );
+      const loadedVault = loadConfig('/mock/dir/config.json');
+      expect(loadedVault.application.default_home_view).toBe('vault');
+
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ application: { default_home_view: 'invalid-value' } })
+      );
+      expect(loadConfig('/mock/dir/config.json').application.default_home_view).toBe('briefing');
+
+      saveConfig(loadedVault, '/mock/dir/config.json');
+      const written = JSON.parse(vi.mocked(fs.writeFileSync).mock.calls.at(-1)![1] as string);
+      expect(written.application.default_home_view).toBe('vault');
+    });
+  });
 });

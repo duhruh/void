@@ -59,6 +59,7 @@ import type {
   IngestedEntryDraft,
 } from './core/ai/types';
 import type { IngestApproveResult, IngestParseResult } from './core/ai/ingestionService';
+import type { SecurityBriefingSnapshot } from './core/ai/briefingService';
 import type {
   DraftBrokerPolicyInput,
   DraftBrokerPolicyResult,
@@ -726,6 +727,10 @@ contextBridge.exposeInMainWorld('broker', {
 
 contextBridge.exposeInMainWorld('ai', {
   getStatus: (): Promise<AiStatusSnapshot> => ipcRenderer.invoke('ai:status'),
+  getSecurityBriefing: (options?: { windowHours?: number }): Promise<SecurityBriefingSnapshot> =>
+    options !== undefined
+      ? ipcRenderer.invoke('ai:get-security-briefing', options)
+      : ipcRenderer.invoke('ai:get-security-briefing'),
   listProviders: (): Promise<AiProviderSummary[]> => ipcRenderer.invoke('ai:list-providers'),
   getConfig: (): Promise<AiConfig> => ipcRenderer.invoke('ai:get-config'),
   updateConfig: (config: Partial<AiConfig>): Promise<AiConfig> =>

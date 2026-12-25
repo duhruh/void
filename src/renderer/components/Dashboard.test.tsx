@@ -27,6 +27,7 @@ describe('Dashboard Component', () => {
       clipboard_purge_delay_seconds: 45,
       global_hotkey: 'Ctrl+Shift+P',
       show_dashboard_on_startup: true,
+      default_home_view: 'vault',
       shortcut_copy_password: 'Control+C',
       shortcut_copy_username: 'Alt+U',
       shortcut_copy_totp: 'Alt+O',
@@ -1338,5 +1339,83 @@ describe('Dashboard Component', () => {
     expect(screen.queryByText('banking')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Expand personal' })).toBeInTheDocument();
     expect(screen.getByText('infra')).toBeInTheDocument();
+  });
+
+  it('defaults to Security Briefing when default_home_view is omitted and persists toggle', async () => {
+    const defaultHomeConfig = {
+      ...mockConfig,
+      application: {
+        ...mockConfig.application,
+        default_home_view: undefined,
+      },
+    };
+    window.ai = {
+      getSecurityBriefing: vi.fn().mockResolvedValue({
+        generatedAt: '2026-12-24T18:00:00.000Z',
+        windowHours: 24,
+        aiEnabled: false,
+        cloudActive: false,
+        auditChainValid: true,
+        digest: {
+          headline: 'All quiet in your vault',
+          summary: 'No vault, broker, or firewall events were recorded in the last 24 hours.',
+          highlights: ['Hash-chained audit log verified.'],
+          source: 'deterministic',
+          generatedAt: '2026-12-24T18:00:00.000Z',
+          windowHours: 24,
+          aiEnhanced: false,
+          stats: {
+            totalEvents: 0,
+            brokerRequests: 0,
+            brokerLeases: 0,
+            blockedHostRedirects: 0,
+            firewallIntercepts: 0,
+            firewallSaves: 0,
+            unusualParentProcesses: 0,
+            policyDenials: 0,
+            vaultReads: 0,
+            vaultWrites: 0,
+            voidDropEvents: 0,
+          },
+        },
+        activeLeases: [],
+        actionQueue: [],
+      }),
+    } as any;
+
+    function StatefulDashboard({ initialConfig }: { initialConfig: any }) {
+      const [cfg, setCfg] = React.useState(initialConfig);
+      return <Dashboard config={cfg} setConfig={setCfg} />;
+    }
+
+    await act(async () => {
+      render(<StatefulDashboard initialConfig={defaultHomeConfig} />);
+    });
+
+    expect(screen.getByTestId('security-briefing-home')).toBeInTheDocument();
+    expect(screen.getByText('All quiet in your vault')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open Vault Inspector' }));
+    });
+
+    expect(screen.queryByTestId('security-briefing-home')).not.toBeInTheDocument();
+    expect(screen.getByText('personal')).toBeInTheDocument();
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        application: expect.objectContaining({ default_home_view: 'vault' }),
+      })
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Security Briefing' }));
+    });
+
+    expect(screen.getByTestId('security-briefing-home')).toBeInTheDocument();
+    expect(window.config.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        application: expect.objectContaining({ default_home_view: 'briefing' }),
+      })
+    );
   });
 });
