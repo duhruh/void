@@ -190,6 +190,11 @@ After the release PR is squash-merged into `main`:
    - **macOS Apple Silicon (`osx-arm64`)**: `Void-osx-arm64-Setup.pkg`, `releases.osx-arm64.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
    - **macOS Intel (`osx-x64`)**: `Void-osx-x64-Setup.pkg`, `releases.osx-x64.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
    - **Linux (`linux`)**: `Void.AppImage`, `releases.linux.json`, full `.nupkg` (and delta `.nupkg` from the 2nd release onward)
+   - **Android (`android`)**: `Void-Android-arm64-v8a.apk`, `Void-Android-universal.apk`, and `Void-Android-SHA256SUMS.txt` (Obtainium-compatible; filter regex `Void-Android-arm64-v8a\.apk$`)
+
+   > **Android Release Signing & GitHub OAuth Secrets (Optional):** Configure these repository secrets under **Settings → Secrets and variables → Actions** for production-signed APKs and one-tap GitHub Deploy Key onboarding:
+   > - `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (if unset, release APKs safely fall back to debug signing so CI releases never break)
+   > - `VOID_GITHUB_CLIENT_ID` (GitHub OAuth App Client ID for Device Flow onboarding)
 
 ### 6. Write & Publish Curated Release Notes
 
