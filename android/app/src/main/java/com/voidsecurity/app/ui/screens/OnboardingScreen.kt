@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +58,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.voidsecurity.app.data.ImportedOpenPgpKey
+import com.voidsecurity.app.data.OpenPgpKeyFetcher
 import com.voidsecurity.app.data.VaultKindUi
 import com.voidsecurity.app.ui.components.StatusPill
 import com.voidsecurity.app.ui.components.VoidAnimatedLogo
@@ -73,6 +77,7 @@ data class OnboardingSubmission(
     val useYubiKey: Boolean,
     val importedAgeIdentity: String,
     val manualRecipientOrGpgId: String,
+    val importedGpgPublicKeyArmored: String = "",
 )
 
 @Composable
@@ -86,11 +91,20 @@ fun OnboardingScreen(
     isBusy: Boolean,
     errorMessage: String?,
     canDismiss: Boolean = false,
+    importedGpgKey: ImportedOpenPgpKey? = null,
+    gpgImportBusy: Boolean = false,
+    gpgImportMessage: String? = null,
     onDismiss: () -> Unit = {},
     onConnectGitHub: (remoteUrl: String) -> Unit,
     onCopySshKey: () -> Unit,
     onOpenGitHubKeyPage: (remoteUrl: String) -> Unit,
     onTapYubiKeyDiscover: () -> Unit,
+    onFetchGpgFromGitHub: (username: String, expectedFp: String?) -> Unit = { _, _ -> },
+    onFetchGpgFromKeyserver: (fingerprint: String) -> Unit = {},
+    onFetchGpgFromCardUrl: (url: String, expectedFp: String?) -> Unit = { _, _ -> },
+    onPickGpgKeyFile: (expectedFp: String?) -> Unit = {},
+    onPasteGpgPublicKey: (armored: String, expectedFp: String?) -> Unit = { _, _ -> },
+    onClearGpgPublicKey: () -> Unit = {},
     onSubmit: (OnboardingSubmission) -> Unit,
 ) {
     val tokens = LocalVoidTokens.current
@@ -109,6 +123,23 @@ fun OnboardingScreen(
     var useYubiKey by remember { mutableStateOf(false) }
     var importedAgeIdentity by remember { mutableStateOf("") }
     var manualRecipientOrGpgId by remember { mutableStateOf("") }
+    var githubKeyUser by remember { mutableStateOf("") }
+    var showPasteGpgKey by remember { mutableStateOf(false) }
+    var pastedGpgKeyText by remember { mutableStateOf("") }
+
+    LaunchedEffect(yubiKeyDiscovery) {
+        val decFp = yubiKeyDiscovery?.openPgp?.decFingerprintHex
+        if (!decFp.isNullOrBlank() && (manualRecipientOrGpgId.isBlank() || selectedKind == VaultKindUi.GOPASS_GPG)) {
+            manualRecipientOrGpgId = decFp
+        }
+    }
+
+    val inferredGitHubOwner = remember(remoteUrl) { OpenPgpKeyFetcher.extractGitHubOwner(remoteUrl) }
+    LaunchedEffect(inferredGitHubOwner) {
+        if (!inferredGitHubOwner.isNullOrBlank() && githubKeyUser.isBlank()) {
+            githubKeyUser = inferredGitHubOwner
+        }
+    }
 
     val canAdvanceFromStep1 = !isExistingRepo || remoteUrl.trim().isNotBlank()
 
@@ -475,6 +506,7 @@ fun OnboardingScreen(
                             Text("Tap YubiKey to Discover Applets")
                         }
                         if (yubiKeyDiscovery != null) {
+                            val decFp = yubiKeyDiscovery.openPgp?.decFingerprintHex
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 StatusPill(
@@ -488,10 +520,25 @@ fun OnboardingScreen(
                                     VoidColors.CyanHorizon.copy(alpha = 0.14f),
                                 )
                                 StatusPill(
-                                    if (yubiKeyDiscovery.openPgp?.decFingerprintHex != null) "OpenPGP DEC" else "No PGP",
+                                    when {
+                                        decFp != null -> "OpenPGP · ${decFp.takeLast(8)}"
+                                        yubiKeyDiscovery.openPgp != null -> "OpenPGP"
+                                        else -> "No PGP"
+                                    },
                                     VoidColors.TealCaustic,
                                     VoidColors.TealCaustic.copy(alpha = 0.14f),
                                 )
+                            }
+                            if (yubiKeyDiscovery.diagnostics.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                yubiKeyDiscovery.diagnostics.forEach { diag ->
+                                    Text(
+                                        text = diag,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textFaint,
+                                        fontSize = 10.sp,
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -519,6 +566,204 @@ fun OnboardingScreen(
                         )
                     }
                 }
+
+                if (selectedKind == VaultKindUi.GOPASS_GPG) {
+                    val expectedFp = yubiKeyDiscovery?.openPgp?.decFingerprintHex
+                        ?: manualRecipientOrGpgId.trim().takeIf { it.isNotBlank() }
+                    val cardUrl = yubiKeyDiscovery?.openPgp?.publicKeyUrl
+                    val effectiveGitHubUser = githubKeyUser.trim().ifBlank { inferredGitHubOwner.orEmpty() }
+                    Spacer(Modifier.height(14.dp))
+                    WizardSectionCard(title = "Public GPG Key") {
+                        Text(
+                            "OpenPGP smartcards store only private keys, so Void needs your public key to encrypt and match subkeys (no OpenKeychain required). Repos with .public-keys/ are also auto-detected on clone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSoft,
+                        )
+                        Spacer(Modifier.height(10.dp))
+
+                        if (importedGpgKey != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF08070D).copy(alpha = 0.7f))
+                                    .border(1.dp, VoidColors.TealCaustic.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = importedGpgKey.userId
+                                                ?: importedGpgKey.primaryFingerprintHex.takeLast(16),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = VoidColors.ObsidianTextPrimary,
+                                        )
+                                        Text(
+                                            text = "${importedGpgKey.sourceLabel} · ${importedGpgKey.primaryFingerprintHex.takeLast(8)}",
+                                            fontFamily = VoidFonts.Mono,
+                                            fontSize = 10.sp,
+                                            color = tokens.textFaint,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onClearGpgPublicKey,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text("Clear", fontSize = 11.sp)
+                                    }
+                                }
+                                if (importedGpgKey.matchesCardDecKey != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    StatusPill(
+                                        if (importedGpgKey.matchesCardDecKey) "Matches YubiKey" else "Fingerprint mismatch",
+                                        if (importedGpgKey.matchesCardDecKey) VoidColors.SuccessTeal else VoidColors.AlertRose,
+                                        if (importedGpgKey.matchesCardDecKey) {
+                                            VoidColors.SuccessTeal.copy(alpha = 0.14f)
+                                        } else {
+                                            VoidColors.AlertRose.copy(alpha = 0.14f)
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+
+                        if (inferredGitHubOwner.isNullOrBlank()) {
+                            OutlinedTextField(
+                                value = githubKeyUser,
+                                onValueChange = { githubKeyUser = it },
+                                label = { Text("GitHub username (optional)") },
+                                placeholder = { Text("octocat") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onFetchGpgFromGitHub(effectiveGitHubUser, expectedFp) },
+                                enabled = !gpgImportBusy && effectiveGitHubUser.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Fetch GitHub", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { onFetchGpgFromKeyserver(expectedFp.orEmpty()) },
+                                enabled = !gpgImportBusy && !expectedFp.isNullOrBlank(),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("keys.openpgp.org", fontSize = 12.sp)
+                            }
+                        }
+
+                        if (!cardUrl.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { onFetchGpgFromCardUrl(cardUrl, expectedFp) },
+                                enabled = !gpgImportBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Fetch from Card URL", fontSize = 12.sp)
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onPickGpgKeyFile(expectedFp) },
+                                enabled = !gpgImportBusy,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import .asc/.gpg", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { showPasteGpgKey = !showPasteGpgKey },
+                                enabled = !gpgImportBusy,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(if (showPasteGpgKey) "Hide Paste" else "Paste Key", fontSize = 12.sp)
+                            }
+                        }
+
+                        if (showPasteGpgKey) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = pastedGpgKeyText,
+                                onValueChange = { pastedGpgKeyText = it },
+                                label = { Text("Armored public key block") },
+                                placeholder = { Text("-----BEGIN PGP PUBLIC KEY BLOCK-----") },
+                                minLines = 4,
+                                maxLines = 6,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    onPasteGpgPublicKey(pastedGpgKeyText, expectedFp)
+                                    showPasteGpgKey = false
+                                    pastedGpgKeyText = ""
+                                },
+                                enabled = !gpgImportBusy && pastedGpgKeyText.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VoidColors.VioletCore,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Verify & Import", fontSize = 12.sp)
+                            }
+                        }
+
+                        if (gpgImportBusy) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    color = VoidColors.VioletSoft,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Fetching & verifying public GPG key…", style = MaterialTheme.typography.labelSmall, color = tokens.textSoft)
+                            }
+                        } else if (!gpgImportMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = gpgImportMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (importedGpgKey != null && importedGpgKey.matchesCardDecKey != false) {
+                                    VoidColors.TealCaustic
+                                } else {
+                                    VoidColors.CyanHorizon
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             else -> {
@@ -538,6 +783,14 @@ fun OnboardingScreen(
                             else -> "New on-device age1pq1 key (sealed)"
                         },
                     )
+                    if (selectedKind == VaultKindUi.GOPASS_GPG) {
+                        SummaryRow(
+                            "GPG Public Key",
+                            importedGpgKey?.let {
+                                it.userId ?: it.primaryFingerprintHex.takeLast(12)
+                            } ?: if (isExistingRepo) "Auto-detect .public-keys/ or import later" else "Not imported yet",
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = VoidColors.SuccessTeal, modifier = Modifier.size(16.dp))
@@ -611,6 +864,7 @@ fun OnboardingScreen(
                                 useYubiKey = useYubiKey,
                                 importedAgeIdentity = importedAgeIdentity.trim(),
                                 manualRecipientOrGpgId = manualRecipientOrGpgId.trim(),
+                                importedGpgPublicKeyArmored = importedGpgKey?.armoredBundle.orEmpty(),
                             ),
                         )
                     },

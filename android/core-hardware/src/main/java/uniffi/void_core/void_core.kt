@@ -807,6 +807,12 @@ internal open class UniffiVTableCallbackInterfaceHardwareTransport(
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -853,6 +859,12 @@ fun uniffi_void_core_checksum_func_list_vault_entries(
 fun uniffi_void_core_checksum_func_merge_void_native_index_json(
 ): Short
 fun uniffi_void_core_checksum_func_openpgp_decipher(
+): Short
+fun uniffi_void_core_checksum_func_openpgp_decrypt_message_with_card(
+): Short
+fun uniffi_void_core_checksum_func_openpgp_encrypt_to_public_keys(
+): Short
+fun uniffi_void_core_checksum_func_openpgp_inspect_public_key(
 ): Short
 fun uniffi_void_core_checksum_func_openpgp_probe(
 ): Short
@@ -963,6 +975,12 @@ fun uniffi_void_core_fn_func_list_vault_entries(`repoPath`: RustBuffer.ByValue,`
 fun uniffi_void_core_fn_func_merge_void_native_index_json(`baseJson`: RustBuffer.ByValue,`localJson`: RustBuffer.ByValue,`remoteJson`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_void_core_fn_func_openpgp_decipher(`transport`: Long,`pin`: RustBuffer.ByValue,`cryptogram`: RustBuffer.ByValue,`allowLastAttempt`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_void_core_fn_func_openpgp_decrypt_message_with_card(`ciphertext`: RustBuffer.ByValue,`armoredPublicKeys`: RustBuffer.ByValue,`transport`: Long,`pin`: RustBuffer.ByValue,`allowLastAttempt`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_void_core_fn_func_openpgp_encrypt_to_public_keys(`plaintext`: RustBuffer.ByValue,`armoredPublicKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_void_core_fn_func_openpgp_inspect_public_key(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_void_core_fn_func_openpgp_probe(`transport`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1158,6 +1176,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_void_core_checksum_func_openpgp_decipher() != 33274.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_void_core_checksum_func_openpgp_decrypt_message_with_card() != 20368.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_void_core_checksum_func_openpgp_encrypt_to_public_keys() != 32258.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_void_core_checksum_func_openpgp_inspect_public_key() != 54321.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_void_core_checksum_func_openpgp_probe() != 28745.toShort()) {
@@ -1688,6 +1715,46 @@ public object FfiConverterTypeFfiOpenPgpCardInfo: FfiConverterRustBuffer<FfiOpen
     override fun write(value: FfiOpenPgpCardInfo, buf: ByteBuffer) {
             FfiConverterUByte.write(value.`pw1Retries`, buf)
             FfiConverterOptionalString.write(value.`publicKeyUrl`, buf)
+    }
+}
+
+
+
+data class FfiOpenPgpPublicKeyInfo (
+    var `primaryFingerprintHex`: kotlin.String, 
+    var `userId`: kotlin.String?, 
+    var `encryptionSubkeyFingerprints`: List<kotlin.String>, 
+    var `armoredKeys`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiOpenPgpPublicKeyInfo: FfiConverterRustBuffer<FfiOpenPgpPublicKeyInfo> {
+    override fun read(buf: ByteBuffer): FfiOpenPgpPublicKeyInfo {
+        return FfiOpenPgpPublicKeyInfo(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiOpenPgpPublicKeyInfo) = (
+            FfiConverterString.allocationSize(value.`primaryFingerprintHex`) +
+            FfiConverterOptionalString.allocationSize(value.`userId`) +
+            FfiConverterSequenceString.allocationSize(value.`encryptionSubkeyFingerprints`) +
+            FfiConverterSequenceString.allocationSize(value.`armoredKeys`)
+    )
+
+    override fun write(value: FfiOpenPgpPublicKeyInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`primaryFingerprintHex`, buf)
+            FfiConverterOptionalString.write(value.`userId`, buf)
+            FfiConverterSequenceString.write(value.`encryptionSubkeyFingerprints`, buf)
+            FfiConverterSequenceString.write(value.`armoredKeys`, buf)
     }
 }
 
@@ -3042,6 +3109,36 @@ public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.Str
     uniffiRustCallWithError(VoidCoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_void_core_fn_func_openpgp_decipher(
         FfiConverterTypeHardwareTransport.lower(`transport`),FfiConverterByteArray.lower(`pin`),FfiConverterByteArray.lower(`cryptogram`),FfiConverterBoolean.lower(`allowLastAttempt`),_status)
+}
+    )
+    }
+    
+
+    @Throws(VoidCoreException::class) fun `openpgpDecryptMessageWithCard`(`ciphertext`: kotlin.ByteArray, `armoredPublicKeys`: List<kotlin.String>, `transport`: HardwareTransport, `pin`: kotlin.ByteArray, `allowLastAttempt`: kotlin.Boolean): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(VoidCoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_void_core_fn_func_openpgp_decrypt_message_with_card(
+        FfiConverterByteArray.lower(`ciphertext`),FfiConverterSequenceString.lower(`armoredPublicKeys`),FfiConverterTypeHardwareTransport.lower(`transport`),FfiConverterByteArray.lower(`pin`),FfiConverterBoolean.lower(`allowLastAttempt`),_status)
+}
+    )
+    }
+    
+
+    @Throws(VoidCoreException::class) fun `openpgpEncryptToPublicKeys`(`plaintext`: kotlin.ByteArray, `armoredPublicKeys`: List<kotlin.String>): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(VoidCoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_void_core_fn_func_openpgp_encrypt_to_public_keys(
+        FfiConverterByteArray.lower(`plaintext`),FfiConverterSequenceString.lower(`armoredPublicKeys`),_status)
+}
+    )
+    }
+    
+
+    @Throws(VoidCoreException::class) fun `openpgpInspectPublicKey`(`raw`: kotlin.ByteArray): FfiOpenPgpPublicKeyInfo {
+            return FfiConverterTypeFfiOpenPgpPublicKeyInfo.lift(
+    uniffiRustCallWithError(VoidCoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_void_core_fn_func_openpgp_inspect_public_key(
+        FfiConverterByteArray.lower(`raw`),_status)
 }
     )
     }

@@ -48,4 +48,29 @@ class HardwarePolicyTest {
         assertEquals("age FIDO2", AppletKind.FIDO2.badgeText)
         assertEquals("OpenPGP", AppletKind.OPENPGP.badgeText)
     }
+
+    @Test
+    fun discoveryResultCarriesOpenPgpFingerprintsAndDiagnostics() {
+        val pgp = DiscoveredOpenPgpInfo(
+            decFingerprintHex = "9F3A7B1C",
+            pw1Retries = 3,
+            publicKeyUrl = "https://github.com/example.gpg",
+            sigFingerprintHex = "11223344",
+        )
+        val result = YubiKeyDiscoveryResult(
+            transportLabel = "NFC",
+            serial = 12345678L,
+            pivSlots = emptyList(),
+            pivPinRetries = 3,
+            fido2Supported = true,
+            fido2HmacSecretSupported = true,
+            fido2PinRetries = 8,
+            openPgp = pgp,
+            diagnostics = listOf("PIV applet unavailable"),
+        )
+        assertEquals("9F3A7B1C", result.openPgp?.decFingerprintHex)
+        assertEquals("11223344", result.openPgp?.sigFingerprintHex)
+        assertEquals("https://github.com/example.gpg", result.openPgp?.publicKeyUrl)
+        assertEquals(1, result.diagnostics.size)
+    }
 }

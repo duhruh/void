@@ -1,6 +1,7 @@
 package com.voidsecurity.app
 
 import com.voidsecurity.app.data.AppScreen
+import com.voidsecurity.app.data.OpenPgpKeyFetcher
 import com.voidsecurity.app.data.PersistedVaultConfig
 import com.voidsecurity.app.data.VaultConfigStore
 import com.voidsecurity.app.data.VaultKindUi
@@ -87,5 +88,19 @@ class AppLogicTest {
         val encoded = VaultConfigStore.encodeVaultList(original)
         val decoded = VaultConfigStore.decodeVaultList(encoded)
         assertEquals(original, decoded)
+    }
+
+    @Test
+    fun openPgpKeyFetcherExtractsGitHubOwnerAndNormalizesFingerprint() {
+        assertEquals("octocat", OpenPgpKeyFetcher.extractGitHubOwner("git@github.com:octocat/vault.git"))
+        assertEquals("octocat", OpenPgpKeyFetcher.extractGitHubOwner("git@github.com:octocat/vault"))
+        assertEquals("my-org", OpenPgpKeyFetcher.extractGitHubOwner("https://github.com/my-org/secrets.git"))
+        assertEquals("my-org", OpenPgpKeyFetcher.extractGitHubOwner("https://github.com/my-org/secrets/"))
+        assertNull(OpenPgpKeyFetcher.extractGitHubOwner("git@gitlab.com:user/vault.git"))
+        assertNull(OpenPgpKeyFetcher.extractGitHubOwner("not-a-url"))
+
+        assertEquals("ABCD1234EF567890", OpenPgpKeyFetcher.normalizeFingerprint("0xabcd 1234:ef56 7890"))
+        assertNull(OpenPgpKeyFetcher.normalizeFingerprint("   "))
+        assertNull(OpenPgpKeyFetcher.normalizeFingerprint("not-hex!"))
     }
 }

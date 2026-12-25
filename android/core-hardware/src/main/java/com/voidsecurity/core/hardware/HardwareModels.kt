@@ -51,6 +51,7 @@ data class DiscoveredOpenPgpInfo(
     val decFingerprintHex: String?,
     val pw1Retries: Int,
     val publicKeyUrl: String?,
+    val sigFingerprintHex: String? = null,
 )
 
 /** Combined triple-applet discovery result from a single YubiKey NFC/USB-C tap. */
@@ -64,6 +65,7 @@ data class YubiKeyDiscoveryResult(
     val fido2HmacSecretSupported: Boolean,
     val fido2PinRetries: Int?,
     val openPgp: DiscoveredOpenPgpInfo?,
+    val diagnostics: List<String> = emptyList(),
 )
 
 /** Triple-applet PIN lockout guard result evaluated BEFORE sending VERIFY. */

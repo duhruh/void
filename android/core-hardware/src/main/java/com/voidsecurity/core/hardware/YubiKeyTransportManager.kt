@@ -9,6 +9,8 @@ import com.yubico.yubikit.android.transport.nfc.NfcConfiguration
 import com.yubico.yubikit.android.transport.nfc.NfcNotAvailable
 import com.yubico.yubikit.android.transport.usb.UsbConfiguration
 import com.yubico.yubikit.core.YubiKeyDevice
+import com.yubico.yubikit.core.application.ApplicationNotAvailableException
+import com.yubico.yubikit.core.fido.FidoConnection
 import com.yubico.yubikit.core.smartcard.SmartCardConnection
 import com.yubico.yubikit.fido.ctap.ClientPin
 import com.yubico.yubikit.fido.ctap.Ctap2Session
@@ -76,11 +78,13 @@ class YubiKeyTransportManager(context: Context) {
     }
 
     /**
-     * Single-tap triple-applet discovery covering PIV retired slots `82..95`,
-     * OpenPGP `0x6E`/`0xC4`/`0x5F50`, and FIDO2 `hmac-secret` capability.
+     * Single-tap triple-applet discovery reusing ONE [SmartCardConnection] in fast-first order:
+     * OpenPGP (`0x6E`/`0xC4`/`0x5F50`) -> FIDO2 (`Ctap2Session(conn)` on NFC) -> PIV (`82..95`).
+     * Falls back to [FidoConnection] for USB-C HID devices.
      */
     fun discoverAllApplets(device: YubiKeyDevice, transportLabel: String): YubiKeyDiscoveryResult {
         val pivSlots = mutableListOf<DiscoveredPivSlot>()
+        val diagnostics = mutableListOf<String>()
         var pivPinRetries: Int? = null
         var serial: Long? = null
         var fido2Supported = false
@@ -88,72 +92,100 @@ class YubiKeyTransportManager(context: Context) {
         var fido2PinRetries: Int? = null
         var openPgpInfo: DiscoveredOpenPgpInfo? = null
 
-        // 1. Inspect PIV applet (age-plugin-yubikey retired slots 0x82..0x95)
-        try {
-            device.openConnection(SmartCardConnection::class.java).use { conn ->
-                val piv = PivSession(conn)
-                serial = runCatching { piv.serialNumber.toLong() }.getOrNull()
-                pivPinRetries = runCatching { piv.pinAttempts }.getOrNull()
+        // Open a SINGLE SmartCardConnection so NFC IsoDep stays alive across all 3 applets.
+        if (device.supportsConnection(SmartCardConnection::class.java)) {
+            try {
+                device.openConnection(SmartCardConnection::class.java).use { conn ->
+                    // 1. Inspect OpenPGP applet FIRST (fast single SELECT + GET DATA)
+                    try {
+                        val pgp = OpenPgpSession(conn)
+                        val appData = pgp.applicationRelatedData
+                        val discretionary = appData.discretionary
+                        val pw1 = discretionary.pwStatus.attemptsUser
+                        val decFp = formatFingerprintOrNull(discretionary.getFingerprint(KeyRef.DEC))
+                        val sigFp = formatFingerprintOrNull(discretionary.getFingerprint(KeyRef.SIG))
+                        val pkUrl = runCatching {
+                            String(pgp.getData(0x5F50), Charsets.UTF_8).trim().ifEmpty { null }
+                        }.getOrNull()
+                        if (serial == null) {
+                            serial = runCatching { appData.aid.serial.toLong() and 0xFFFFFFFFL }.getOrNull()
+                        }
+                        openPgpInfo = DiscoveredOpenPgpInfo(
+                            decFingerprintHex = decFp,
+                            pw1Retries = pw1,
+                            publicKeyUrl = pkUrl,
+                            sigFingerprintHex = sigFp,
+                        )
+                    } catch (_: ApplicationNotAvailableException) {
+                        diagnostics += "OpenPGP applet unavailable on this key"
+                    } catch (e: Exception) {
+                        diagnostics += "OpenPGP: ${e.message ?: e.javaClass.simpleName}"
+                    }
 
-                val retiredSlots = listOf(
-                    Slot.RETIRED1, Slot.RETIRED2, Slot.RETIRED3, Slot.RETIRED4, Slot.RETIRED5,
-                    Slot.RETIRED6, Slot.RETIRED7, Slot.RETIRED8, Slot.RETIRED9, Slot.RETIRED10,
-                    Slot.RETIRED11, Slot.RETIRED12, Slot.RETIRED13, Slot.RETIRED14, Slot.RETIRED15,
-                    Slot.RETIRED16, Slot.RETIRED17, Slot.RETIRED18, Slot.RETIRED19, Slot.RETIRED20,
-                )
-                for (slot in retiredSlots) {
-                    val cert = runCatching { piv.getCertificate(slot) }.getOrNull() ?: continue
-                    val ecPub = cert.publicKey as? ECPublicKey ?: continue
-                    val compressed = encodeCompressedP256(ecPub)
-                    val uncompressed = encodeUncompressedP256(ecPub)
-                    val tagBytes = MessageDigest.getInstance("SHA-256").digest(compressed).copyOf(4)
-                    val tagB64 = Base64.getEncoder().withoutPadding().encodeToString(tagBytes)
-                    pivSlots += DiscoveredPivSlot(
-                        serial = serial ?: 0L,
-                        slotByte = slot.value,
-                        slotName = slot.name,
-                        recipientTagB64 = tagB64,
-                        publicKeySec1Hex = uncompressed.joinToString("") { "%02x".format(it) },
-                    )
+                    // 2. Inspect FIDO2 CTAP2 over the same SmartCardConnection (required for NFC!)
+                    try {
+                        val ctap = Ctap2Session(conn)
+                        fido2Supported = true
+                        val info = ctap.cachedInfo
+                        fido2HmacSecret = info.extensions.contains("hmac-secret")
+                        fido2PinRetries = runCatching { ClientPin(ctap, null).pinRetries.count }.getOrNull()
+                    } catch (_: ApplicationNotAvailableException) {
+                        // Will try FidoConnection below on USB-C if supported
+                    } catch (e: Exception) {
+                        diagnostics += "FIDO2 (NFC): ${e.message ?: e.javaClass.simpleName}"
+                    }
+
+                    // 3. Inspect PIV applet LAST (up to 20 slot probes)
+                    try {
+                        val piv = PivSession(conn)
+                        serial = runCatching { piv.serialNumber.toLong() }.getOrNull() ?: serial
+                        pivPinRetries = runCatching { piv.pinAttempts }.getOrNull()
+
+                        val retiredSlots = listOf(
+                            Slot.RETIRED1, Slot.RETIRED2, Slot.RETIRED3, Slot.RETIRED4, Slot.RETIRED5,
+                            Slot.RETIRED6, Slot.RETIRED7, Slot.RETIRED8, Slot.RETIRED9, Slot.RETIRED10,
+                            Slot.RETIRED11, Slot.RETIRED12, Slot.RETIRED13, Slot.RETIRED14, Slot.RETIRED15,
+                            Slot.RETIRED16, Slot.RETIRED17, Slot.RETIRED18, Slot.RETIRED19, Slot.RETIRED20,
+                        )
+                        for (slot in retiredSlots) {
+                            val cert = runCatching { piv.getCertificate(slot) }.getOrNull() ?: continue
+                            val ecPub = cert.publicKey as? ECPublicKey ?: continue
+                            val compressed = encodeCompressedP256(ecPub)
+                            val uncompressed = encodeUncompressedP256(ecPub)
+                            val tagBytes = MessageDigest.getInstance("SHA-256").digest(compressed).copyOf(4)
+                            val tagB64 = Base64.getEncoder().withoutPadding().encodeToString(tagBytes)
+                            pivSlots += DiscoveredPivSlot(
+                                serial = serial ?: 0L,
+                                slotByte = slot.value,
+                                slotName = slot.name,
+                                recipientTagB64 = tagB64,
+                                publicKeySec1Hex = uncompressed.joinToString("") { "%02x".format(it) },
+                            )
+                        }
+                    } catch (_: ApplicationNotAvailableException) {
+                        diagnostics += "PIV applet unavailable on this key"
+                    } catch (e: Exception) {
+                        diagnostics += "PIV: ${e.message ?: e.javaClass.simpleName}"
+                    }
                 }
+            } catch (e: Exception) {
+                diagnostics += "SmartCard ($transportLabel): ${e.message ?: e.javaClass.simpleName}"
             }
-        } catch (_: Exception) {
-            // PIV may be disabled or empty on this key
         }
 
-        // 2. Inspect OpenPGP applet (legacy gopass)
-        try {
-            device.openConnection(SmartCardConnection::class.java).use { conn ->
-                val pgp = OpenPgpSession(conn)
-                val discretionary = pgp.applicationRelatedData.discretionary
-                val pw1 = discretionary.pwStatus.attemptsUser
-                val decFp = discretionary.getFingerprint(KeyRef.DEC)
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.joinToString("") { "%02X".format(it) }
-                val pkUrl = runCatching {
-                    String(pgp.getData(0x5F50), Charsets.UTF_8).trim().ifEmpty { null }
-                }.getOrNull()
-                openPgpInfo = DiscoveredOpenPgpInfo(
-                    decFingerprintHex = decFp,
-                    pw1Retries = pw1,
-                    publicKeyUrl = pkUrl,
-                )
+        // USB-C HID fallback for FIDO2 when SmartCard CTAP2 didn't succeed
+        if (!fido2Supported && device.supportsConnection(FidoConnection::class.java)) {
+            try {
+                device.openConnection(FidoConnection::class.java).use { fidoConn ->
+                    val ctap = Ctap2Session(fidoConn)
+                    fido2Supported = true
+                    val info = ctap.cachedInfo
+                    fido2HmacSecret = info.extensions.contains("hmac-secret")
+                    fido2PinRetries = runCatching { ClientPin(ctap, null).pinRetries.count }.getOrNull()
+                }
+            } catch (e: Exception) {
+                diagnostics += "FIDO2 (USB): ${e.message ?: e.javaClass.simpleName}"
             }
-        } catch (_: Exception) {
-            // OpenPGP may be disabled or unconfigured
-        }
-
-        // 3. Inspect FIDO2 CTAP2 applet (age-plugin-fido2-hmac)
-        try {
-            device.openConnection(com.yubico.yubikit.core.fido.FidoConnection::class.java).use { conn ->
-                val ctap = Ctap2Session(conn)
-                fido2Supported = true
-                val info = ctap.cachedInfo
-                fido2HmacSecret = info.extensions.contains("hmac-secret")
-                fido2PinRetries = runCatching { ClientPin(ctap, null).pinRetries.count }.getOrNull()
-            }
-        } catch (_: Exception) {
-            // FIDO2 may be unavailable over current transport
         }
 
         return YubiKeyDiscoveryResult(
@@ -165,7 +197,13 @@ class YubiKeyTransportManager(context: Context) {
             fido2HmacSecretSupported = fido2HmacSecret,
             fido2PinRetries = fido2PinRetries,
             openPgp = openPgpInfo,
+            diagnostics = diagnostics,
         )
+    }
+
+    private fun formatFingerprintOrNull(bytes: ByteArray?): String? {
+        if (bytes == null || bytes.isEmpty() || bytes.all { it == 0.toByte() }) return null
+        return bytes.joinToString("") { "%02X".format(it) }
     }
 
     /**

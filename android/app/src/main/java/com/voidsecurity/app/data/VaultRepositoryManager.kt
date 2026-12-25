@@ -32,7 +32,9 @@ import uniffi.void_core.encryptAgePiv
 import uniffi.void_core.encryptAgeSoftware
 import uniffi.void_core.generateAgePqKeypair
 import uniffi.void_core.listVaultEntries
-import uniffi.void_core.openpgpDecipher
+import uniffi.void_core.openpgpDecryptMessageWithCard
+import uniffi.void_core.openpgpEncryptToPublicKeys
+import uniffi.void_core.openpgpInspectPublicKey
 import uniffi.void_core.parseSecretText
 import uniffi.void_core.parseVoidNativeIndex
 import uniffi.void_core.readVaultRecipients
@@ -224,6 +226,7 @@ class VaultRepositoryManager(
         discovery: YubiKeyDiscoveryResult?,
         manualRecipientOrGpgId: String?,
         importedAgeIdentity: String?,
+        importedGpgPublicKeyArmored: String? = null,
     ): VaultSetupResult = withContext(Dispatchers.IO) {
         val cleanAlias = alias.trim().ifBlank { "Personal" }
         val vaultId = "v-${UUID.randomUUID().toString().take(8)}"
@@ -247,17 +250,29 @@ class VaultRepositoryManager(
 
             if (kind == VaultKindUi.GOPASS_GPG) {
                 val discoveredFp = discovery?.openPgp?.decFingerprintHex
+                val inspectedKey = importedGpgPublicKeyArmored
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { armored ->
+                        runCatching { openpgpInspectPublicKey(armored.toByteArray(Charsets.UTF_8)) }.getOrNull()
+                    }
                 val chosen = discoveredFp?.takeIf { useYubiKey }
-                    ?: manualRecipientOrGpgId?.trim().orEmpty()
+                    ?: manualRecipientOrGpgId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: inspectedKey?.encryptionSubkeyFingerprints?.firstOrNull()
+                    ?: inspectedKey?.primaryFingerprintHex
+                    ?: ""
                 if (chosen.isBlank()) {
                     repoDir.deleteRecursively()
                     return@withContext VaultSetupResult.Failure(
-                        "Enter a GPG Key ID/fingerprint or tap a YubiKey with OpenPGP configured.",
+                        "Enter a GPG Key ID/fingerprint, import a public GPG key, or tap a YubiKey with OpenPGP configured.",
                     )
                 }
                 gpgKeyId = chosen
-                selectedApplet = AppletKind.OPENPGP
+                selectedApplet = if (useYubiKey) AppletKind.OPENPGP else null
                 File(repoDir, ".gpg-id").writeText("$chosen\n")
+                if (!importedGpgPublicKeyArmored.isNullOrBlank()) {
+                    persistLocalGpgPublicKey(repoDir, importedGpgPublicKeyArmored)
+                }
             } else {
                 val manualRecipient = manualRecipientOrGpgId?.trim().orEmpty()
                 if (useYubiKey) {
@@ -391,6 +406,7 @@ class VaultRepositoryManager(
         discovery: YubiKeyDiscoveryResult?,
         importedAgeIdentity: String?,
         manualGpgKeyId: String?,
+        importedGpgPublicKeyArmored: String? = null,
     ): VaultSetupResult = withContext(Dispatchers.IO) {
         val trimmedRemote = remoteUrl.trim()
         if (trimmedRemote.isBlank()) {
@@ -422,6 +438,16 @@ class VaultRepositoryManager(
                 readVaultRecipients(repoDir.absolutePath, detectedKind.toFfiKind(), null)
             }.getOrDefault(emptyList())
 
+            val inspectedGpg = importedGpgPublicKeyArmored
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { armored ->
+                    runCatching { openpgpInspectPublicKey(armored.toByteArray(Charsets.UTF_8)) }.getOrNull()
+                }
+            if (!importedGpgPublicKeyArmored.isNullOrBlank() && detectedKind == VaultKindUi.GOPASS_GPG) {
+                persistLocalGpgPublicKey(repoDir, importedGpgPublicKeyArmored)
+            }
+
             val pivSlot = discovery?.pivSlots?.firstOrNull()
             val config = PersistedVaultConfig(
                 id = vaultId,
@@ -441,16 +467,31 @@ class VaultRepositoryManager(
                 yubiKeySerial = pivSlot?.serial,
                 yubiKeyTagB64 = pivSlot?.recipientTagB64,
                 yubiKeyPubKeySec1Hex = pivSlot?.publicKeySec1Hex,
-                gpgKeyId = discovery?.openPgp?.decFingerprintHex ?: manualGpgKeyId?.trim()?.ifBlank { null },
+                gpgKeyId = discovery?.openPgp?.decFingerprintHex
+                    ?: manualGpgKeyId?.trim()?.ifBlank { null }
+                    ?: inspectedGpg?.encryptionSubkeyFingerprints?.firstOrNull()
+                    ?: inspectedGpg?.primaryFingerprintHex,
                 publicRecipients = recipients,
                 useHttpsToken = !httpsToken.isNullOrBlank(),
             )
             configStore.saveVaultConfig(config)
             val loaded = loadEntries(config)
+            val gpgNotice = if (detectedKind == VaultKindUi.GOPASS_GPG) {
+                val hasKeys = hasGpgPublicKey(config)
+                val repoHasPublicKeysDir = File(repoDir, ".public-keys").isDirectory
+                when {
+                    !hasKeys -> "Cloned $cleanAlias. Import your public GPG key in Settings to decrypt or add .gpg entries."
+                    !importedGpgPublicKeyArmored.isNullOrBlank() -> "Cloned $cleanAlias with imported public GPG key."
+                    repoHasPublicKeysDir -> "Cloned $cleanAlias and detected public GPG key(s) in .public-keys/."
+                    else -> null
+                }
+            } else {
+                null
+            }
             VaultSetupResult.Success(
                 config = config,
                 entries = loaded.entries,
-                notice = loaded.notice ?: "Cloned ${cleanAlias} (${detectedKind.label}).",
+                notice = gpgNotice ?: loaded.notice ?: "Cloned ${cleanAlias} (${detectedKind.label}).",
             )
         } catch (e: Exception) {
             repoDir.deleteRecursively()
@@ -551,9 +592,30 @@ class VaultRepositoryManager(
         return@withContext try {
             when (vault.kind) {
                 VaultKindUi.GOPASS_GPG -> {
-                    VaultWriteResult.Failure(
-                        "Creating new .gpg entries requires an imported OpenPGP public keyring. Use an age vault to create secrets directly on Android.",
+                    val publicKeys = loadVaultGpgPublicKeys(vault)
+                    if (publicKeys.isEmpty()) {
+                        return@withContext VaultWriteResult.Failure(
+                            "Import your OpenPGP public key in Settings before creating .gpg entries.",
+                        )
+                    }
+                    val text = serializeSecretText(
+                        FfiSecret(
+                            password = password,
+                            metadata = metadata,
+                            rawBody = notes,
+                            totpUri = null,
+                        ),
                     )
+                    val pt = text.toByteArray(Charsets.UTF_8)
+                    val ct = openpgpEncryptToPublicKeys(pt, publicKeys)
+                    pt.fill(0)
+                    val target = File(dir, "$cleanPath.gpg")
+                    target.parentFile?.mkdirs()
+                    target.writeBytes(ct)
+                    gitRepo.commitAll(dir, "Add $cleanPath")
+                    val syncMsg = trySyncAfterWrite(vault)
+                    val loaded = loadEntries(vault)
+                    VaultWriteResult.Success(loaded.entries, syncMsg)
                 }
 
                 VaultKindUi.AGE_GIT -> {
@@ -708,7 +770,13 @@ class VaultRepositoryManager(
         return@withContext try {
             val ct = ctFile.readBytes()
             if (vault.kind == VaultKindUi.GOPASS_GPG) {
-                val pt = openpgpDecipher(transport, pin, ct, false)
+                val publicKeys = loadVaultGpgPublicKeys(vault)
+                if (publicKeys.isEmpty()) {
+                    return@withContext VaultDecryptResult.Failure(
+                        "No OpenPGP public key imported for this vault. Open Settings to import your public key (.asc/.gpg) or fetch it from GitHub / keys.openpgp.org.",
+                    )
+                }
+                val pt = openpgpDecryptMessageWithCard(ct, publicKeys, transport, pin, false)
                 val parsed = parseSecretText(String(pt, Charsets.UTF_8))
                 pt.fill(0)
                 VaultDecryptResult.Success(parsed.password, parsed.metadata, parsed.rawBody, parsed.totpUri)
@@ -865,8 +933,91 @@ class VaultRepositoryManager(
         }
     }
 
+    fun hasGpgPublicKey(vault: PersistedVaultConfig): Boolean =
+        loadVaultGpgPublicKeys(vault).isNotEmpty()
+
+    /**
+     * Collects ASCII-armored OpenPGP public keys from Void's local git-excluded cache
+     * (`.void-pgp-pubkeys.asc`) and from any gopass-style `<repo>/.public-keys/` directory.
+     */
+    fun loadVaultGpgPublicKeys(vault: PersistedVaultConfig): List<String> {
+        val dir = File(vault.localPath)
+        val armored = mutableListOf<String>()
+        val localCache = File(dir, LOCAL_PGP_PUBKEYS_FILE)
+        if (localCache.isFile) {
+            runCatching {
+                openpgpInspectPublicKey(localCache.readBytes()).armoredKeys
+            }.onSuccess { armored.addAll(it) }
+                .onFailure {
+                    val raw = runCatching { localCache.readText() }.getOrNull()
+                    if (!raw.isNullOrBlank() && raw.contains("BEGIN PGP PUBLIC KEY BLOCK")) {
+                        armored.add(raw)
+                    }
+                }
+        }
+        val repoKeysDir = File(dir, ".public-keys")
+        if (repoKeysDir.isDirectory) {
+            repoKeysDir.walkTopDown()
+                .maxDepth(2)
+                .filter { it.isFile && it.length() in 1..1_048_576 }
+                .forEach { file ->
+                    runCatching {
+                        openpgpInspectPublicKey(file.readBytes()).armoredKeys
+                    }.onSuccess { armored.addAll(it) }
+                }
+        }
+        return armored.distinct()
+    }
+
+    /**
+     * Validates and saves an imported OpenPGP public key (`.asc`/`.gpg`/armored text) into
+     * `<vaultDir>/.void-pgp-pubkeys.asc`, excluding it from Git commits via `.git/info/exclude`.
+     */
+    suspend fun importGpgPublicKey(
+        vaultId: String,
+        rawBytes: ByteArray,
+        expectedDecFingerprintHex: String? = null,
+        sourceLabel: String = "Imported file",
+    ): Result<ImportedOpenPgpKey> = withContext(Dispatchers.IO) {
+        runCatching {
+            val vault = listVaultConfigs().firstOrNull { it.id == vaultId }
+                ?: error("Vault not found.")
+            val info = OpenPgpKeyFetcher.validateAndNormalize(
+                rawBytes = rawBytes,
+                expectedDecFingerprintHex = expectedDecFingerprintHex ?: vault.gpgKeyId,
+                sourceLabel = sourceLabel,
+            )
+            persistLocalGpgPublicKey(File(vault.localPath), info.armoredBundle)
+            if (vault.gpgKeyId.isNullOrBlank()) {
+                val chosenFp = info.encryptionSubkeyFingerprints.firstOrNull()
+                    ?: info.primaryFingerprintHex
+                configStore.saveVaultConfig(vault.copy(gpgKeyId = chosenFp))
+            }
+            info
+        }
+    }
+
+    private fun persistLocalGpgPublicKey(repoDir: File, armoredBundle: String) {
+        File(repoDir, LOCAL_PGP_PUBKEYS_FILE).writeText(armoredBundle.trim() + "\n")
+        ensureGitExclude(repoDir, LOCAL_PGP_PUBKEYS_FILE)
+    }
+
+    private fun ensureGitExclude(repoDir: File, pattern: String) {
+        val excludeFile = File(repoDir, ".git/info/exclude")
+        excludeFile.parentFile?.mkdirs()
+        val existing = if (excludeFile.isFile) excludeFile.readLines() else emptyList()
+        if (existing.none { it.trim() == pattern }) {
+            val prefix = if (existing.isEmpty() || existing.last().isEmpty()) "" else "\n"
+            excludeFile.appendText("$prefix$pattern\n")
+        }
+    }
+
     private fun ageIdentitySlot(vaultId: String) = "age_id_$vaultId"
     private fun httpsTokenSlot(vaultId: String) = "https_tok_$vaultId"
+
+    companion object {
+        const val LOCAL_PGP_PUBKEYS_FILE = ".void-pgp-pubkeys.asc"
+    }
 
     private fun VaultKindUi.toFfiKind(): VaultKind = when (this) {
         VaultKindUi.VOID_NATIVE -> VaultKind.VOID_NATIVE

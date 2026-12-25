@@ -7,8 +7,10 @@ import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,12 +30,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.fragment.app.FragmentActivity
 import com.voidsecurity.app.data.AppScreen
 import com.voidsecurity.app.data.DebugPreviewFixtures
 import com.voidsecurity.app.data.GatekeeperRequest
+import com.voidsecurity.app.data.ImportedOpenPgpKey
 import com.voidsecurity.app.data.MountedVaultUi
+import com.voidsecurity.app.data.OpenPgpKeyFetcher
 import com.voidsecurity.app.data.PersistedVaultConfig
 import com.voidsecurity.app.data.VaultDecryptResult
 import com.voidsecurity.app.data.VaultEntryUi
@@ -246,6 +251,7 @@ private fun VoidRootApp(
     onToggleFlagSecure: (Boolean) -> Unit,
 ) {
     val view = LocalView.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboardRemaining by clipboardManager.remainingSeconds.collectAsState()
 
@@ -310,10 +316,73 @@ private fun VoidRootApp(
 
     var onboardingBusy by remember { mutableStateOf(false) }
     var onboardingError by remember { mutableStateOf<String?>(null) }
+    var importedGpgKey by remember { mutableStateOf<ImportedOpenPgpKey?>(null) }
+    var gpgImportBusy by remember { mutableStateOf(false) }
+    var gpgImportMessage by remember { mutableStateOf<String?>(null) }
+    var pendingGpgPickVaultId by remember { mutableStateOf<String?>(null) }
+    var pendingGpgPickExpectedFp by remember { mutableStateOf<String?>(null) }
     var deviceCode by remember(demoScreen) {
         mutableStateOf(if (isDemoPreview && demoScreen == "git-onboarding") "VOID-48K9" else null)
     }
     var githubStatus by remember { mutableStateOf<String?>(null) }
+
+    val gpgFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        val targetVaultId = pendingGpgPickVaultId
+        val expectedFp = pendingGpgPickExpectedFp
+        pendingGpgPickVaultId = null
+        pendingGpgPickExpectedFp = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val rawBytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (rawBytes == null || rawBytes.isEmpty()) {
+                val msg = "Could not read the selected public GPG key file."
+                if (targetVaultId != null) statusBanner = msg else gpgImportMessage = msg
+                return@launch
+            }
+            if (targetVaultId != null) {
+                vaultRepo.importGpgPublicKey(
+                    vaultId = targetVaultId,
+                    rawBytes = rawBytes,
+                    expectedDecFingerprintHex = expectedFp,
+                    sourceLabel = "Imported file",
+                ).onSuccess { info ->
+                    statusBanner = buildString {
+                        append("Imported GPG public key (${info.primaryFingerprintHex.takeLast(8)}).")
+                        if (info.matchesCardDecKey == false) {
+                            append(" Warning: fingerprint did not match vault GPG ID.")
+                        }
+                    }
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                }.onFailure { err ->
+                    statusBanner = err.message ?: "Failed to import GPG public key."
+                }
+            } else {
+                gpgImportBusy = true
+                runCatching {
+                    OpenPgpKeyFetcher.validateAndNormalize(
+                        rawBytes = rawBytes,
+                        expectedDecFingerprintHex = expectedFp,
+                        sourceLabel = "Imported file",
+                    )
+                }.onSuccess { info ->
+                    importedGpgKey = info
+                    gpgImportMessage = if (info.matchesCardDecKey == false) {
+                        "Imported key does not match your YubiKey DEC fingerprint."
+                    } else {
+                        "Verified public GPG key (${info.primaryFingerprintHex.takeLast(8)})."
+                    }
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                }.onFailure { err ->
+                    gpgImportMessage = err.message ?: "Invalid OpenPGP public key file."
+                }
+                gpgImportBusy = false
+            }
+        }
+    }
 
     val githubClientId = BuildConfig.VOID_GITHUB_CLIENT_ID
     val githubDeviceFlowAvailable = githubClientId.isNotBlank()
@@ -422,6 +491,9 @@ private fun VoidRootApp(
                         isBusy = onboardingBusy,
                         errorMessage = onboardingError,
                         canDismiss = vaults.isNotEmpty() && !isDemoPreview,
+                        importedGpgKey = importedGpgKey,
+                        gpgImportBusy = gpgImportBusy,
+                        gpgImportMessage = gpgImportMessage,
                         onDismiss = {
                             onStopYubiKeyListening()
                             onboardingError = null
@@ -474,6 +546,95 @@ private fun VoidRootApp(
                                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                             }
                         },
+                        onFetchGpgFromGitHub = { username, expectedFp ->
+                            gpgImportBusy = true
+                            gpgImportMessage = null
+                            scope.launch {
+                                runCatching {
+                                    OpenPgpKeyFetcher.fetchFromGitHub(username, expectedFp)
+                                }.onSuccess { info ->
+                                    importedGpgKey = info
+                                    gpgImportMessage = if (info.matchesCardDecKey == false) {
+                                        "Fetched key from GitHub, but fingerprint did not match YubiKey."
+                                    } else {
+                                        "Imported from ${info.sourceLabel}."
+                                    }
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }.onFailure { err ->
+                                    gpgImportMessage = err.message ?: "Failed fetching key from GitHub."
+                                }
+                                gpgImportBusy = false
+                            }
+                        },
+                        onFetchGpgFromKeyserver = { fingerprint ->
+                            gpgImportBusy = true
+                            gpgImportMessage = null
+                            scope.launch {
+                                runCatching {
+                                    OpenPgpKeyFetcher.fetchFromKeysOpenPgpOrg(fingerprint)
+                                }.onSuccess { info ->
+                                    importedGpgKey = info
+                                    gpgImportMessage = "Imported from keys.openpgp.org."
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }.onFailure { err ->
+                                    gpgImportMessage = err.message ?: "Failed fetching key from keys.openpgp.org."
+                                }
+                                gpgImportBusy = false
+                            }
+                        },
+                        onFetchGpgFromCardUrl = { url, expectedFp ->
+                            gpgImportBusy = true
+                            gpgImportMessage = null
+                            scope.launch {
+                                runCatching {
+                                    OpenPgpKeyFetcher.fetchFromUrl(url, expectedFp, "Card URL")
+                                }.onSuccess { info ->
+                                    importedGpgKey = info
+                                    gpgImportMessage = if (info.matchesCardDecKey == false) {
+                                        "Fetched key from Card URL, but fingerprint did not match YubiKey."
+                                    } else {
+                                        "Imported from YubiKey card URL."
+                                    }
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }.onFailure { err ->
+                                    gpgImportMessage = err.message ?: "Failed fetching key from Card URL."
+                                }
+                                gpgImportBusy = false
+                            }
+                        },
+                        onPickGpgKeyFile = { expectedFp ->
+                            pendingGpgPickVaultId = null
+                            pendingGpgPickExpectedFp = expectedFp
+                            gpgFilePickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        onPasteGpgPublicKey = { armored, expectedFp ->
+                            gpgImportBusy = true
+                            gpgImportMessage = null
+                            scope.launch {
+                                runCatching {
+                                    OpenPgpKeyFetcher.validateAndNormalize(
+                                        rawBytes = armored.toByteArray(Charsets.UTF_8),
+                                        expectedDecFingerprintHex = expectedFp,
+                                        sourceLabel = "Pasted key",
+                                    )
+                                }.onSuccess { info ->
+                                    importedGpgKey = info
+                                    gpgImportMessage = if (info.matchesCardDecKey == false) {
+                                        "Imported key does not match your YubiKey DEC fingerprint."
+                                    } else {
+                                        "Verified pasted public GPG key (${info.primaryFingerprintHex.takeLast(8)})."
+                                    }
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }.onFailure { err ->
+                                    gpgImportMessage = err.message ?: "Invalid armored PGP public key."
+                                }
+                                gpgImportBusy = false
+                            }
+                        },
+                        onClearGpgPublicKey = {
+                            importedGpgKey = null
+                            gpgImportMessage = null
+                        },
                         onSubmit = { sub: OnboardingSubmission ->
                             onboardingBusy = true
                             onboardingError = null
@@ -488,6 +649,7 @@ private fun VoidRootApp(
                                         discovery = yubiKeyDiscovery,
                                         importedAgeIdentity = sub.importedAgeIdentity.ifBlank { null },
                                         manualGpgKeyId = sub.manualRecipientOrGpgId.ifBlank { null },
+                                        importedGpgPublicKeyArmored = sub.importedGpgPublicKeyArmored.ifBlank { null },
                                     )
                                 } else {
                                     vaultRepo.createNewVault(
@@ -499,6 +661,7 @@ private fun VoidRootApp(
                                         discovery = yubiKeyDiscovery,
                                         manualRecipientOrGpgId = sub.manualRecipientOrGpgId.ifBlank { null },
                                         importedAgeIdentity = sub.importedAgeIdentity.ifBlank { null },
+                                        importedGpgPublicKeyArmored = sub.importedGpgPublicKeyArmored.ifBlank { null },
                                     )
                                 }
                                 onboardingBusy = false
@@ -506,6 +669,8 @@ private fun VoidRootApp(
                                     is VaultSetupResult.Success -> {
                                         onStopYubiKeyListening()
                                         onClearDiscovery()
+                                        importedGpgKey = null
+                                        gpgImportMessage = null
                                         statusBanner = result.notice
                                         selectedVaultId = result.config.id
                                         refreshRealVaults()
@@ -817,6 +982,14 @@ private fun VoidRootApp(
                                 if (!vaultRepo.hasConfiguredVaults()) {
                                     activeScreen = AppScreen.ONBOARDING
                                 }
+                            }
+                        },
+                        onImportGpgKeyForVault = { id ->
+                            if (!isDemoPreview) {
+                                val cfg = persistedVaults.firstOrNull { it.id == id }
+                                pendingGpgPickVaultId = id
+                                pendingGpgPickExpectedFp = cfg?.gpgKeyId
+                                gpgFilePickerLauncher.launch(arrayOf("*/*"))
                             }
                         },
                         onCopySshKey = {

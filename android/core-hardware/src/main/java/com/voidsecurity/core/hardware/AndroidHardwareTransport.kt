@@ -37,8 +37,7 @@ class AndroidHardwareTransport(
                         .coerceIn(0, 255)
                         .toUByte()
                 }
-                CardApplet.FIDO2 -> device.openConnection(FidoConnection::class.java).use { conn ->
-                    val ctap = Ctap2Session(conn)
+                CardApplet.FIDO2 -> withCtap2Session { ctap ->
                     ClientPin(ctap, null).pinRetries.count.coerceIn(0, 255).toUByte()
                 }
             }
@@ -85,8 +84,7 @@ class AndroidHardwareTransport(
     ): ByteArray {
         return try {
             onFido2TouchPrompt?.invoke()
-            device.openConnection(FidoConnection::class.java).use { conn ->
-                val ctap = Ctap2Session(conn)
+            withCtap2Session { ctap ->
                 val info = ctap.cachedInfo
                 if (!info.extensions.contains("hmac-secret")) {
                     throw HardwareException.Unsupported("YubiKey does not advertise CTAP2 hmac-secret")
@@ -167,5 +165,17 @@ class AndroidHardwareTransport(
     fun closeOpenPgpSession() {
         runCatching { openPgpConn?.close() }
         openPgpConn = null
+    }
+
+    private fun <T> withCtap2Session(block: (Ctap2Session) -> T): T {
+        return if (device.supportsConnection(FidoConnection::class.java)) {
+            device.openConnection(FidoConnection::class.java).use { conn ->
+                block(Ctap2Session(conn))
+            }
+        } else {
+            device.openConnection(SmartCardConnection::class.java).use { conn ->
+                block(Ctap2Session(conn))
+            }
+        }
     }
 }

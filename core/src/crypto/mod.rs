@@ -10,7 +10,9 @@ pub use age_engine::{
 };
 pub use hardware::{enforce_pin_lockout_guard, CardApplet, HardwareError, HardwareTransport};
 pub use openpgp_engine::{
-    build_get_data_apdu, build_pso_decipher_apdu, build_select_openpgp_apdu,
-    build_verify_pw1_decrypt_apdu, openpgp_card_decipher, parse_pw1_retries_from_c4,
-    probe_openpgp_card, transceive_chained, OpenPgpCardSummary, OpenPgpError,
+    build_ecdh_decipher_cryptogram, build_get_data_apdu, build_pso_decipher_apdu,
+    build_select_openpgp_apdu, build_verify_pw1_decrypt_apdu, decrypt_openpgp_message_with_card,
+    encrypt_openpgp_message, inspect_openpgp_public_keys, openpgp_card_decipher,
+    parse_pw1_retries_from_c4, probe_openpgp_card, transceive_chained, OpenPgpCardSummary,
+    OpenPgpError, OpenPgpPublicKeySummary,
 };
