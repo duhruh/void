@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure black-hole silhouette for Material You themed icons (transparent interior) -->
+    <path
+        android:pathData="M54,32.5 A21.5,21.5 0 1,0 54,75.5 A21.5,21.5 0 1,0 54,32.5 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2" />
+    <!-- Center singularity dot -->
+    <path
+        android:pathData="M54,47.5 A6.5,6.5 0 1,0 54,60.5 A6.5,6.5 0 1,0 54,47.5 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
