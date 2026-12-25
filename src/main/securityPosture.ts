@@ -918,9 +918,84 @@ export function evaluateSecurityPosture(inputs: EvaluatePostureInputs): Security
   };
 }
 
+function uifCodeToPolicy(code: string): YubiKeyTouchPolicy {
+  switch (code) {
+    case '0':
+    case '00':
+      return 'off';
+    case '1':
+    case '01':
+      return 'on';
+    case '2':
+    case '02':
+      return 'fixed';
+    case '3':
+    case '03':
+      return 'cached';
+    case '4':
+    case '04':
+      return 'cached-fixed';
+    default:
+      return 'unknown';
+  }
+}
+
+/**
+ * Parses OpenPGP User Interaction Flag (UIF) touch policies from either:
+ * - `gpg-connect-agent "SCD GETATTR UIF" /bye` (`S UIF-1 %00+`, `S UIF-2 %01+`, `S UIF-3 %00+`)
+ * - `gpg --card-status --with-colons` (`uif:<sig>:<dec>:<aut>:`)
+ *
+ * Queries scdaemon directly so it succeeds even when Windows scdaemon holds an
+ * exclusive PC/SC lock that blocks `ykman openpgp info`.
+ */
+export function parseGpgCardUif(stdout: string): {
+  dec: YubiKeyTouchPolicy;
+  sig: YubiKeyTouchPolicy;
+  aut: YubiKeyTouchPolicy;
+  detected: boolean;
+} {
+  let sig: YubiKeyTouchPolicy = 'unknown';
+  let dec: YubiKeyTouchPolicy = 'unknown';
+  let aut: YubiKeyTouchPolicy = 'unknown';
+
+  if (stdout) {
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+
+      // gpg-connect-agent: "S UIF-1 %00+", "S UIF-2 %01+", "S UIF-3 %00+"
+      const scdMatch = line.match(/^S\s+UIF-([123])\s+%(0[0-4])/i);
+      if (scdMatch) {
+        const slot = scdMatch[1];
+        const policy = uifCodeToPolicy(scdMatch[2]);
+        if (slot === '1') sig = policy;
+        else if (slot === '2') dec = policy;
+        else if (slot === '3') aut = policy;
+        continue;
+      }
+
+      // gpg --card-status --with-colons: "uif:0:1:0:"
+      const colonMatch = line.match(/^uif:([0-4]?):([0-4]?):([0-4]?)(?::|$)/i);
+      if (colonMatch) {
+        if (colonMatch[1]) sig = uifCodeToPolicy(colonMatch[1]);
+        if (colonMatch[2]) dec = uifCodeToPolicy(colonMatch[2]);
+        if (colonMatch[3]) aut = uifCodeToPolicy(colonMatch[3]);
+      }
+    }
+  }
+
+  return {
+    dec,
+    sig,
+    aut,
+    detected: dec !== 'unknown' || sig !== 'unknown' || aut !== 'unknown',
+  };
+}
+
 /**
  * Lightweight probe for the connected YubiKey's OpenPGP touch policies.
- * Used by main process to surface passive "Touch your YubiKey" hints during GPG decrypts.
+ * Prefers `gpg-connect-agent "SCD GETATTR UIF" /bye` so it works reliably even
+ * when `scdaemon` holds an exclusive PC/SC smartcard lock that blocks `ykman`.
  */
 export async function probeYubiKeyTouchPolicies(
   deps: Pick<SecurityPostureDeps, 'execCommand' | 'refreshPath'> = {}
@@ -931,6 +1006,27 @@ export async function probeYubiKeyTouchPolicies(
   if (refreshPathFn) {
     await refreshPathFn().catch(() => {});
   }
+
+  try {
+    const { stdout } = await execFn(
+      'gpg-connect-agent',
+      ['SCD GETATTR UIF', '/bye'],
+      CLI_TIMEOUT_MS
+    );
+    const uif = parseGpgCardUif(stdout);
+    if (uif.detected) {
+      return {
+        dec: uif.dec,
+        sig: uif.sig,
+        aut: uif.aut,
+        detected: true,
+        ykmanAvailable: true,
+      };
+    }
+  } catch {
+    // Fall back to ykman below
+  }
+
   try {
     const { stdout } = await execFn('ykman', ['openpgp', 'info'], CLI_TIMEOUT_MS);
     const policies = parseYkmanOpenPgpInfo(stdout);
@@ -977,10 +1073,11 @@ export async function runSecurityPostureAudit(
   // Run independent read-only probes concurrently
   const [ykmanResult, pinentryStatus, mountsResult, gpgAlgoResult, ageVaults, yubikeyAgeSlots] = await Promise.all([
     (async (): Promise<YubiKeyTouchPolicies> => {
+      let baseResult: YubiKeyTouchPolicies;
       try {
         const { stdout } = await execFn('ykman', ['openpgp', 'info'], CLI_TIMEOUT_MS);
         const policies = parseYkmanOpenPgpInfo(stdout);
-        return {
+        baseResult = {
           ...policies,
           detected: true,
           ykmanAvailable: true,
@@ -989,24 +1086,40 @@ export async function runSecurityPostureAudit(
         const code = err?.code;
         const message = String(err?.stderr || err?.message || '').trim();
         const isMissing = code === 'ENOENT' || message.includes('ENOENT');
-        if (isMissing) {
-          return {
-            dec: 'unknown',
-            sig: 'unknown',
-            aut: 'unknown',
-            detected: false,
-            ykmanAvailable: false,
-          };
-        }
-        return {
+        baseResult = {
           dec: 'unknown',
           sig: 'unknown',
           aut: 'unknown',
           detected: false,
-          ykmanAvailable: true,
-          detail: message || undefined,
+          ykmanAvailable: !isMissing,
+          ...(isMissing ? {} : { detail: message || undefined }),
         };
       }
+
+      // If ykman was blocked by scdaemon's exclusive PC/SC lock (or unavailable), read UIF via scdaemon.
+      if (!baseResult.detected || baseResult.dec === 'unknown') {
+        try {
+          const { stdout } = await execFn(
+            'gpg-connect-agent',
+            ['SCD GETATTR UIF', '/bye'],
+            CLI_TIMEOUT_MS
+          );
+          const uif = parseGpgCardUif(stdout);
+          if (uif.detected) {
+            return {
+              ...baseResult,
+              dec: uif.dec !== 'unknown' ? uif.dec : baseResult.dec,
+              sig: uif.sig !== 'unknown' ? uif.sig : baseResult.sig,
+              aut: uif.aut !== 'unknown' ? uif.aut : baseResult.aut,
+              detected: true,
+            };
+          }
+        } catch {
+          // Keep original ykman result
+        }
+      }
+
+      return baseResult;
     })(),
     getPinentryStatusFn(config).catch(() => null),
     listMountsFn().catch(() => [] as MountInfo[]),

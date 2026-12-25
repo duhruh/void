@@ -3,6 +3,8 @@ import type { AppConfig } from './config';
 import type { PinentryStatus } from './pinentryInstaller';
 import {
   parseYkmanOpenPgpInfo,
+  parseGpgCardUif,
+  probeYubiKeyTouchPolicies,
   parseGpgAgentConf,
   countStoreRecipients,
   parseGpgAlgorithms,
@@ -560,5 +562,102 @@ describe('runSecurityPostureAudit', () => {
 
     expect(failingRefresh).toHaveBeenCalledTimes(1);
     expect(report.yubikey.ykmanAvailable).toBe(true);
+  });
+
+  it('parses OpenPGP UIF touch policies from gpg-connect-agent and gpg --card-status', () => {
+    const scdOut = [
+      'S UIF-1 %00+',
+      'S UIF-2 %01+',
+      'S UIF-3 %00+',
+      'OK',
+    ].join('\n');
+    expect(parseGpgCardUif(scdOut)).toEqual({
+      sig: 'off',
+      dec: 'on',
+      aut: 'off',
+      detected: true,
+    });
+
+    expect(parseGpgCardUif('uif:0:2:3:\n')).toEqual({
+      sig: 'off',
+      dec: 'fixed',
+      aut: 'cached',
+      detected: true,
+    });
+
+    expect(parseGpgCardUif('ERR 100663404 Card removed')).toEqual({
+      sig: 'unknown',
+      dec: 'unknown',
+      aut: 'unknown',
+      detected: false,
+    });
+  });
+
+  it('probes scdaemon UIF first so locked ykman does not hide touch policy', async () => {
+    const execCommand = vi.fn(async (file: string) => {
+      if (file === 'gpg-connect-agent') {
+        return { stdout: 'S UIF-1 %00+\nS UIF-2 %01+\nS UIF-3 %00+\nOK\n', stderr: '' };
+      }
+      throw new Error('No YubiKey detected!');
+    });
+
+    const policies = await probeYubiKeyTouchPolicies({
+      execCommand,
+      refreshPath: async () => {},
+    });
+
+    expect(policies).toEqual({
+      dec: 'on',
+      sig: 'off',
+      aut: 'off',
+      detected: true,
+      ykmanAvailable: true,
+    });
+    expect(execCommand).toHaveBeenCalledWith('gpg-connect-agent', ['SCD GETATTR UIF', '/bye'], 5000);
+    expect(execCommand).not.toHaveBeenCalledWith('ykman', expect.anything(), expect.anything());
+  });
+
+  it('falls back to ykman when gpg-connect-agent UIF probe fails', async () => {
+    const execCommand = vi.fn(async (file: string) => {
+      if (file === 'gpg-connect-agent') {
+        throw new Error('agent unavailable');
+      }
+      return {
+        stdout: 'Decryption key\n  Touch policy: On\n',
+        stderr: '',
+      };
+    });
+
+    const policies = await probeYubiKeyTouchPolicies({
+      execCommand,
+      refreshPath: async () => {},
+    });
+
+    expect(policies.detected).toBe(true);
+    expect(policies.dec).toBe('on');
+  });
+
+  it('falls back to scdaemon UIF inside runSecurityPostureAudit when ykman is locked out', async () => {
+    const execCommand = vi.fn(async (file: string) => {
+      if (file === 'ykman') {
+        throw new Error('error: No YubiKey detected!');
+      }
+      if (file === 'gpg-connect-agent') {
+        return { stdout: 'S UIF-1 %00+\nS UIF-2 %01+\nS UIF-3 %00+\nOK\n', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    const report = await runSecurityPostureAudit(mockConfig, {
+      refreshPath: async () => {},
+      execCommand,
+      existsSync: () => false,
+      readFile: () => '',
+      listMounts: async () => [{ alias: 'root', path: '/mock/store', isRoot: true }],
+      getPinentryStatus: async () => activePinentry,
+    });
+
+    expect(report.yubikey.detected).toBe(true);
+    expect(report.yubikey.dec).toBe('on');
   });
 });
