@@ -234,6 +234,7 @@ describe('brand assets (Silver Core Mist & monoline VOID lockups)', () => {
   });
 
   it.each([
+    ['android/README.md', 'src/assets/products/void-android-lockup-dark.svg', 'src/assets/products/void-android-lockup-light.svg'],
     ['pinentry/README.md', 'src/assets/products/void-pinentry-lockup-dark.svg', 'src/assets/products/void-pinentry-lockup-light.svg'],
     ['core/README.md', 'src/assets/products/void-core-lockup-dark.svg', 'src/assets/products/void-core-lockup-light.svg'],
     ['extensions/void-origin-bridge/README.md', 'src/assets/products/void-origin-bridge-lockup-dark.svg', 'src/assets/products/void-origin-bridge-lockup-light.svg'],
