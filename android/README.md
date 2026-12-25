@@ -1,4 +1,23 @@
-# Void for Android
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/products/void-android-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../src/assets/products/void-android-lockup-light.svg">
+    <img src="../src/assets/products/void-android-lockup-light.svg" alt="Void Android" height="64">
+  </picture>
+</p>
+
+<p align="center">
+  <strong>Native Kotlin + Jetpack Compose Material 3 companion for Void, powered by the shared Rust <code>void-core</code> engine.</strong>
+</p>
+
+<p align="center">
+  <a href="#"><img src="https://img.shields.io/badge/Android-9%2B%20(API%2028)-4ADE80?style=flat-square&logo=android&logoColor=white" alt="Android 9+"></a>
+  <a href="https://kotlinlang.org/"><img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.1"></a>
+  <a href="../core/README.md"><img src="https://img.shields.io/badge/core-void--core-FB923C?style=flat-square" alt="void-core"></a>
+  <a href="../README.md"><img src="https://img.shields.io/badge/part%20of-Void-8F6FD8?style=flat-square" alt="Part of Void"></a>
+</p>
+
+---
 
 Native Kotlin + Jetpack Compose Material 3 companion for **Void** (`com.voidsecurity.app`), backed by the shared Rust [`void-core`](../core/README.md) library via Mozilla UniFFI.
 

@@ -180,15 +180,14 @@
 
   <!-- Minimal Floating Top Bar -->
   <header class="fixed top-0 left-0 right-0 z-40 px-6 sm:px-10 h-16 flex items-center justify-between">
-    <button type="button" data-goto="0" class="block opacity-90 hover:opacity-100 transition-opacity cursor-pointer" aria-label="Void Android home">
-      <svg viewBox="0 0 202 88" width="66" height="29" class="block">
+    <button type="button" data-goto="0" class="inline-flex items-center gap-2 opacity-90 hover:opacity-100 transition-opacity cursor-pointer" aria-label="Void Android home">
+      <svg viewBox="0 0 128 128" width="26" height="26" class="block shrink-0" style="overflow: visible;" aria-hidden="true">
         <defs>
-          <linearGradient id="hdr-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
-            <stop id="hdr-t0" offset="0%" stop-color="#7C3AED" />
-            <stop id="hdr-t1" offset="28%" stop-color="#B599FF" />
-            <stop id="hdr-t2" offset="50%" stop-color="#E0F2FE" />
-            <stop id="hdr-t3" offset="72%" stop-color="#38BDF8" />
-            <stop id="hdr-t4" offset="100%" stop-color="#3CD3C1" />
+          <linearGradient id="hdr-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+            <stop id="hdr-r0" offset="0%" stop-color="#7C3AED" />
+            <stop id="hdr-r1" offset="34%" stop-color="#B599FF" />
+            <stop id="hdr-r2" offset="68%" stop-color="#38BDF8" />
+            <stop id="hdr-r3" offset="100%" stop-color="#3CD3C1" />
           </linearGradient>
           <radialGradient id="hdr-silver" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
@@ -197,19 +196,25 @@
             <stop offset="100%" stop-color="#020105" stop-opacity="0" />
           </radialGradient>
         </defs>
-        <g fill="none" stroke="url(#hdr-tide)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
-          <path d="M 127.8 24 L 127.8 64" />
-          <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
-        </g>
-        <circle cx="89" cy="44" r="20.6" fill="#040309" />
-        <circle cx="89" cy="44" r="16.2" fill="url(#hdr-silver)" />
-        <circle cx="89" cy="44" r="22" fill="none" stroke="url(#hdr-tide)" stroke-width="4.2" />
+        <circle cx="64" cy="64" r="42.5" fill="#040309" />
+        <circle cx="64" cy="64" r="32" fill="url(#hdr-silver)" />
+        <circle cx="64" cy="64" r="44" fill="none" stroke="url(#hdr-ring)" stroke-width="8" />
       </svg>
+      <svg viewBox="72 19 166 50" width="53" height="16" class="block shrink-0" style="overflow: visible;" aria-hidden="true">
+        <g id="hdr-letters" fill="none" stroke="#E2E8F0" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M 78 24 L 93 64 L 108 24" />
+          <circle cx="143" cy="44" r="20" />
+          <path d="M 179 24 L 179 64" />
+          <path d="M 199 24 L 211 24 A 20 20 0 0 1 211 64 L 199 64 Z" />
+        </g>
+      </svg>
+      <span id="hdr-slash" class="text-sm font-light select-none" style="color: rgba(226,232,240,0.4);">/</span>
+      <span id="hdr-qual" class="font-mono text-xs font-semibold uppercase tracking-[0.14em]" style="color: #4ADE80;">ANDROID</span>
     </button>
 
     <div class="flex items-center gap-6 text-xs">
       <a href="./index.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Desktop</a>
+      <a href="./motion.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Brand &amp; Motion</a>
       <a href="./android-docs.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Docs</a>
       <button type="button" data-goto="4" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Download</button>
       <button type="button" id="btn-theme" class="opacity-70 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Light</button>
@@ -230,47 +235,51 @@
     <div id="act-track">
       <!-- ==================== ACT 1: THE ARRIVAL ==================== -->
       <section id="act-1" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
-        <svg viewBox="0 0 202 88" class="w-[228px] sm:w-[276px] h-auto block" role="img" aria-label="Void">
-          <defs>
-            <linearGradient id="a1-tide" x1="12" y1="44" x2="190" y2="44" gradientUnits="userSpaceOnUse">
-              <stop id="a1-t0" offset="0%" stop-color="#7C3AED" />
-              <stop id="a1-t1" offset="28%" stop-color="#B599FF" />
-              <stop id="a1-t2" offset="50%" stop-color="#E0F2FE" />
-              <stop id="a1-t3" offset="72%" stop-color="#38BDF8" />
-              <stop id="a1-t4" offset="100%" stop-color="#3CD3C1" />
-            </linearGradient>
-            <radialGradient id="a1-silver" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
-              <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.7" />
-              <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
-              <stop offset="100%" stop-color="#020105" stop-opacity="0" />
-            </radialGradient>
-            <radialGradient id="a1-halo" cx="50%" cy="50%" r="50%">
-              <stop id="a1-h0" offset="0%" stop-color="#7C3AED" stop-opacity="0.28" />
-              <stop id="a1-h1" offset="58%" stop-color="#38BDF8" stop-opacity="0.1" />
-              <stop offset="100%" stop-color="#08070D" stop-opacity="0" />
-            </radialGradient>
-            <filter id="a1-glow" x="-25%" y="-35%" width="150%" height="170%">
-              <feGaussianBlur stdDeviation="2.4" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-
-          <circle cx="89" cy="44" r="34" fill="url(#a1-halo)" />
-          <g fill="none" stroke="url(#a1-tide)" stroke-width="4.9" stroke-linecap="round" stroke-linejoin="round" filter="url(#a1-glow)">
-            <path d="M 22.2 24 L 37.2 64 L 52.2 24" />
-            <path d="M 127.8 24 L 127.8 64" />
-            <path d="M 147.8 24 L 159.8 24 A 20 20 0 0 1 159.8 64 L 147.8 64 Z" />
-          </g>
-          <circle cx="89" cy="44" r="20.6" fill="#040309" />
-          <circle cx="89" cy="44" r="16.2" fill="url(#a1-silver)" />
-          <circle cx="89" cy="44" r="22" fill="none" stroke="url(#a1-tide)" stroke-width="3.6" filter="url(#a1-glow)" />
-        </svg>
-
-        <span class="mt-5 text-[11px] font-mono uppercase tracking-[0.34em] pl-[0.34em]" style="color: var(--text-faint);">Android</span>
+        <div class="inline-flex flex-wrap items-center justify-center gap-4 sm:gap-5" role="img" aria-label="Void / Android">
+          <svg viewBox="0 0 128 128" width="84" height="84" class="w-16 h-16 sm:w-[84px] sm:h-[84px] block shrink-0" style="overflow: visible;" aria-hidden="true">
+            <defs>
+              <linearGradient id="a1-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                <stop id="a1-r0" offset="0%" stop-color="#7C3AED" />
+                <stop id="a1-r1" offset="34%" stop-color="#B599FF" />
+                <stop id="a1-r2" offset="68%" stop-color="#38BDF8" />
+                <stop id="a1-r3" offset="100%" stop-color="#3CD3C1" />
+              </linearGradient>
+              <radialGradient id="a1-silver" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.72" />
+                <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+                <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+              </radialGradient>
+              <radialGradient id="a1-halo" cx="50%" cy="50%" r="50%">
+                <stop id="a1-h0" offset="0%" stop-color="#7C3AED" stop-opacity="0.32" />
+                <stop id="a1-h1" offset="58%" stop-color="#38BDF8" stop-opacity="0.12" />
+                <stop offset="100%" stop-color="#08070D" stop-opacity="0" />
+              </radialGradient>
+              <filter id="a1-glow" x="-35%" y="-35%" width="170%" height="170%">
+                <feGaussianBlur stdDeviation="3.4" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            <circle cx="64" cy="64" r="62" fill="url(#a1-halo)" />
+            <circle cx="64" cy="64" r="44" fill="none" stroke="url(#a1-ring)" stroke-width="10" stroke-opacity="0.42" filter="url(#a1-glow)" />
+            <circle cx="64" cy="64" r="42.5" fill="#040309" />
+            <circle cx="64" cy="64" r="32" fill="url(#a1-silver)" />
+            <circle cx="64" cy="64" r="44" fill="none" stroke="url(#a1-ring)" stroke-width="7" />
+          </svg>
+          <svg viewBox="72 19 166 50" width="146" height="44" class="h-9 sm:h-[44px] w-auto block shrink-0" style="overflow: visible;" aria-hidden="true">
+            <g id="a1-letters" fill="none" stroke="#E2E8F0" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M 78 24 L 93 64 L 108 24" />
+              <circle cx="143" cy="44" r="20" />
+              <path d="M 179 24 L 179 64" />
+              <path d="M 199 24 L 211 24 A 20 20 0 0 1 211 64 L 199 64 Z" />
+            </g>
+          </svg>
+          <span id="a1-slash" class="text-3xl sm:text-4xl font-light select-none" style="color: rgba(226,232,240,0.36);" aria-hidden="true">/</span>
+          <span id="a1-qual" class="font-mono text-xl sm:text-2xl font-semibold uppercase tracking-[0.18em]" style="color: #4ADE80;">ANDROID</span>
+        </div>
 
         <p class="mt-7 text-xl sm:text-2xl font-light tracking-tight max-w-md leading-snug" style="color: var(--text-soft);">
           Your vault, in the dark of your pocket.
@@ -412,6 +421,8 @@
           <span>YubiKey NFC</span>
           <span>·</span>
           <a href="./android-docs.html" class="hover:underline">Android Docs</a>
+          <span>·</span>
+          <a href="./motion.html" class="hover:underline">Brand &amp; Motion</a>
           <span>·</span>
           <a href="./index.html" class="hover:underline">Void Desktop</a>
           <span>·</span>
@@ -563,13 +574,29 @@
       btnTheme.textContent = isDark ? 'Light' : 'Dark';
 
       const stops = isDark
-        ? ['#7C3AED', '#B599FF', '#E0F2FE', '#38BDF8', '#3CD3C1']
-        : ['#5B21B6', '#7C3AED', '#0284C7', '#0369A1', '#0D9488'];
-      ['a1-t', 'hdr-t'].forEach((p) => stops.forEach((c, i) => {
-        document.getElementById(`${p}${i}`).setAttribute('stop-color', c);
+        ? ['#7C3AED', '#B599FF', '#38BDF8', '#3CD3C1']
+        : ['#5B21B6', '#7C3AED', '#0284C7', '#0D9488'];
+      ['a1-r', 'hdr-r'].forEach((p) => stops.forEach((c, i) => {
+        const el = document.getElementById(`${p}${i}`);
+        if (el) el.setAttribute('stop-color', c);
       }));
-      document.getElementById('a1-h0').setAttribute('stop-opacity', isDark ? '0.28' : '0.12');
-      document.getElementById('a1-h1').setAttribute('stop-opacity', isDark ? '0.1' : '0.04');
+      const letterInk = isDark ? '#E2E8F0' : '#171426';
+      const slashInk = isDark ? 'rgba(226,232,240,0.38)' : 'rgba(23,20,38,0.32)';
+      const qualInk = isDark ? '#4ADE80' : '#15803D';
+      ['hdr-letters', 'a1-letters'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.setAttribute('stroke', letterInk);
+      });
+      ['hdr-slash', 'a1-slash'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.color = slashInk;
+      });
+      ['hdr-qual', 'a1-qual'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.color = qualInk;
+      });
+      document.getElementById('a1-h0').setAttribute('stop-opacity', isDark ? '0.32' : '0.14');
+      document.getElementById('a1-h1').setAttribute('stop-opacity', isDark ? '0.12' : '0.05');
     });
 
     /* ==================== 60FPS SPACETIME GRAVITY CANVAS ==================== */
