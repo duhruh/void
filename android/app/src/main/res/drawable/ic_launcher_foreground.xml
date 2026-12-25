@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+    <!-- Void v3 Obsidian Singularity ambient halo -->
+    <path
+        android:pathData="M64,26 A38,38 0 1,0 64,102 A38,38 0 1,0 64,26 Z"
+        android:fillColor="#00000000"
+        android:strokeWidth="8"
+        android:strokeAlpha="0.38">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="100"
+                android:endY="100">
+                <item android:offset="0.0" android:color="#FF7C3AED" />
+                <item android:offset="0.34" android:color="#FFB599FF" />
+                <item android:offset="0.68" android:color="#FF38BDF8" />
+                <item android:offset="1.0" android:color="#FF3CD3C1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Abyss core -->
+    <path android:pathData="M64,28.5 A35.5,35.5 0 1,0 64,99.5 A35.5,35.5 0 1,0 64,28.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="64"
+                android:centerY="64"
+                android:gradientRadius="35.5">
+                <item android:offset="0.0" android:color="#FF020105" />
+                <item android:offset="0.5" android:color="#FF020105" />
+                <item android:offset="0.8" android:color="#FF0D0920" />
+                <item android:offset="1.0" android:color="#FF221647" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Silver singularity gleam -->
+    <path android:pathData="M64,39 A25,25 0 1,0 64,89 A25,25 0 1,0 64,39 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="64"
+                android:centerY="64"
+                android:gradientRadius="25">
+                <item android:offset="0.0" android:color="#F5F8FAFC" />
+                <item android:offset="0.25" android:color="#B8CBD5E1" />
+                <item android:offset="0.58" android:color="#5564748B" />
+                <item android:offset="1.0" android:color="#00020105" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Primary singularity ring -->
+    <path
+        android:pathData="M64,26 A38,38 0 1,0 64,102 A38,38 0 1,0 64,26 Z"
+        android:fillColor="#00000000"
+        android:strokeWidth="5.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="100"
+                android:endY="100">
+                <item android:offset="0.0" android:color="#FF7C3AED" />
+                <item android:offset="0.34" android:color="#FFB599FF" />
+                <item android:offset="0.68" android:color="#FF38BDF8" />
+                <item android:offset="1.0" android:color="#FF3CD3C1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Caustic inner rim -->
+    <path
+        android:pathData="M64,28.5 A35.5,35.5 0 1,0 64,99.5 A35.5,35.5 0 1,0 64,28.5 Z"
+        android:fillColor="#00000000"
+        android:strokeWidth="1.2"
+        android:strokeAlpha="0.55">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="100"
+                android:endY="100">
+                <item android:offset="0.0" android:color="#FFE0D4FF" />
+                <item android:offset="0.5" android:color="#FFF0F9FF" />
+                <item android:offset="1.0" android:color="#FF99F6E4" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
