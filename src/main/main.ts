@@ -138,6 +138,13 @@ import type {
 } from './broker/types';
 import { PolicyViolationError } from './core/errors';
 import {
+  executeRepoOnboarding,
+  previewRepoOnboarding,
+  scanRepoForOnboarding,
+  type RepoOnboardingExecutePlan,
+  type RepoOnboardingPreviewInput,
+} from './workflows/repoOnboarding';
+import {
   AI_INDEX_FILENAME,
   AiOrchestrator,
   AiSecurityError,
@@ -282,6 +289,7 @@ import type {
   VaultConfig,
   VaultDescriptor,
   VaultEntry,
+  VaultEntrySummary,
   VaultTestUnlockResult,
   VcsCapabilities,
   VcsKind,
@@ -5508,6 +5516,126 @@ function setupIpcHandlers() {
     const origin = originBridge.reportOrigin(report);
     return { accepted: origin !== null, origin };
   });
+
+  // Guided workflows (Repo Onboarding for AI Agents)
+  const approvedRepoDirectories = new Set<string>();
+  const assertApprovedRepoDirectory = (rawPath: string): string => {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      throw new PolicyViolationError('Repository directory path is required.');
+    }
+    const resolved = path.resolve(rawPath.trim());
+    if (isSystemRootOrForbiddenPath(resolved)) {
+      throw new PolicyViolationError(
+        `Refusing to access OS root or system directory: "${resolved}".`
+      );
+    }
+    if (!approvedRepoDirectories.has(normalizeDirectoryPath(resolved))) {
+      throw new PolicyViolationError(
+        'Repository directory must be selected using the Browse dialog before onboarding.'
+      );
+    }
+    return resolved;
+  };
+
+  ipcMain.handle('workflows:select-repo-directory', async (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return null;
+    const result = await dialog.showOpenDialog(window, {
+      title: 'Select Repository Directory',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths?.[0]) return null;
+    const selected = path.resolve(result.filePaths[0]);
+    if (isSystemRootOrForbiddenPath(selected)) {
+      throw new PolicyViolationError(
+        `Refusing to select OS root or system directory: "${selected}".`
+      );
+    }
+    approvedRepoDirectories.add(normalizeDirectoryPath(selected));
+    return selected;
+  });
+
+  ipcMain.handle('workflows:repo-onboarding-scan', async (_, dirPath: string) => {
+    const safeDir = assertApprovedRepoDirectory(dirPath);
+    const defaultVaultId = vaultRegistry.getDefault()?.id || vaultRegistry.listVaults()[0]?.id || 'default';
+    return scanRepoForOnboarding(safeDir, {
+      defaultVaultId,
+      listVaultEntries: async () => {
+        const vaults = vaultRegistry.listVaults();
+        const allEntries: VaultEntrySummary[] = [];
+        for (const v of vaults) {
+          try {
+            const entries = await vaultRegistry.listEntries(v.id);
+            for (const entry of entries) {
+              allEntries.push({
+                ...entry,
+                vaultId: entry.vaultId || v.id,
+                handle: entry.handle || formatOpaqueHandle(v.id, entry.path || entry.id),
+              });
+            }
+          } catch {
+            // Skip locked or unavailable vault during scan
+          }
+        }
+        return allEntries;
+      },
+      logger: console,
+    });
+  });
+
+  ipcMain.handle(
+    'workflows:repo-onboarding-preview',
+    async (_, input: RepoOnboardingPreviewInput) => {
+      const safeDir = assertApprovedRepoDirectory(input?.dirPath);
+      return previewRepoOnboarding({
+        ...input,
+        dirPath: safeDir,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'workflows:repo-onboarding-execute',
+    async (event, plan: RepoOnboardingExecutePlan) => {
+      const safeDir = assertApprovedRepoDirectory(plan?.dirPath);
+      const ctx = buildRendererAccessContext(event);
+      return executeRepoOnboarding(
+        {
+          ...plan,
+          dirPath: safeDir,
+        },
+        {
+          putVaultEntry: async (vaultId, entry) => {
+            await vaultRegistry.putEntry(vaultId, entry, ctx);
+          },
+          setBrokerPolicy: async (handle, policy) => {
+            const parsed = parseOpaqueHandle(handle);
+            const saved = await getBrokerPolicyStore().setPolicy(parsed.canonical, policy);
+            if (vaultRegistry.has(parsed.vaultId)) {
+              const backend = vaultRegistry.get(parsed.vaultId);
+              if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
+                const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
+                trustedPolicies[parsed.entryId] = {
+                  brokerable: saved.brokerable,
+                  allow_raw_read: saved.allow_raw_read,
+                  allowed_hosts: [...saved.allowed_hosts],
+                  inject_mode: saved.inject_mode,
+                  ...(saved.header_template !== undefined ? { header_template: saved.header_template } : {}),
+                  ...(saved.query_param !== undefined ? { query_param: saved.query_param } : {}),
+                  require_touch: saved.require_touch,
+                  max_lease_seconds: saved.max_lease_seconds,
+                };
+                await saveTrustedPoliciesForVault(parsed.vaultId, trustedPolicies);
+              }
+            }
+            leaseManager.revokeForHandle(parsed.canonical);
+            return saved;
+          },
+          logger: console,
+        }
+      );
+    }
+  );
 }
 
 async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
