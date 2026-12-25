@@ -697,10 +697,30 @@ function recordAuditEvent(input: AuditLogInput): void {
 }
 
 let cachedYubiKeyDecTouchPolicy: YubiKeyTouchPolicy = 'unknown';
+let lastYubiKeyTouchProbeAt = 0;
+let inFlightYubiKeyTouchProbe: Promise<void> | null = null;
 let activeGpgDecryptCount = 0;
 let activeGpgDecryptLabel = '';
 let hardwareTouchHintVisible = false;
 let hardwareTouchHintTimer: ReturnType<typeof setTimeout> | null = null;
+
+function refreshYubiKeyTouchPolicyIfUnknown(force = false): void {
+  if (process.env.VITEST === 'true' || process.env.E2E_TEST === 'true') return;
+  if (cachedYubiKeyDecTouchPolicy !== 'unknown' || inFlightYubiKeyTouchProbe) return;
+  const now = Date.now();
+  if (!force && now - lastYubiKeyTouchProbeAt < 30_000) return;
+  lastYubiKeyTouchProbeAt = now;
+  inFlightYubiKeyTouchProbe = probeYubiKeyTouchPolicies()
+    .then((policies) => {
+      if (policies.detected) {
+        cachedYubiKeyDecTouchPolicy = policies.dec;
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      inFlightYubiKeyTouchProbe = null;
+    });
+}
 
 function isHardwareTouchPolicyActive(policy: YubiKeyTouchPolicy): boolean {
   return (
@@ -722,6 +742,7 @@ function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): 
   if (process.env.VITEST === 'true' || process.env.E2E_TEST === 'true') return;
   if (pendingGatekeeperResolve || !pinentryWindow || pinentryWindow.isDestroyed()) return;
   hardwareTouchHintVisible = true;
+  const win = pinentryWindow;
   const req: GatekeeperPromptRequest = {
     id: generateGatekeeperPromptId('touch-hint'),
     mode: 'hardware-touch',
@@ -736,17 +757,28 @@ function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): 
       afterPinAccepted,
     },
   };
-  centerWindowOnCursorDisplay(pinentryWindow);
-  pinentryWindow.webContents.send('gatekeeper:prompt', req);
-  if (typeof pinentryWindow.showInactive === 'function') {
-    pinentryWindow.showInactive();
+  const deliver = () => {
+    if (!hardwareTouchHintVisible || pendingGatekeeperResolve || win.isDestroyed()) return;
+    centerWindowOnCursorDisplay(win);
+    win.webContents.send('gatekeeper:prompt', req);
+    try {
+      win.setAlwaysOnTop(true, 'screen-saver');
+    } catch {
+      win.setAlwaysOnTop(true);
+    }
+    if (typeof win.showInactive === 'function') {
+      win.showInactive();
+    } else {
+      win.show();
+    }
+    if (typeof win.moveTop === 'function') {
+      win.moveTop();
+    }
+  };
+  if (win.webContents.isLoading && win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', deliver);
   } else {
-    pinentryWindow.show();
-  }
-  try {
-    pinentryWindow.setAlwaysOnTop(true, 'screen-saver');
-  } catch {
-    pinentryWindow.setAlwaysOnTop(true);
+    deliver();
   }
 }
 
@@ -769,21 +801,34 @@ async function withGpgDecryptTracking<T>(
   activeGpgDecryptLabel = sanitizedLabel;
   clearHardwareTouchHintTimer();
 
-  if (isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy)) {
+  const knownActive = isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
+  const policyUnknown = cachedYubiKeyDecTouchPolicy === 'unknown';
+  if (policyUnknown) {
+    refreshYubiKeyTouchPolicyIfUnknown(false);
+  }
+
+  // Always show the touch hint unless OpenPGP decrypt touch is explicitly known to be 'off'.
+  if (knownActive || policyUnknown) {
+    const delayMs = knownActive ? 250 : 500;
     hardwareTouchHintTimer = setTimeout(() => {
       hardwareTouchHintTimer = null;
       if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
         showHardwareTouchHint(activeGpgDecryptLabel, false);
       }
-    }, 350);
+    }, delayMs);
     if (typeof hardwareTouchHintTimer.unref === 'function') {
       hardwareTouchHintTimer.unref();
     }
   }
 
+  let hintShownDuringDecrypt = false;
   try {
     const value = await fn();
+    hintShownDuringDecrypt = hardwareTouchHintVisible;
     const verified = isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
+    if (!verified && cachedYubiKeyDecTouchPolicy === 'unknown' && hintShownDuringDecrypt) {
+      refreshYubiKeyTouchPolicyIfUnknown(true);
+    }
     return {
       value,
       hardwareTouchVerified: verified,
