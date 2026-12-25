@@ -73,4 +73,25 @@ class HardwarePolicyTest {
         assertEquals("https://github.com/example.gpg", result.openPgp?.publicKeyUrl)
         assertEquals(1, result.diagnostics.size)
     }
+
+    @Test
+    fun parseOpenPgpPw1RetriesReadsByte4AndRejectsBadResponses() {
+        val valid = byteArrayOf(0x00, 127, 127, 127, 3, 3, 3, 0x90.toByte(), 0x00)
+        assertEquals(3.toUByte(), AndroidHardwareTransport.parseOpenPgpPw1Retries(valid))
+
+        val zero = byteArrayOf(0x00, 127, 127, 127, 0, 3, 3, 0x90.toByte(), 0x00)
+        assertEquals(0.toUByte(), AndroidHardwareTransport.parseOpenPgpPw1Retries(zero))
+
+        val shortThrown = runCatching {
+            AndroidHardwareTransport.parseOpenPgpPw1Retries(byteArrayOf(0x00, 0x01, 0x90.toByte(), 0x00))
+        }.isFailure
+        assertTrue("Expected short DO 0xC4 response to throw", shortThrown)
+
+        val badSwThrown = runCatching {
+            AndroidHardwareTransport.parseOpenPgpPw1Retries(
+                byteArrayOf(0x00, 127, 127, 127, 3, 3, 3, 0x6A.toByte(), 0x88.toByte()),
+            )
+        }.isFailure
+        assertTrue("Expected non-9000 status word to throw", badSwThrown)
+    }
 }

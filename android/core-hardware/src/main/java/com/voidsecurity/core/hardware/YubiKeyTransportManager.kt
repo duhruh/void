@@ -217,19 +217,32 @@ class YubiKeyTransportManager(context: Context) {
         allowLastAttempt: Boolean = false,
     ): ByteArray {
         device.openConnection(SmartCardConnection::class.java).use { conn ->
-            val piv = PivSession(conn)
-            val remaining = piv.pinAttempts
-            when (val check = PinLockoutPolicy.evaluate(AppletKind.PIV, remaining, allowLastAttempt)) {
-                is LockoutCheckResult.Blocked -> throw SecurityException(
-                    "PIN lockout guard blocked PIV verify: only ${check.remainingAttempts} attempt left",
-                )
-                is LockoutCheckResult.Allowed -> Unit
-            }
-            piv.verifyPin(pin)
-            val slot = Slot.fromValue(slotByte)
-            val peerPub = decodeUncompressedP256(peerPublicKeySec1)
-            return piv.calculateSecret(slot, peerPub)
+            return pivCalculateSecret(conn, slotByte, pin, peerPublicKeySec1, allowLastAttempt)
         }
+    }
+
+    /**
+     * Execute a lockout-guarded PIV P-256 ECDH over an already-open [SmartCardConnection].
+     */
+    fun pivCalculateSecret(
+        conn: SmartCardConnection,
+        slotByte: Int,
+        pin: CharArray,
+        peerPublicKeySec1: ByteArray,
+        allowLastAttempt: Boolean = false,
+    ): ByteArray {
+        val piv = PivSession(conn)
+        val remaining = piv.pinAttempts
+        when (val check = PinLockoutPolicy.evaluate(AppletKind.PIV, remaining, allowLastAttempt)) {
+            is LockoutCheckResult.Blocked -> throw SecurityException(
+                "PIN lockout guard blocked PIV verify: only ${check.remainingAttempts} attempt left",
+            )
+            is LockoutCheckResult.Allowed -> Unit
+        }
+        piv.verifyPin(pin)
+        val slot = Slot.fromValue(slotByte)
+        val peerPub = decodeUncompressedP256(peerPublicKeySec1)
+        return piv.calculateSecret(slot, peerPub)
     }
 
     /**

@@ -2,6 +2,7 @@ package com.voidsecurity.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,23 +10,34 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Nfc
-import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +46,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.voidsecurity.app.data.GatekeeperRequest
@@ -43,8 +59,9 @@ import com.voidsecurity.app.ui.theme.VoidColors
 import com.voidsecurity.app.ui.theme.VoidFonts
 
 /**
- * Glassmorphic Obsidian **Void NFC Gatekeeper Sheet** — mobile counterpart to
- * `pinentry-void` & RFC 0001 Void Gatekeeper.
+ * Glassmorphic Obsidian **Void NFC Gatekeeper Sheet** with an explicit 2-step flow:
+ * - Phase 1: Enter PIN (stays above the soft keyboard with visibility toggle & RAM remember option)
+ * - Phase 2: Hold YubiKey to phone (keyboard hidden, live NFC/USB status & instant retry on errors)
  */
 @Composable
 fun NfcGatekeeperSheetContent(
@@ -54,13 +71,22 @@ fun NfcGatekeeperSheetContent(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalVoidTokens.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var manualPin by remember { mutableStateOf("") }
+    var showPin by remember { mutableStateOf(false) }
+    var rememberInRam by remember { mutableStateOf(true) }
     val lockoutDanger = request.remainingPinAttempts <= 1
-    val badgeColor = if (lockoutDanger) VoidColors.AlertRose else VoidColors.VioletSoft
+
+    LaunchedEffect(request.isListeningForYubiKey) {
+        if (request.isListeningForYubiKey) {
+            keyboardController?.hide()
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .imePadding()
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .background(Color(0xFF100E18))
             .border(
@@ -68,6 +94,7 @@ fun NfcGatekeeperSheetContent(
                 color = if (lockoutDanger) VoidColors.AlertRose.copy(alpha = 0.55f) else tokens.borderStrong,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             )
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -79,7 +106,7 @@ fun NfcGatekeeperSheetContent(
                 .clip(RoundedCornerShape(50))
                 .background(tokens.borderStrong),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         // Crypto & retry badges
         Row(
@@ -103,16 +130,23 @@ fun NfcGatekeeperSheetContent(
             )
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
         VoidAnimatedLogo(
-            size = 86.dp,
-            pulseActive = true,
-            accentOverride = if (lockoutDanger) VoidColors.AlertRose else null,
+            size = if (request.isListeningForYubiKey) 88.dp else 64.dp,
+            pulseActive = request.isListeningForYubiKey,
+            accentOverride = when {
+                lockoutDanger || !request.errorText.isNullOrBlank() -> VoidColors.AlertRose
+                else -> null
+            },
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         Text(
-            text = if (request.waitingForFido2Touch) "Hold YubiKey Steady" else "Tap Your YubiKey",
+            text = if (request.isListeningForYubiKey) {
+                "Hold YubiKey to Phone"
+            } else {
+                "Enter ${request.applet.badgeText} PIN"
+            },
             style = MaterialTheme.typography.headlineMedium,
             color = VoidColors.ObsidianTextPrimary,
         )
@@ -125,13 +159,39 @@ fun NfcGatekeeperSheetContent(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "${request.slotOrFingerprint} · ${request.transportLabel}",
-            style = MaterialTheme.typography.labelSmall,
-            color = tokens.textFaint,
+            text = if (request.isListeningForYubiKey) {
+                request.statusText ?: "NFC & USB-C active. Hold your YubiKey steady against the back of your phone."
+            } else {
+                "Step 1 of 2 · Enter your PIN, then tap Next to activate NFC/USB."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.textSoft,
+            textAlign = TextAlign.Center,
         )
 
+        if (!request.errorText.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(VoidColors.AlertRose.copy(alpha = 0.14f))
+                    .border(1.dp, VoidColors.AlertRose.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = VoidColors.AlertRose, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = request.errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VoidColors.ObsidianTextPrimary,
+                )
+            }
+        }
+
         if (lockoutDanger) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -149,83 +209,148 @@ fun NfcGatekeeperSheetContent(
                     color = VoidColors.ObsidianTextPrimary,
                 )
             }
-        } else if (request.waitingForFido2Touch) {
+        } else if (request.isListeningForYubiKey) {
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(VoidColors.AlertAmber.copy(alpha = 0.12f))
-                    .border(1.dp, VoidColors.AlertAmber.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                    .background(VoidColors.VioletCore.copy(alpha = 0.14f))
+                    .border(1.dp, VoidColors.VioletSoft.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Nfc, contentDescription = null, tint = VoidColors.AlertAmber, modifier = Modifier.size(20.dp))
+                Icon(Icons.Outlined.Nfc, contentDescription = null, tint = VoidColors.VioletSoft, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "CTAP2 hmac-secret active. Keep the YubiKey against the back of your phone until haptic confirmation.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Keep the YubiKey pressed flat against the NFC antenna until you feel a confirmation vibration.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = VoidColors.ObsidianTextPrimary,
                 )
             }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        if (request.biometricReady && !lockoutDanger) {
-            Button(
-                onClick = onBiometricUnlock,
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = VoidColors.ObsidianTextPrimary,
-                    contentColor = Color(0xFF0B0A10),
-                ),
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Unlock Sealed PIN with Biometrics", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Cancel")
+                }
+                OutlinedButton(
+                    onClick = request.onBackToPin,
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Change PIN")
+                }
             }
-            Spacer(Modifier.height(10.dp))
-            Text("or enter PIN manually before tapping", style = MaterialTheme.typography.labelSmall, color = tokens.textFaint)
-            Spacer(Modifier.height(8.dp))
-        }
+        } else {
+            Spacer(Modifier.height(16.dp))
+            if (request.hasCachedPin) {
+                Button(
+                    onClick = {
+                        keyboardController?.hide()
+                        onBiometricUnlock()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VoidColors.ObsidianTextPrimary,
+                        contentColor = Color(0xFF0B0A10),
+                    ),
+                ) {
+                    Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use Saved PIN & Tap", style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("or enter a new PIN below", style = MaterialTheme.typography.labelSmall, color = tokens.textFaint)
+                Spacer(Modifier.height(8.dp))
+            }
 
-        if (!lockoutDanger) {
             OutlinedTextField(
                 value = manualPin,
                 onValueChange = { manualPin = it },
                 label = { Text("${request.applet.badgeText} PIN") },
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPin = !showPin }) {
+                        Icon(
+                            imageVector = if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showPin) "Hide PIN" else "Show PIN",
+                            tint = tokens.textSoft,
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (manualPin.isNotBlank()) {
+                            keyboardController?.hide()
+                            request.onStartListening(manualPin, rememberInRam)
+                        }
+                    },
+                ),
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = VoidFonts.Mono),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
             )
-            Spacer(Modifier.height(14.dp))
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = onCancel,
-                modifier = Modifier.weight(1f).height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { rememberInRam = !rememberInRam }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Cancel")
+                Checkbox(
+                    checked = rememberInRam,
+                    onCheckedChange = { rememberInRam = it },
+                    colors = CheckboxDefaults.colors(checkedColor = VoidColors.VioletCore),
+                )
+                Text(
+                    text = "Remember PIN until screen locks (RAM only)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSoft,
+                )
             }
-            if (!lockoutDanger) {
-                Button(
-                    onClick = { request.onConfirm(manualPin.ifBlank { null }) },
-                    modifier = Modifier.weight(1f).height(46.dp),
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
                 ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        keyboardController?.hide()
+                        request.onStartListening(manualPin, rememberInRam)
+                    },
+                    enabled = manualPin.isNotBlank(),
+                    modifier = Modifier.weight(1.4f).height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VoidColors.VioletCore,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Ready to Tap")
+                    Text("Next: Tap YubiKey")
                 }
             }
         }

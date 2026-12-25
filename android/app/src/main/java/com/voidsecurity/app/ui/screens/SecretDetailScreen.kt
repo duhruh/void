@@ -18,9 +18,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -54,6 +56,8 @@ import com.voidsecurity.app.ui.theme.VoidFonts
 fun SecretDetailScreen(
     entry: VaultEntryUi,
     decryptedPassword: String?,
+    statusMessage: String? = null,
+    errorMessage: String? = null,
     onBack: () -> Unit,
     onUnlockWithYubiKey: () -> Unit,
     onCopy: (label: String, value: String) -> Unit,
@@ -63,7 +67,7 @@ fun SecretDetailScreen(
     fixedTotpUnixSeconds: Long? = null,
 ) {
     val tokens = LocalVoidTokens.current
-    var revealPassword by remember { mutableStateOf(decryptedPassword != null) }
+    var revealPassword by remember(decryptedPassword != null) { mutableStateOf(decryptedPassword != null) }
 
     Column(
         modifier = Modifier
@@ -105,6 +109,38 @@ fun SecretDetailScreen(
             color = tokens.textFaint,
         )
 
+        if (!errorMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(VoidColors.AlertRose.copy(alpha = 0.14f))
+                    .border(1.dp, VoidColors.AlertRose.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = VoidColors.AlertRose, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = VoidColors.ObsidianTextPrimary)
+            }
+        } else if (!statusMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(VoidColors.SuccessTeal.copy(alpha = 0.14f))
+                    .border(1.dp, VoidColors.SuccessTeal.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = VoidColors.SuccessTeal, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(statusMessage, style = MaterialTheme.typography.bodySmall, color = VoidColors.ObsidianTextPrimary)
+            }
+        }
+
         Spacer(Modifier.height(18.dp))
         // Password Card
         Column(
@@ -126,7 +162,7 @@ fun SecretDetailScreen(
                 ) {
                     Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Tap YubiKey (${entry.requiredApplet.badgeText}) to Decrypt")
+                    Text("Decrypt with YubiKey (${entry.requiredApplet.badgeText})")
                 }
             } else {
                 Row(
