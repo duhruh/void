@@ -1,12 +1,16 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/lockup-integrated-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="../src/assets/lockup-integrated-light.svg">
-    <img src="../src/assets/lockup-integrated-light.svg" alt="Void" width="180">
+    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/products/void-broker-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../src/assets/products/void-broker-lockup-light.svg">
+    <img src="../src/assets/products/void-broker-lockup-light.svg" alt="Void Broker" height="64">
   </picture>
 </p>
 
-<h1 align="center">Void Agent Broker: <code>void run</code> and <code>void-mcp</code></h1>
+<p align="center">
+  <strong>Zero-exposure AI agent credential broker (<code>void run</code> &amp; <code>void-mcp</code>) over OS-native authenticated IPC.</strong>
+</p>
+
+---
 
 Void's **Agent Broker** lets AI coding agents and local automation use vault credentials across **Void Native PQ**, **Age+Git**, and optional **`gopass`** compatibility vaults **without ever seeing plaintext secrets** and **without storing raw API keys** in `.env` files, shell histories, or `mcp_config.json`.
 

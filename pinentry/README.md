@@ -1,18 +1,17 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/lockup-integrated-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="../src/assets/lockup-integrated-light.svg">
-    <img src="../src/assets/lockup-integrated-light.svg" alt="Void" width="200">
+    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/products/void-pinentry-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../src/assets/products/void-pinentry-lockup-light.svg">
+    <img src="../src/assets/products/void-pinentry-lockup-light.svg" alt="Void Pinentry" height="64">
   </picture>
 </p>
-
-<h1 align="center">Void Pinentry (<code>pinentry-void</code>)</h1>
 
 <p align="center">
   <strong>Zero-dependency Go Assuan bridge connecting <code>gpg</code>, <code>git</code>, and legacy <code>gopass</code> stores to Void Gatekeeper's screen-capture-protected prompt UI.</strong>
 </p>
 
 <p align="center">
+  <a href="#"><img src="https://img.shields.io/badge/binary-pinentry--void-F59E0B?style=flat-square" alt="pinentry-void"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+"></a>
   <a href="https://www.gnupg.org/documentation/manuals/assuan/"><img src="https://img.shields.io/badge/protocol-GPG%20Assuan-6750A4?style=flat-square" alt="GPG Assuan Protocol"></a>
   <a href="#"><img src="https://img.shields.io/badge/CGO-disabled-success?style=flat-square" alt="Zero CGO"></a>

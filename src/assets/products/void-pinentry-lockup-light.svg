@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 88" width="448" height="88" role="img" aria-label="Void Pinentry">
+  <svg x="8" y="8" width="72" height="72" viewBox="0 0 128 128" overflow="visible">
+    <defs>
+      <radialGradient id="void-pinentry-lk-light-abyss" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#020105" />
+        <stop offset="48%" stop-color="#020105" />
+        <stop offset="76%" stop-color="#0D0920" />
+        <stop offset="92%" stop-color="#221647" />
+        <stop offset="100%" stop-color="#070510" stop-opacity="1" />
+      </radialGradient>
+      <radialGradient id="void-pinentry-lk-light-silver" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+        <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.72" />
+        <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+        <stop offset="100%" stop-color="#070510" stop-opacity="0" />
+      </radialGradient>
+      <linearGradient id="void-pinentry-lk-light-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#92400E" />
+        <stop offset="34%" stop-color="#D97706" />
+        <stop offset="68%" stop-color="#CA8A04" />
+        <stop offset="100%" stop-color="#6D28D9" />
+      </linearGradient>
+      <linearGradient id="void-pinentry-lk-light-caustic" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.6" />
+        <stop offset="50%" stop-color="#FEF08A" stop-opacity="0.45" />
+        <stop offset="100%" stop-color="#DDD6FE" stop-opacity="0.55" />
+      </linearGradient>
+      <filter id="void-pinentry-lk-light-glow" x="-35%" y="-35%" width="170%" height="170%">
+        <feGaussianBlur stdDeviation="3" result="blur" />
+        <feMerge>
+          <feMergeNode in="blur" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
+    <circle cx="64" cy="64" r="34" fill="none" stroke="url(#void-pinentry-lk-light-ring)" stroke-width="8.5" stroke-opacity="0.3" filter="url(#void-pinentry-lk-light-glow)" />
+    <circle cx="64" cy="64" r="32.8" fill="url(#void-pinentry-lk-light-abyss)" />
+    <circle cx="64" cy="64" r="25" fill="url(#void-pinentry-lk-light-silver)" />
+    <circle cx="64" cy="64" r="34" fill="none" stroke="url(#void-pinentry-lk-light-ring)" stroke-width="5.8" />
+    <circle cx="64" cy="64" r="32.8" fill="none" stroke="url(#void-pinentry-lk-light-caustic)" stroke-width="1.5" stroke-opacity="0.45" />
+    <g>
+      <path d="M22,42 A47,47 0 0,1 106,42" fill="none" stroke="#B45309" stroke-width="2.6" stroke-dasharray="4 5" stroke-linecap="round" opacity="0.72" />
+      <circle cx="28.6" cy="28.6" r="6.2" fill="#B45309" stroke="#FAF9FD" stroke-width="2.2" />
+      <circle cx="64" cy="14" r="6.2" fill="#B45309" stroke="#FAF9FD" stroke-width="2.2" />
+      <circle cx="99.4" cy="28.6" r="6.2" fill="#B45309" stroke="#FAF9FD" stroke-width="2.2" />
+    </g>
+  </svg>
+  <g transform="translate(98, 22) scale(0.88)" fill="none" stroke="#171426" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 6 5 L 21 45 L 36 5" />
+    <circle cx="71" cy="25" r="20" />
+    <path d="M 107 5 L 107 45" />
+    <path d="M 127 5 L 139 5 A 20 20 0 0 1 139 45 L 127 45 Z" />
+  </g>
+  <line x1="258" y1="24" x2="246" y2="64" stroke="rgba(23, 20, 38, 0.32)" stroke-width="2.4" stroke-linecap="round" />
+  <text x="278" y="51" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="600" letter-spacing="2.8" fill="#B45309">PINENTRY</text>
+</svg>

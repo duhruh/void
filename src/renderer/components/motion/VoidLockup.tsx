@@ -6,18 +6,22 @@ import {
   getVoidPalette,
   prefersReducedMotion,
 } from './palettes';
+import { VOID_BRAND_RULES, VOID_PRODUCTS } from './products';
+import VoidProductMark from './VoidProductMark';
 import './motion.css';
 
 /**
  * Void Singularity Motion Library — bespoke uppercase monoline lockups.
  *
- * - variant="integrated" (default): Unified V[◉]ID lockup with continuous
- *   Aurora Tide wave and whisper-subtle Silver Core Mist breath (0.95 <-> 1.04).
- * - variant="horizontal": Side-by-side [◉] VOID lockup for compact 40px titlebars;
- *   rests in calm neutral silver-white when `adaptive` is true and `active` is false.
+ * - Flagship (`product` omitted or `'void'`):
+ *   - variant="integrated" (default): Unified V[◉]ID lockup.
+ *   - variant="horizontal": Side-by-side [◉] VOID lockup for compact 40px titlebars.
+ * - Sub-brands (`product` set to any companion/core/platform ID):
+ *   - Renders canonical Option 2 Slash Lockup: [Orbital-◉] VOID / SUB
  */
 export default function VoidLockup({
   variant = 'integrated',
+  product,
   animated = false,
   adaptive = false,
   active = false,
@@ -43,7 +47,7 @@ export default function VoidLockup({
   const stop3Ref = useRef<SVGStopElement | null>(null);
 
   useEffect(() => {
-    if (!shouldAnimateWave) {
+    if (!shouldAnimateWave || (product && product !== 'void')) {
       return;
     }
     if (typeof window === 'undefined' || typeof requestAnimationFrame !== 'function') {
@@ -72,7 +76,7 @@ export default function VoidLockup({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [shouldAnimateWave, preset.rate]);
+  }, [shouldAnimateWave, preset.rate, product]);
 
   const tideGradId = `vl-tide-${uid}`;
   const silverGradId = `vl-silver-${uid}`;
@@ -89,6 +93,96 @@ export default function VoidLockup({
     ...style,
   };
 
+  // Canonical Option 2 Slash Lockup for all sub-brands & Tier 1 platform repos:
+  // [Orbital-◉]  VOID  /  SUB
+  if (product && product !== 'void') {
+    const spec = VOID_PRODUCTS[product];
+    const productPalette = isDarkMode ? spec.dark : spec.light;
+    const markSize = height;
+    const lettersHeight = Math.max(12, Math.round(markSize * 0.58 * 10) / 10);
+    const lettersWidth = Math.round(lettersHeight * (166 / 50) * 10) / 10;
+    const gap = Math.max(6, Math.round(markSize * VOID_BRAND_RULES.lockupGapRatio));
+    const letterColor = isIdleAdaptive
+      ? palette.neutralInk
+      : isDarkMode
+        ? '#E2E8F0'
+        : '#171426';
+    const qualifierColor = isIdleAdaptive ? palette.neutralInk : productPalette.accent;
+    const slashSize = Math.max(14, Math.round(lettersHeight * 1.08));
+    const sublabelSize = Math.max(12, Math.round(lettersHeight * 0.62));
+
+    const productClassName = [
+      'void-lockup',
+      'void-lockup-product-slash',
+      isIdleAdaptive ? 'void-lockup-idle' : 'void-lockup-spectral',
+      shouldAnimateWave ? 'void-lockup-animated' : '',
+      className ?? '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    return (
+      <span
+        className={productClassName}
+        style={{ gap, ...rootStyle }}
+        data-testid="void-lockup"
+        data-variant="product-slash"
+        data-product={spec.id}
+        data-adaptive={String(adaptive)}
+        data-active={String(active)}
+        data-animated={String(shouldAnimateWave)}
+        onClick={onClick}
+        {...a11yProps}
+      >
+        <VoidProductMark
+          product={spec.id}
+          size={markSize}
+          animated={shouldAnimateWave}
+          speed={speed}
+          isDarkMode={isDarkMode}
+          mono={isIdleAdaptive}
+        />
+        <svg
+          className="void-lockup-svg"
+          viewBox={VOID_BRAND_RULES.wordmarkLettersViewBox}
+          width={lettersWidth}
+          height={lettersHeight}
+          aria-hidden="true"
+        >
+          <g
+            fill="none"
+            stroke={letterColor}
+            strokeWidth={markSize <= 26 ? 6 : 5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M 78 24 L 93 64 L 108 24" />
+            <circle cx="143" cy="44" r="20" />
+            <path d="M 179 24 L 179 64" />
+            <path d="M 199 24 L 211 24 A 20 20 0 0 1 211 64 L 199 64 Z" />
+          </g>
+        </svg>
+        {spec.sublabel && (
+          <>
+            <span
+              className="void-lockup-slash"
+              style={{ fontSize: slashSize, color: letterColor }}
+              aria-hidden="true"
+            >
+              /
+            </span>
+            <span
+              className="void-lockup-sublabel"
+              style={{ fontSize: sublabelSize, color: qualifierColor }}
+            >
+              {spec.sublabel}
+            </span>
+          </>
+        )}
+      </span>
+    );
+  }
+
   const rootClassName = [
     'void-lockup',
     `void-lockup-${variant}`,
@@ -103,8 +197,8 @@ export default function VoidLockup({
     const markSize = height;
     const ringDiameter = markSize * (84 / 128);
     const capHeight = ringDiameter / safeRatio;
-    const wordmarkHeight = capHeight * (48 / 40);
-    const wordmarkWidth = wordmarkHeight * (162 / 48);
+    const wordmarkHeight = capHeight * (50 / 40);
+    const wordmarkWidth = wordmarkHeight * (166 / 50);
     const gap = Math.max(6, Math.round(markSize * 0.32));
     const letterStroke = isIdleAdaptive ? palette.neutralInk : `url(#${tideGradId})`;
     const ringStroke = isIdleAdaptive ? palette.neutralRing : `url(#${tideGradId})`;
@@ -173,7 +267,7 @@ export default function VoidLockup({
 
         <svg
           className="void-lockup-svg"
-          viewBox="8 20 162 48"
+          viewBox="8 19 166 50"
           width={Math.round(wordmarkWidth * 10) / 10}
           height={Math.round(wordmarkHeight * 10) / 10}
           aria-hidden="true"

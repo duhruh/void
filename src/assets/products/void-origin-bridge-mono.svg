@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="100%" height="100%" role="img" aria-label="Void Origin Bridge">
+  <circle cx="64" cy="64" r="34" fill="none" stroke="currentColor" stroke-width="7" />
+  <circle cx="64" cy="64" r="19" fill="currentColor" opacity="0.22" />
+  <circle cx="64" cy="64" r="8" fill="currentColor" />
+  <g transform="rotate(-24 64 64)">
+    <ellipse cx="64" cy="64" rx="56" ry="20" fill="none" stroke="currentColor" stroke-width="3.6" />
+    <circle cx="111" cy="49.5" r="6" fill="currentColor" stroke="#18181B" stroke-width="2.2" />
+  </g>
+</svg>

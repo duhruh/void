@@ -1,12 +1,10 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../src/assets/lockup-integrated-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="../../src/assets/lockup-integrated-light.svg">
-    <img src="../../src/assets/lockup-integrated-light.svg" alt="Void" width="180">
+    <source media="(prefers-color-scheme: dark)" srcset="../../src/assets/products/void-origin-bridge-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../../src/assets/products/void-origin-bridge-lockup-light.svg">
+    <img src="../../src/assets/products/void-origin-bridge-lockup-light.svg" alt="Void Origin Bridge" height="64">
   </picture>
 </p>
-
-<h1 align="center">Void Origin Bridge</h1>
 
 <p align="center">
   <strong>Minimal, opt-in MV3 companion for Void's Outbound Privacy Firewall — reports only the active tab origin over local native messaging.</strong>

@@ -1,12 +1,16 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../src/assets/lockup-integrated-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="../../src/assets/lockup-integrated-light.svg">
-    <img src="../../src/assets/lockup-integrated-light.svg" alt="Void" width="180">
+    <source media="(prefers-color-scheme: dark)" srcset="../../src/assets/products/void-relay-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../../src/assets/products/void-relay-lockup-light.svg">
+    <img src="../../src/assets/products/void-relay-lockup-light.svg" alt="Void Relay" height="64">
   </picture>
 </p>
 
-<h1 align="center">Void Drop Self-Hostable Signaling Relay</h1>
+<p align="center">
+  <strong>Minimal, zero-dependency, strictly in-memory self-hostable WebRTC signaling relay for Void Drop.</strong>
+</p>
+
+---
 
 A minimal, zero-dependency, strictly in-memory signaling relay for **Void Drop** WebRTC session negotiation in [Void Desktop](../../README.md) (our local-first, post-quantum, AI-native secrets manager). Built on Node.js 20+ built-in modules (`http`, `crypto`, `url`) with zero disk persistence and zero external npm packages.
 

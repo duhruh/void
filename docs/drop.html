@@ -104,14 +104,26 @@
       align-items: center;
       justify-content: center;
       border: 1px solid var(--glass-border);
-      box-shadow: 0 0 28px rgba(124, 58, 237, 0.22), 0 0 12px rgba(56, 189, 248, 0.14);
+      box-shadow: 0 0 28px rgba(60, 211, 193, 0.24), 0 0 12px rgba(56, 189, 248, 0.16);
       margin-bottom: 8px;
     }
 
     .logo-glow svg {
-      width: 40px;
-      height: 40px;
+      width: 44px;
+      height: 44px;
       display: block;
+      overflow: visible;
+    }
+
+    @keyframes drop-ripple-arc {
+      0%   { opacity: 0.2; transform: scale(0.96); }
+      45%  { opacity: 1; transform: scale(1.04); }
+      100% { opacity: 0.2; transform: scale(1.08); }
+    }
+    .drop-wave-1 { transform-origin: 64px 64px; animation: drop-ripple-arc 2.1s ease-in-out infinite; }
+    .drop-wave-2 { transform-origin: 64px 64px; animation: drop-ripple-arc 2.1s ease-in-out infinite 0.55s; }
+    @media (prefers-reduced-motion: reduce) {
+      .drop-wave-1, .drop-wave-2 { animation: none !important; }
     }
 
     h1 {
@@ -793,14 +805,14 @@
   <div class="container" id="drop-container">
     <header>
       <div class="logo-glow">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="40" height="40" role="img" aria-label="Void Silver Core Mist emblem">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="44" height="44" role="img" aria-label="Void Drop orbital singularity emblem">
           <defs>
             <radialGradient id="drop-abyss" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stop-color="#020105" />
               <stop offset="48%" stop-color="#020105" />
               <stop offset="78%" stop-color="#0D0920" />
-              <stop offset="94%" stop-color="#221647" />
-              <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38" />
+              <stop offset="94%" stop-color="#0E3436" />
+              <stop offset="100%" stop-color="#3CD3C1" stop-opacity="0.4" />
             </radialGradient>
             <radialGradient id="drop-silver" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
@@ -809,15 +821,15 @@
               <stop offset="100%" stop-color="#020105" stop-opacity="0" />
             </radialGradient>
             <linearGradient id="drop-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#7C3AED" />
-              <stop offset="34%" stop-color="#B599FF" />
+              <stop offset="0%" stop-color="#0D9488" />
+              <stop offset="34%" stop-color="#3CD3C1" />
               <stop offset="68%" stop-color="#38BDF8" />
-              <stop offset="100%" stop-color="#3CD3C1" />
+              <stop offset="100%" stop-color="#E0F2FE" />
             </linearGradient>
             <linearGradient id="drop-caustic" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#E0D4FF" stop-opacity="0.65" />
-              <stop offset="50%" stop-color="#F0F9FF" stop-opacity="0.4" />
-              <stop offset="100%" stop-color="#99F6E4" stop-opacity="0.6" />
+              <stop offset="0%" stop-color="#CCFBF1" stop-opacity="0.65" />
+              <stop offset="50%" stop-color="#E0F2FE" stop-opacity="0.45" />
+              <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.6" />
             </linearGradient>
             <filter id="drop-glow" x="-35%" y="-35%" width="170%" height="170%">
               <feGaussianBlur stdDeviation="3.4" result="blur" />
@@ -827,14 +839,16 @@
               </feMerge>
             </filter>
           </defs>
-          <circle cx="64" cy="64" r="44" fill="none" stroke="url(#drop-ring)" stroke-width="10" stroke-opacity="0.42" filter="url(#drop-glow)" />
-          <circle cx="64" cy="64" r="42.5" fill="url(#drop-abyss)" />
-          <circle cx="64" cy="64" r="32" fill="url(#drop-silver)" />
-          <circle cx="64" cy="64" r="44" fill="none" stroke="url(#drop-ring)" stroke-width="7" />
-          <circle cx="64" cy="64" r="42.5" fill="none" stroke="url(#drop-caustic)" stroke-width="1.5" stroke-opacity="0.52" />
+          <circle cx="64" cy="64" r="34" fill="none" stroke="url(#drop-ring)" stroke-width="8.5" stroke-opacity="0.42" filter="url(#drop-glow)" />
+          <circle cx="64" cy="64" r="32.8" fill="url(#drop-abyss)" />
+          <circle cx="64" cy="64" r="25" fill="url(#drop-silver)" />
+          <circle cx="64" cy="64" r="34" fill="none" stroke="url(#drop-ring)" stroke-width="5.8" />
+          <circle cx="64" cy="64" r="32.8" fill="none" stroke="url(#drop-caustic)" stroke-width="1.5" stroke-opacity="0.52" />
+          <path class="drop-wave-1" d="M64,15 A49,49 0 0,1 113,64" fill="none" stroke="#3CD3C1" stroke-width="4" stroke-linecap="round" />
+          <path class="drop-wave-2" d="M70,7 A58,58 0 0,1 121,58" fill="none" stroke="#CCFBF1" stroke-width="3.6" stroke-linecap="round" opacity="0.72" />
         </svg>
       </div>
-      <h1>Void <span>Drop</span></h1>
+      <h1>Void <span style="color: #3CD3C1;">Drop</span></h1>
       <p class="tagline">Zero-Knowledge Peer-to-Peer Ephemeral Sharing</p>
     </header>
 

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 399 88" width="399" height="88" role="img" aria-label="Void Relay">
+  <svg x="8" y="8" width="72" height="72" viewBox="0 0 128 128" overflow="visible">
+    <defs>
+      <radialGradient id="void-relay-lk-dark-abyss" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#020105" />
+        <stop offset="48%" stop-color="#020105" />
+        <stop offset="78%" stop-color="#0D0920" />
+        <stop offset="94%" stop-color="#221647" />
+        <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38" />
+      </radialGradient>
+      <radialGradient id="void-relay-lk-dark-silver" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+        <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.72" />
+        <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+        <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+      </radialGradient>
+      <linearGradient id="void-relay-lk-dark-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#0284C7" />
+        <stop offset="34%" stop-color="#38BDF8" />
+        <stop offset="68%" stop-color="#99F6E4" />
+        <stop offset="100%" stop-color="#B599FF" />
+      </linearGradient>
+      <linearGradient id="void-relay-lk-dark-caustic" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.65" />
+        <stop offset="50%" stop-color="#CCFBF1" stop-opacity="0.4" />
+        <stop offset="100%" stop-color="#E0D4FF" stop-opacity="0.6" />
+      </linearGradient>
+      <filter id="void-relay-lk-dark-glow" x="-35%" y="-35%" width="170%" height="170%">
+        <feGaussianBlur stdDeviation="3.4" result="blur" />
+        <feMerge>
+          <feMergeNode in="blur" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
+    <circle cx="64" cy="64" r="34" fill="none" stroke="url(#void-relay-lk-dark-ring)" stroke-width="8.5" stroke-opacity="0.42" filter="url(#void-relay-lk-dark-glow)" />
+    <circle cx="64" cy="64" r="32.8" fill="url(#void-relay-lk-dark-abyss)" />
+    <circle cx="64" cy="64" r="25" fill="url(#void-relay-lk-dark-silver)" />
+    <circle cx="64" cy="64" r="34" fill="none" stroke="url(#void-relay-lk-dark-ring)" stroke-width="5.8" />
+    <circle cx="64" cy="64" r="32.8" fill="none" stroke="url(#void-relay-lk-dark-caustic)" stroke-width="1.5" stroke-opacity="0.52" />
+    <g>
+      <path d="M28,28 A50,50 0 0,0 28,100" fill="none" stroke="#38BDF8" stroke-width="3.8" stroke-linecap="round" />
+      <path d="M100,28 A50,50 0 0,1 100,100" fill="none" stroke="#38BDF8" stroke-width="3.8" stroke-linecap="round" />
+      <path d="M20,22 A60,60 0 0,0 20,106" fill="none" stroke="#E0F2FE" stroke-width="3.2" stroke-linecap="round" opacity="0.68" />
+      <path d="M108,22 A60,60 0 0,1 108,106" fill="none" stroke="#E0F2FE" stroke-width="3.2" stroke-linecap="round" opacity="0.68" />
+    </g>
+  </svg>
+  <g transform="translate(98, 22) scale(0.88)" fill="none" stroke="#E2E8F0" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 6 5 L 21 45 L 36 5" />
+    <circle cx="71" cy="25" r="20" />
+    <path d="M 107 5 L 107 45" />
+    <path d="M 127 5 L 139 5 A 20 20 0 0 1 139 45 L 127 45 Z" />
+  </g>
+  <line x1="258" y1="24" x2="246" y2="64" stroke="rgba(226, 232, 240, 0.36)" stroke-width="2.4" stroke-linecap="round" />
+  <text x="278" y="51" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="600" letter-spacing="2.8" fill="#38BDF8">RELAY</text>
+</svg>

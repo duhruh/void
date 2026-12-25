@@ -190,4 +190,59 @@ describe('brand assets (Silver Core Mist & monoline VOID lockups)', () => {
     expect(readme).toContain('src/assets/lockup-integrated-light.svg');
     expect(readme).not.toContain('src/assets/light.svg');
   });
+
+  it('ships canonical orbital product marks and Option 2 slash lockups in src/assets/products/', () => {
+    const productsDir = path.join(ASSETS_DIR, 'products');
+    const orbitalIds = [
+      'void-core',
+      'void-pinentry',
+      'void-drop',
+      'void-cli',
+      'void-origin-bridge',
+      'void-broker',
+      'void-relay',
+    ];
+
+    for (const id of orbitalIds) {
+      for (const mode of ['dark', 'light', 'mono']) {
+        const filePath = path.join(productsDir, `${id}-${mode}.svg`);
+        expect(fs.existsSync(filePath), `${filePath} should exist`).toBe(true);
+        const svg = fs.readFileSync(filePath, 'utf8');
+        assertWellFormedSvg(svg, '0 0 128 128', `src/assets/products/${id}-${mode}.svg`);
+        expect(svg).not.toContain('viewBox="0 0 512 512"');
+        expect(svg).not.toContain('M160,192');
+      }
+      for (const mode of ['dark', 'light']) {
+        const lockupPath = path.join(productsDir, `${id}-lockup-${mode}.svg`);
+        expect(fs.existsSync(lockupPath), `${lockupPath} should exist`).toBe(true);
+        const svg = fs.readFileSync(lockupPath, 'utf8');
+        expect(svg).toMatch(/^\s*<svg\b/);
+        expect(svg).toMatch(/<\/svg>\s*$/);
+        expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+        expect(svg).not.toContain('M160,192');
+      }
+    }
+
+    // Tier 1 Android platform lockup uses flagship mark
+    for (const mode of ['dark', 'light']) {
+      const androidLockup = path.join(productsDir, `void-android-lockup-${mode}.svg`);
+      expect(fs.existsSync(androidLockup)).toBe(true);
+      const svg = fs.readFileSync(androidLockup, 'utf8');
+      expect(svg).toContain('ANDROID');
+      expect(svg).toContain('r="44"');
+    }
+  });
+
+  it.each([
+    ['pinentry/README.md', 'src/assets/products/void-pinentry-lockup-dark.svg', 'src/assets/products/void-pinentry-lockup-light.svg'],
+    ['core/README.md', 'src/assets/products/void-core-lockup-dark.svg', 'src/assets/products/void-core-lockup-light.svg'],
+    ['extensions/void-origin-bridge/README.md', 'src/assets/products/void-origin-bridge-lockup-dark.svg', 'src/assets/products/void-origin-bridge-lockup-light.svg'],
+    ['contrib/signaling/README.md', 'src/assets/products/void-relay-lockup-dark.svg', 'src/assets/products/void-relay-lockup-light.svg'],
+    ['docs/agent-broker.md', 'src/assets/products/void-broker-lockup-dark.svg', 'src/assets/products/void-broker-lockup-light.svg'],
+  ])('updates %s header to its canonical Option 2 slash lockup', (relPath, darkRef, lightRef) => {
+    const content = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+    expect(content).toContain(darkRef);
+    expect(content).toContain(lightRef);
+    expect(content).not.toContain('lockup-integrated-');
+  });
 });
