@@ -100,6 +100,10 @@ describe('integrationsService', () => {
     expect(res.status.installed).toBe(true);
     expect(writeFileSync).toHaveBeenCalledWith(
       expect.stringMatching(/Void[\\/]+bin[\\/]+void\.cmd$/),
+      expect.stringContaining('chcp 65001 >nul 2>&1')
+    );
+    expect(writeFileSync).toHaveBeenCalledWith(
+      expect.stringMatching(/Void[\\/]+bin[\\/]+void\.cmd$/),
       expect.stringContaining('ELECTRON_RUN_AS_NODE=1')
     );
 

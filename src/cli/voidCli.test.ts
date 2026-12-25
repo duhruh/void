@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runVoidCli } from './voidCli';
 
 describe('voidCli', () => {
-  it('prints the Void Singularity ASCII art banner on --help', async () => {
+  it('prints the figlet Void banner and command cards on --help', async () => {
     let stdout = '';
     const code = await runVoidCli(['--help'], {
       writeStdout: (t) => (stdout += t),
@@ -11,7 +11,9 @@ describe('voidCli', () => {
       version: '3.2.0',
     });
     expect(code).toBe(0);
-    expect(stdout).toContain(':(o):');
+    expect(stdout).toContain('COMMANDS');
+    expect(stdout).toContain('EXAMPLES');
+    expect(stdout).not.toContain('.::++++::.');
     expect(stdout).toContain('void run');
     expect(stdout).toContain('void mcp');
     expect(stdout).toContain('void status');
@@ -59,7 +61,7 @@ describe('voidCli', () => {
     expect(code).toBe(0);
     expect(stdout).toContain('Connected');
     expect(stdout).toContain('1 brokerable secret authorized');
-    expect(stdout).toContain('1 void:// pointer · 1 config var');
+    expect(stdout).toContain('1 void:// pointer | 1 config var');
   });
 
   it('returns exit 2 for unknown subcommands', async () => {

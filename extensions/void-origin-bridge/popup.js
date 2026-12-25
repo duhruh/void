@@ -44,7 +44,7 @@ function renderStatus(snapshot) {
   if (!connected && snapshot && snapshot.lastError) {
     errorHint.hidden = false;
     errorHint.textContent =
-      'Make sure Void Desktop is running and register your Extension ID under Integrations → Browser Extension.';
+      `${snapshot.lastError}. Make sure Void Desktop is running and register your Extension ID under Integrations → Browser Extension.`;
   } else {
     errorHint.hidden = true;
     errorHint.textContent = '';
@@ -69,6 +69,7 @@ function sendMessage(msg, cb) {
 
 document.addEventListener('DOMContentLoaded', () => {
   sendMessage({ type: 'get-status' }, renderStatus);
+  sendMessage({ type: 'ping-now' }, renderStatus);
 
   const refreshBtn = document.getElementById('refresh-btn');
   refreshBtn.addEventListener('click', () => {

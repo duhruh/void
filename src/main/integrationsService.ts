@@ -475,12 +475,28 @@ export async function installVoidCliToPath(
         ? [
             '@echo off',
             'setlocal',
+            'for /f "tokens=2 delims=:" %%a in (\'chcp 2^>nul\') do set "_VOID_CP=%%a"',
+            'if defined _VOID_CP set "_VOID_CP=%_VOID_CP: =%"',
+            'chcp 65001 >nul 2>&1',
             'set "ELECTRON_RUN_AS_NODE=1"',
             `"${opts.paths.electronExecPath}" "${opts.paths.cliScriptPath}" %*`,
-            'exit /b %ERRORLEVEL%',
+            'set "_VOID_RC=%ERRORLEVEL%"',
+            'if defined _VOID_CP chcp %_VOID_CP% >nul 2>&1',
+            'exit /b %_VOID_RC%',
             '',
           ].join('\r\n')
-        : ['@echo off', `node "${opts.paths.cliScriptPath}" %*`, ''].join('\r\n');
+        : [
+            '@echo off',
+            'setlocal',
+            'for /f "tokens=2 delims=:" %%a in (\'chcp 2^>nul\') do set "_VOID_CP=%%a"',
+            'if defined _VOID_CP set "_VOID_CP=%_VOID_CP: =%"',
+            'chcp 65001 >nul 2>&1',
+            `node "${opts.paths.cliScriptPath}" %*`,
+            'set "_VOID_RC=%ERRORLEVEL%"',
+            'if defined _VOID_CP chcp %_VOID_CP% >nul 2>&1',
+            'exit /b %_VOID_RC%',
+            '',
+          ].join('\r\n');
       writeFn(shimPath, cmdContent);
       const pathRes = await updateWinPath(binDir);
       if (pathRes.error) {

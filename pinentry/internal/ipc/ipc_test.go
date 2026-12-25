@@ -243,3 +243,69 @@ func TestEndToEndAuthenticatedIPC(t *testing.T) {
 		t.Fatalf("server error: %v", srvErr)
 	}
 }
+
+func TestServerClosePreservesUnreadResponse(t *testing.T) {
+	endpoint, err := EphemeralEndpoint()
+	if err != nil {
+		t.Fatalf("EphemeralEndpoint failed: %v", err)
+	}
+
+	ln, err := Listen(endpoint)
+	if err != nil {
+		t.Fatalf("Listen(%s) failed: %v", endpoint, err)
+	}
+	defer ln.Close()
+
+	type testMsg struct {
+		Action string `json:"action,omitempty"`
+		Echo   string `json:"echo,omitempty"`
+		OK     bool   `json:"ok,omitempty"`
+	}
+
+	srvDone := make(chan error, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			srvDone <- acceptErr
+			return
+		}
+		var req testMsg
+		if rerr := ReadFrame(bufio.NewReader(conn), &req); rerr != nil {
+			_ = conn.Close()
+			srvDone <- rerr
+			return
+		}
+		if werr := WriteFrame(conn, testMsg{OK: true, Echo: req.Action}); werr != nil {
+			_ = conn.Close()
+			srvDone <- werr
+			return
+		}
+		// Immediately close without flushing/sleeping; client must still read the response.
+		_ = conn.Close()
+		srvDone <- nil
+	}()
+
+	conn, err := Dial(endpoint, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Dial(%s) failed: %v", endpoint, err)
+	}
+	defer conn.Close()
+
+	if err := WriteFrame(conn, testMsg{Action: "origin_report"}); err != nil {
+		t.Fatalf("WriteFrame failed: %v", err)
+	}
+
+	// Wait for the server to write the response and close its handle.
+	if srvErr := <-srvDone; srvErr != nil {
+		t.Fatalf("server error: %v", srvErr)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	var resp testMsg
+	if err := ReadFrame(bufio.NewReader(conn), &resp); err != nil {
+		t.Fatalf("client ReadFrame after server Close failed: %v", err)
+	}
+	if !resp.OK || resp.Echo != "origin_report" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+}

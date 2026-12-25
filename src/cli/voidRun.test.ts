@@ -151,7 +151,7 @@ describe('voidRun CLI', () => {
       expect.any(Object)
     );
     expect(stdout).toBe('{"status":"ok"}\n');
-    expect(stderr).toContain('◉ VOID');
+    expect(stderr).toContain('◆ void');
     expect(stderr).toContain('1 secret in RAM');
     expect(stderr).toContain('docker compose up');
     expect(stderr).toContain('1 secret leak scrubbed');

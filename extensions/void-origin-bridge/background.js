@@ -80,11 +80,59 @@ function getStatusSnapshot() {
   };
 }
 
+function sendNativePayload(payload, onSuccess, onDone) {
+  let settled = false;
+  const finish = (errMessage, res) => {
+    if (settled) return;
+    settled = true;
+    if (errMessage) {
+      bridgeState.connected = false;
+      bridgeState.lastError = errMessage;
+    } else if (res && res.ok) {
+      bridgeState.connected = true;
+      bridgeState.lastReportedAt = Date.now();
+      bridgeState.lastError = null;
+      if (typeof onSuccess === 'function') onSuccess(res);
+    } else {
+      bridgeState.connected = false;
+      bridgeState.lastError = (res && res.error) || 'Void Desktop is not running';
+    }
+    updateToolbarBadge();
+    if (typeof onDone === 'function') onDone(getStatusSnapshot());
+  };
+
+  try {
+    const maybePromise = extApi.runtime.sendNativeMessage(HOST_NAME, payload, (res) => {
+      const err = extApi.runtime.lastError;
+      if (err) {
+        finish(err.message || 'Native bridge unreachable', null);
+      } else {
+        finish(null, res);
+      }
+    });
+    if (maybePromise && typeof maybePromise.then === 'function') {
+      maybePromise
+        .then((res) => finish(null, res))
+        .catch((err) => finish((err && err.message) || 'Native bridge unreachable', null));
+    }
+  } catch (err) {
+    finish((err && err.message) || 'Native messaging unavailable', null);
+  }
+}
+
+function sendPing(onDone) {
+  sendNativePayload({ ping: true }, null, onDone);
+}
+
 function sendOriginReport(report, force = false, onDone) {
   if (!report) {
     bridgeState.lastTabNonWeb = true;
     bridgeState.lastOrigin = null;
     bridgeState.lastHostname = null;
+    if (force) {
+      sendPing(onDone);
+      return;
+    }
     if (typeof onDone === 'function') onDone(getStatusSnapshot());
     return;
   }
@@ -97,47 +145,14 @@ function sendOriginReport(report, force = false, onDone) {
   lastSentOrigin = report.origin;
   lastSentAt = now;
 
-  const handleResponse = (res) => {
-    const err = extApi.runtime.lastError;
-    if (err) {
-      bridgeState.connected = false;
-      bridgeState.lastError = err.message || 'Native bridge unreachable';
-      updateToolbarBadge();
-      if (typeof onDone === 'function') onDone(getStatusSnapshot());
-      return;
-    }
-    if (res && res.ok) {
-      bridgeState.connected = true;
+  sendNativePayload(
+    report,
+    (res) => {
       bridgeState.lastOrigin = res.origin || report.origin;
       bridgeState.lastHostname = report.hostname;
-      bridgeState.lastReportedAt = Date.now();
-      bridgeState.lastError = null;
-    } else {
-      bridgeState.connected = false;
-      bridgeState.lastError = (res && res.error) || 'Void Desktop is not running';
-    }
-    updateToolbarBadge();
-    if (typeof onDone === 'function') onDone(getStatusSnapshot());
-  };
-
-  try {
-    const maybePromise = extApi.runtime.sendNativeMessage(HOST_NAME, report, handleResponse);
-    if (maybePromise && typeof maybePromise.then === 'function') {
-      maybePromise
-        .then((res) => handleResponse(res))
-        .catch((err) => {
-          bridgeState.connected = false;
-          bridgeState.lastError = (err && err.message) || 'Native bridge unreachable';
-          updateToolbarBadge();
-          if (typeof onDone === 'function') onDone(getStatusSnapshot());
-        });
-    }
-  } catch (err) {
-    bridgeState.connected = false;
-    bridgeState.lastError = (err && err.message) || 'Native messaging unavailable';
-    updateToolbarBadge();
-    if (typeof onDone === 'function') onDone(getStatusSnapshot());
-  }
+    },
+    onDone
+  );
 }
 
 function reportActiveTab(force = false, onDone) {

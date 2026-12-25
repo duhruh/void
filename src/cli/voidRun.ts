@@ -4,7 +4,7 @@ import * as path from 'path';
 import { brokerExecViaIpc, BrokerIpcClientOptions } from '../main/broker/ipcClient';
 import { DANGEROUS_ENV_VARS, ENV_VAR_NAME_RE } from '../main/broker/subprocessRunner';
 import type { BrokerExecRequestInput, BrokerExecResponseResult } from '../main/broker/types';
-import { renderCompactHeader, style, supportsColor } from './cliTheme';
+import { renderCompactHeader, style, supportsColor, symbols } from './cliTheme';
 
 export const DEFAULT_ENV_VOID_FILENAME = '.env.void';
 
@@ -347,6 +347,7 @@ export async function runVoidRun(argv: string[], deps: VoidRunDeps = {}): Promis
   }
 
   const cmdPreview = [parsed.command, ...parsed.args].join(' ');
+  const sym = symbols(false);
   if (isInteractive && !parsed.quiet) {
     const parts: string[] = [];
     if (loadedEnvFile) parts.push(`env: ${loadedEnvFile}`);
@@ -355,14 +356,14 @@ export async function runVoidRun(argv: string[], deps: VoidRunDeps = {}): Promis
       parts.push(`${plainEnvCount} config var${plainEnvCount === 1 ? '' : 's'}`);
     }
     writeStderr(
-      `${renderCompactHeader({ title: parts.join(' · '), color })}\n`
+      `${renderCompactHeader({ title: parts.join(` ${sym.sep} `), color })}\n`
     );
     if (skippedKeys.length > 0) {
       writeStderr(
-        `  ${s.amber('!')} ${s.dim(`Skipped unsafe/invalid entries: ${skippedKeys.join(', ')}`)}\n`
+        `  ${s.amber(sym.warning)} ${s.dim(`Skipped unsafe/invalid entries: ${skippedKeys.join(', ')}`)}\n`
       );
     }
-    writeStderr(`  ${s.cyan('▶')} ${s.silver(cmdPreview)}\n`);
+    writeStderr(`  ${s.cyan(sym.pointer)} ${s.silver(cmdPreview)}\n`);
   }
 
   const req: BrokerExecRequestInput = {
@@ -397,9 +398,9 @@ export async function runVoidRun(argv: string[], deps: VoidRunDeps = {}): Promis
     const statusLabel = exitCode === 0 ? s.emerald(`exit ${exitCode}`) : s.rose(`exit ${exitCode}`);
     const scrubNote =
       result.scrubbedCount > 0
-        ? ` · ${s.amber(`${result.scrubbedCount} secret leak${result.scrubbedCount === 1 ? '' : 's'} scrubbed`)}`
-        : ' · RAM cleared';
-    writeStderr(`  ${s.dim('└')} ${statusLabel}${s.dim(scrubNote)}\n`);
+        ? ` ${sym.sep} ${s.amber(`${result.scrubbedCount} secret leak${result.scrubbedCount === 1 ? '' : 's'} scrubbed`)}`
+        : ` ${sym.sep} RAM cleared`;
+    writeStderr(`  ${s.dim(sym.corner)} ${statusLabel}${s.dim(scrubNote)}\n`);
   }
 
   if (!result.ok) {
