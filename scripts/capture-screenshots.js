@@ -648,6 +648,7 @@ async function capture() {
               clipboard_purge_delay_seconds: 45,
               global_hotkey: 'Ctrl+Shift+P',
               show_dashboard_on_startup: true,
+              default_home_view: 'vault',
               shortcut_copy_password: 'Control+C',
               shortcut_copy_username: 'Alt+U',
               shortcut_copy_totp: 'Alt+O',
@@ -1121,6 +1122,11 @@ async function capture() {
           requireTouch: true,
           reason: 'Execute scoped HTTPS request with injected bearer auth',
         },
+        intentSummary: {
+          summary: 'Scoped HTTPS request to api.openai.com with injected bearer header',
+          riskLevel: 'low',
+          signals: ['host_verified', 'read_only'],
+        },
       },
     });
     await pageGk.goto(`${fileUrl}#/gatekeeper`);
@@ -1148,7 +1154,7 @@ async function capture() {
     await mockApis(pageSplash, {
       updateStatus: {
         phase: 'downloading',
-        currentVersion: '1.10.0',
+        currentVersion: '2.1.0',
         targetVersion: pkgVersion,
         progress: 68,
         message: `Downloading Void v${pkgVersion}...`,
