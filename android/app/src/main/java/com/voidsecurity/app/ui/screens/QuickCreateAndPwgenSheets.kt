@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,7 +82,16 @@ fun QuickCreateSheetContent(
             .border(1.dp, tokens.borderStrong, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .padding(22.dp),
     ) {
-        Text("Quick Create", style = MaterialTheme.typography.headlineMedium, color = VoidColors.ObsidianTextPrimary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Quick Create", style = MaterialTheme.typography.headlineMedium, color = VoidColors.ObsidianTextPrimary)
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = tokens.textSoft)
+            }
+        }
         Text(
             "Zero YubiKey tap required — encrypts locally to public recipients & queues sync",
             style = MaterialTheme.typography.labelSmall,
@@ -243,7 +253,16 @@ fun PwgenSheetContent(
             .border(1.dp, tokens.borderStrong, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .padding(22.dp),
     ) {
-        Text("Password Generator", style = MaterialTheme.typography.headlineMedium, color = VoidColors.ObsidianTextPrimary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Password Generator", style = MaterialTheme.typography.headlineMedium, color = VoidColors.ObsidianTextPrimary)
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = tokens.textSoft)
+            }
+        }
         Text("CSPRNG via void-core (OsRng)", style = MaterialTheme.typography.labelSmall, color = VoidColors.TealCaustic)
         Spacer(Modifier.height(14.dp))
 
@@ -306,15 +325,27 @@ fun PwgenSheetContent(
         }
 
         Spacer(Modifier.height(12.dp))
-        Button(
-            onClick = { onCopy(value); onDismiss() },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Copy & Close")
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("Close")
+            }
+            Button(
+                onClick = { onCopy(value); onDismiss() },
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
+            ) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Copy & Close")
+            }
         }
     }
 }

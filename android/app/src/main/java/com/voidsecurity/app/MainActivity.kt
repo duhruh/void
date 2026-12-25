@@ -6,9 +6,12 @@ import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -39,6 +42,7 @@ import com.voidsecurity.app.data.VaultSetupResult
 import com.voidsecurity.app.data.VaultWriteResult
 import com.voidsecurity.app.data.VoidSettingsState
 import com.voidsecurity.app.data.resolveInitialScreen
+import com.voidsecurity.app.drop.VoidDropCrypto
 import com.voidsecurity.app.security.ScreenLockReceiver
 import com.voidsecurity.app.security.VolatileSecretCache
 import com.voidsecurity.app.security.VoidClipboardManager
@@ -47,6 +51,7 @@ import com.voidsecurity.app.system.ACTION_QUICK_CREATE
 import com.voidsecurity.app.system.EXTRA_DEMO_SCREEN
 import com.voidsecurity.app.system.EXTRA_LAUNCH_ACTION
 import com.voidsecurity.app.ui.components.NfcGatekeeperSheetContent
+import com.voidsecurity.app.ui.components.QrScannerOverlay
 import com.voidsecurity.app.ui.screens.AutofillInlinePreviewScreen
 import com.voidsecurity.app.ui.screens.OnboardingScreen
 import com.voidsecurity.app.ui.screens.OnboardingSubmission
@@ -299,6 +304,9 @@ private fun VoidRootApp(
         mutableStateOf(if (isDemoPreview && demoScreen == "quick-create") "alex@example.com" else "")
     }
     var showPwgen by remember(launchAction) { mutableStateOf(launchAction == ACTION_PWGEN) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var scannedDrop by remember { mutableStateOf<VoidDropCrypto.ParsedDropLink?>(null) }
+    var dropError by remember { mutableStateOf<String?>(null) }
 
     var onboardingBusy by remember { mutableStateOf(false) }
     var onboardingError by remember { mutableStateOf<String?>(null) }
@@ -328,6 +336,39 @@ private fun VoidRootApp(
         )
     }
     val fixedDemoTotpTs = if (isDemoPreview && demoScreen == "secret-detail") 1735140012L else null
+
+    val handleBackEnabled = showQrScanner ||
+        gatekeeperRequest != null ||
+        showQuickCreate ||
+        showPwgen ||
+        activeScreen == AppScreen.SECRET_DETAIL ||
+        activeScreen == AppScreen.SETTINGS ||
+        activeScreen == AppScreen.VOID_DROP ||
+        activeScreen == AppScreen.AUTOFILL_PREVIEW ||
+        (activeScreen == AppScreen.ONBOARDING && vaults.isNotEmpty())
+
+    BackHandler(enabled = handleBackEnabled) {
+        when {
+            showQrScanner -> showQrScanner = false
+            gatekeeperRequest != null -> {
+                onStopYubiKeyListening()
+                gatekeeperRequest = null
+            }
+            showQuickCreate -> showQuickCreate = false
+            showPwgen -> showPwgen = false
+            activeScreen == AppScreen.ONBOARDING && vaults.isNotEmpty() -> {
+                onStopYubiKeyListening()
+                onboardingError = null
+                activeScreen = AppScreen.VAULT_HOME
+            }
+            activeScreen in setOf(
+                AppScreen.SECRET_DETAIL,
+                AppScreen.SETTINGS,
+                AppScreen.VOID_DROP,
+                AppScreen.AUTOFILL_PREVIEW,
+            ) -> activeScreen = AppScreen.VAULT_HOME
+        }
+    }
 
     fun refreshRealVaults() {
         if (isDemoPreview) return
@@ -702,16 +743,48 @@ private fun VoidRootApp(
                                         }
                                     }
                                 },
-                                onOpenAttachment = { activeScreen = AppScreen.VOID_DROP },
+                                onOpenAttachment = {
+                                    statusBanner = "No decrypted attachment loaded for this entry."
+                                    activeScreen = AppScreen.VAULT_HOME
+                                },
                                 fixedTotpUnixSeconds = fixedDemoTotpTs,
                             )
                         }
                     }
 
                     AppScreen.VOID_DROP -> VoidDropScreen(
+                        scannedDrop = scannedDrop,
+                        dropError = dropError,
                         onBack = { activeScreen = AppScreen.VAULT_HOME },
-                        onScanDesktopQr = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
-                        onCreateDrop = { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
+                        onScanDesktopQr = {
+                            dropError = null
+                            showQrScanner = true
+                        },
+                        onSubmitDropLink = { raw ->
+                            val parsed = VoidDropCrypto.parseDropUrl(raw)
+                            if (parsed == null) {
+                                dropError = "Invalid Void Drop link. Scan the QR code or paste a drop.html#s=...&k=... URL."
+                                scannedDrop = null
+                            } else {
+                                dropError = null
+                                scannedDrop = parsed
+                                onOpenUrl(parsed.url)
+                            }
+                        },
+                        onOpenDropUrl = { url -> onOpenUrl(url) },
+                        onCopyText = { label, value ->
+                            clipboardManager.copySecret(label, value, settings.clipboardPurgeSeconds)
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        },
+                        onShareText = { text ->
+                            runCatching {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                view.context.startActivity(Intent.createChooser(sendIntent, "Share Void Drop Link"))
+                            }
+                        },
                     )
 
                     AppScreen.AUTOFILL_PREVIEW -> AutofillInlinePreviewScreen(
@@ -756,11 +829,11 @@ private fun VoidRootApp(
 
                 // Glassmorphic Void NFC Gatekeeper Overlay
                 gatekeeperRequest?.let { req ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xA608070D)),
-                        contentAlignment = Alignment.BottomCenter,
+                    ModalScrimOverlay(
+                        onDismiss = {
+                            onStopYubiKeyListening()
+                            gatekeeperRequest = null
+                        },
                     ) {
                         NfcGatekeeperSheetContent(
                             request = req,
@@ -778,12 +851,7 @@ private fun VoidRootApp(
 
                 // Quick Create Overlay
                 if (showQuickCreate) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xA608070D)),
-                        contentAlignment = Alignment.BottomCenter,
-                    ) {
+                    ModalScrimOverlay(onDismiss = { showQuickCreate = false }) {
                         QuickCreateSheetContent(
                             initialDomain = quickCreateDomain,
                             initialUsername = quickCreateUser,
@@ -838,12 +906,7 @@ private fun VoidRootApp(
 
                 // Password Generator Overlay
                 if (showPwgen) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xA608070D)),
-                        contentAlignment = Alignment.BottomCenter,
-                    ) {
+                    ModalScrimOverlay(onDismiss = { showPwgen = false }) {
                         PwgenSheetContent(
                             onCopy = { pw ->
                                 clipboardManager.copySecret("Generated Password", pw, settings.clipboardPurgeSeconds)
@@ -852,7 +915,56 @@ private fun VoidRootApp(
                         )
                     }
                 }
+
+                // Full-screen CameraX + ZXing QR Scanner Overlay
+                if (showQrScanner) {
+                    QrScannerOverlay(
+                        title = "Scan Desktop Drop QR",
+                        onQrScanned = { raw ->
+                            showQrScanner = false
+                            val parsed = VoidDropCrypto.parseDropUrl(raw)
+                            if (parsed == null) {
+                                dropError = "Scanned QR is not a valid Void Drop link."
+                                scannedDrop = null
+                            } else {
+                                dropError = null
+                                scannedDrop = parsed
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                onOpenUrl(parsed.url)
+                            }
+                        },
+                        onClose = { showQrScanner = false },
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModalScrimOverlay(
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xA608070D))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Box(
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+        ) {
+            content()
         }
     }
 }

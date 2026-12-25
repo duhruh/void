@@ -1,5 +1,12 @@
 package com.voidsecurity.app.drop
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import java.net.URI
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -24,6 +31,70 @@ object VoidDropCrypto {
         val ciphertextBase64: String,
         val sha256Hex: String,
     )
+
+    data class ParsedDropLink(
+        val url: String,
+        val sessionId: String,
+        val keyHex: String,
+        val signalingUrl: String,
+    )
+
+    fun parseDropUrl(raw: String): ParsedDropLink? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+
+        val fragment = uri.rawFragment.orEmpty()
+        if (fragment.isBlank()) return null
+        val fragParams = fragment.split('&').mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx <= 0) null
+            else pair.substring(0, idx) to runCatching {
+                URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            }.getOrDefault(pair.substring(idx + 1))
+        }.toMap()
+
+        val sessionId = fragParams["s"]?.trim().orEmpty()
+        val keyHex = fragParams["k"]?.trim().orEmpty()
+        val validKey = keyHex.length == 64 && keyHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        val looksLikeDrop = (uri.rawPath?.contains("drop.html", ignoreCase = true) == true) ||
+            (sessionId.length >= 8 && validKey)
+        if (!looksLikeDrop || sessionId.length < 8 || !validKey) return null
+
+        val queryParams = uri.rawQuery.orEmpty().split('&').mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx <= 0) null
+            else pair.substring(0, idx) to runCatching {
+                URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            }.getOrDefault(pair.substring(idx + 1))
+        }.toMap()
+        val signalingUrl = queryParams["db"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_SIGNALING_URL.trimEnd('/')
+
+        return ParsedDropLink(
+            url = trimmed,
+            sessionId = sessionId,
+            keyHex = keyHex.lowercase(),
+            signalingUrl = signalingUrl,
+        )
+    }
+
+    fun createQrBitmap(content: String, sizePx: Int = 512): Bitmap {
+        val hints = mapOf(EncodeHintType.MARGIN to 1)
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val pixels = IntArray(sizePx * sizePx)
+        for (y in 0 until sizePx) {
+            val offset = y * sizePx
+            for (x in 0 until sizePx) {
+                pixels[offset + x] = if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE
+            }
+        }
+        return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+        }
+    }
 
     fun generateAesKeyHex(): String {
         val bytes = ByteArray(32)

@@ -1,5 +1,6 @@
 package com.voidsecurity.core.sync
 
+import com.voidsecurity.core.hardware.BiometricVaultKeystore
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -194,5 +195,12 @@ class VaultGitRepository(
         Git.open(repoDir).use { git ->
             git.reset().setMode(ResetCommand.ResetType.HARD).call()
         }
+    }
+
+    companion object {
+        fun withHardwareSsh(keystore: BiometricVaultKeystore): VaultGitRepository =
+            VaultGitRepository {
+                AndroidKeyStoreSshSessionFactory(keystore).createSshdSessionFactory()
+            }
     }
 }
