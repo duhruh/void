@@ -1,6 +1,7 @@
 package com.voidsecurity.core.sync
 
 import java.io.File
+import java.net.InetSocketAddress
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.test.runTest
@@ -8,6 +9,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.eclipse.jgit.api.Git
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -124,5 +126,37 @@ class SyncModuleTest {
             assertEquals(1, origins.size)
             assertEquals("git@github.com:example/vault.git", origins.first().urIs.first().toString())
         }
+    }
+
+    @Test
+    fun tofuServerKeyDatabasePreSeedsGitHubAndPinsNewHosts() {
+        val knownHosts = File(tempFolder.root, ".ssh/known_hosts")
+        val db = TofuServerKeyDatabase(knownHosts)
+
+        val githubAddr = InetSocketAddress.createUnresolved("github.com", 22)
+        val githubKeys = db.lookup("github.com", githubAddr, null)
+        assertTrue("Expected GitHub host keys to be pre-seeded", githubKeys.isNotEmpty())
+
+        val ecGen = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }
+        val wrongKey = ecGen.generateKeyPair().public
+        assertFalse(db.accept("github.com", githubAddr, wrongKey, null, null))
+
+        val customAddr = InetSocketAddress.createUnresolved("git.example.com", 22)
+        val firstKey = ecGen.generateKeyPair().public
+        val rotatedKey = ecGen.generateKeyPair().public
+        assertTrue(db.accept("git.example.com", customAddr, firstKey, null, null))
+        assertTrue(db.accept("git.example.com", customAddr, firstKey, null, null))
+        assertFalse(db.accept("git.example.com", customAddr, rotatedKey, null, null))
+    }
+
+    @Test
+    fun formatGitErrorSurfacesDeepestRootCause() {
+        val root = IllegalStateException("Permission denied (publickey)")
+        val outer = RuntimeException("git@github.com:user/repo.git: remote hung up unexpectedly", root)
+        val formatted = VaultGitRepository.formatGitError(outer)
+        assertTrue(formatted.contains("remote hung up unexpectedly"))
+        assertTrue(formatted.contains("Permission denied (publickey)"))
     }
 }

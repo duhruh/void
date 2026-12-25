@@ -12,6 +12,7 @@ import com.voidsecurity.feature.autofill.AutofillBridgeProvider
 import com.voidsecurity.feature.autofill.AutofillBridgeRegistry
 import com.voidsecurity.feature.autofill.AutofillCandidate
 import com.voidsecurity.feature.autofill.ParsedAutofillRequest
+import java.io.File
 
 class VoidApplication : Application() {
 
@@ -21,7 +22,7 @@ class VoidApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val keystore = BiometricVaultKeystore(this)
-        val gitRepo = VaultGitRepository.withHardwareSsh(keystore)
+        val gitRepo = VaultGitRepository.withHardwareSsh(keystore, File(filesDir, "ssh-home"))
         vaultRepository = VaultRepositoryManager(this, keystore, gitRepo)
 
         AutofillBridgeRegistry.provider = object : AutofillBridgeProvider {

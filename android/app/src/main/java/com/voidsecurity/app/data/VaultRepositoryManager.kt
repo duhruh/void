@@ -393,7 +393,7 @@ class VaultRepositoryManager(
             VaultSetupResult.Success(config = config, entries = emptyList(), notice = notice)
         } catch (e: Exception) {
             repoDir.deleteRecursively()
-            VaultSetupResult.Failure(e.message ?: "Failed to create vault.")
+            VaultSetupResult.Failure(VaultGitRepository.formatGitError(e))
         }
     }
 
@@ -495,7 +495,7 @@ class VaultRepositoryManager(
             )
         } catch (e: Exception) {
             repoDir.deleteRecursively()
-            VaultSetupResult.Failure(e.message ?: "Failed to clone repository.")
+            VaultSetupResult.Failure(VaultGitRepository.formatGitError(e))
         }
     }
 
