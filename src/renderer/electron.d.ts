@@ -81,6 +81,13 @@ import type {
 import type { DestinationPermissionStatus } from '../main/firewall/targetInspector';
 import type { LocalContextSnapshot } from '../main/firewall/contextAwareness';
 import type { BrowserOriginReport, NormalizedOriginSnapshot } from '../main/firewall/originBridge';
+import type {
+  RepoOnboardingExecutePlan,
+  RepoOnboardingExecuteResult,
+  RepoOnboardingPreviewInput,
+  RepoOnboardingPreviewResult,
+  RepoOnboardingScanResult,
+} from '../main/workflows/repoOnboarding';
 import type { DetectedLocalRuntime } from '../main/core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -456,6 +463,12 @@ declare global {
       reportOrigin(
         report: BrowserOriginReport
       ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }>;
+    };
+    workflows?: {
+      selectRepoDirectory(): Promise<string | null>;
+      repoOnboardingScan(dirPath: string): Promise<RepoOnboardingScanResult>;
+      repoOnboardingPreview(input: RepoOnboardingPreviewInput): Promise<RepoOnboardingPreviewResult>;
+      repoOnboardingExecute(plan: RepoOnboardingExecutePlan): Promise<RepoOnboardingExecuteResult>;
     };
   }
 }

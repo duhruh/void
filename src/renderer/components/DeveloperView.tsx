@@ -17,8 +17,10 @@ import BugReportIcon from '@mui/icons-material/BugReportOutlined';
 import CloudIcon from '@mui/icons-material/CloudOutlined';
 import CelebrationIcon from '@mui/icons-material/CelebrationOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+import SecurityIcon from '@mui/icons-material/SecurityOutlined';
 import type { AppConfig } from '../../main/config';
 import HolidayTesterPanel from '../seasonal/HolidayTesterPanel';
+import RepoOnboardingWizard from './RepoOnboardingWizard';
 
 export type DeveloperCategory = 'debug' | 'signaling' | 'holidays';
 
@@ -85,6 +87,7 @@ export default function DeveloperView({
   const isDarkMode = theme.palette.mode === 'dark';
 
   const [internalCategory, setInternalCategory] = useState<DeveloperCategory>('debug');
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const category = controlledCategory ?? internalCategory;
   const setCategory = onCategoryChange ?? setInternalCategory;
 
@@ -409,6 +412,28 @@ export default function DeveloperView({
                   label={<Typography variant="body2">Allow screenshots and screen capturing</Typography>}
                 />
               </Box>
+
+              <Box sx={CARD_SX}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+                  <Box>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                      AI Agent Repo Onboarding
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                      Guided wizard to convert <code>.env.example</code> into opaque <code>.env.void</code> handles, least-privilege broker policies, and <code>void-mcp</code> config.
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<SecurityIcon fontSize="small" />}
+                    onClick={() => setOnboardingOpen(true)}
+                    sx={{ textTransform: 'none', borderRadius: '8px', flexShrink: 0 }}
+                  >
+                    Launch Repo Onboarding
+                  </Button>
+                </Box>
+              </Box>
             </>
           )}
 
@@ -482,6 +507,11 @@ export default function DeveloperView({
           )}
         </Box>
       </Box>
+
+      <RepoOnboardingWizard
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+      />
     </Box>
   );
 }

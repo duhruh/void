@@ -74,6 +74,13 @@ import type {
 import type { DestinationPermissionStatus } from './firewall/targetInspector';
 import type { LocalContextSnapshot } from './firewall/contextAwareness';
 import type { BrowserOriginReport, NormalizedOriginSnapshot } from './firewall/originBridge';
+import type {
+  RepoOnboardingExecutePlan,
+  RepoOnboardingExecuteResult,
+  RepoOnboardingPreviewInput,
+  RepoOnboardingPreviewResult,
+  RepoOnboardingScanResult,
+} from './workflows/repoOnboarding';
 import type { DetectedLocalRuntime } from './core/ai/localRuntimeProvider';
 import type {
   SemanticIndexProgressEvent,
@@ -901,4 +908,19 @@ contextBridge.exposeInMainWorld('firewall', {
     report: BrowserOriginReport
   ): Promise<{ accepted: boolean; origin: NormalizedOriginSnapshot | null }> =>
     ipcRenderer.invoke('firewall:report-origin', report),
+});
+
+contextBridge.exposeInMainWorld('workflows', {
+  selectRepoDirectory: (): Promise<string | null> =>
+    ipcRenderer.invoke('workflows:select-repo-directory'),
+  repoOnboardingScan: (dirPath: string): Promise<RepoOnboardingScanResult> =>
+    ipcRenderer.invoke('workflows:repo-onboarding-scan', dirPath),
+  repoOnboardingPreview: (
+    input: RepoOnboardingPreviewInput
+  ): Promise<RepoOnboardingPreviewResult> =>
+    ipcRenderer.invoke('workflows:repo-onboarding-preview', input),
+  repoOnboardingExecute: (
+    plan: RepoOnboardingExecutePlan
+  ): Promise<RepoOnboardingExecuteResult> =>
+    ipcRenderer.invoke('workflows:repo-onboarding-execute', plan),
 });

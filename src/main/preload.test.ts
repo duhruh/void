@@ -42,6 +42,7 @@ describe('Preload Bridge', () => {
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('broker', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('ai', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('firewall', expect.any(Object));
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('workflows', expect.any(Object));
     expect(contextBridge.exposeInMainWorld).toHaveBeenCalledWith('totp', expect.any(Object));
   });
 
@@ -735,5 +736,27 @@ describe('Preload Bridge', () => {
 
     await fwExposed.getStatus();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('firewall:status');
+  });
+
+  it('should route window.workflows methods to ipcRenderer.invoke', async () => {
+    await import('./preload');
+
+    const mockCalls = vi.mocked(contextBridge.exposeInMainWorld).mock.calls;
+    const wfExposed = mockCalls.find(call => call[0] === 'workflows')?.[1] as any;
+    expect(wfExposed).toBeDefined();
+
+    await wfExposed.selectRepoDirectory();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('workflows:select-repo-directory');
+
+    await wfExposed.repoOnboardingScan('/repo/app');
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('workflows:repo-onboarding-scan', '/repo/app');
+
+    const previewInput = { dirPath: '/repo/app', mappings: [], writeMcpConfig: true };
+    await wfExposed.repoOnboardingPreview(previewInput);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('workflows:repo-onboarding-preview', previewInput);
+
+    const executePlan = { dirPath: '/repo/app', mappings: [], writeMcpConfig: true, confirmed: true };
+    await wfExposed.repoOnboardingExecute(executePlan);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('workflows:repo-onboarding-execute', executePlan);
   });
 });
