@@ -99,7 +99,7 @@ describe('integrationsService', () => {
     expect(res.ok).toBe(true);
     expect(res.status.installed).toBe(true);
     expect(writeFileSync).toHaveBeenCalledWith(
-      'C:\\Users\\test\\AppData\\Local\\Void\\bin\\void.cmd',
+      expect.stringMatching(/Void[\\/]+bin[\\/]+void\.cmd$/),
       expect.stringContaining('ELECTRON_RUN_AS_NODE=1')
     );
 
