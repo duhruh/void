@@ -29,6 +29,11 @@ export default defineConfig({
     ],
     setupFiles: ['./src/test/setup.ts'],
     testTimeout: 15000,
+    ...(process.platform === 'win32'
+      ? {
+          pool: 'forks' as const,
+        }
+      : {}),
     ...(process.env.CI && process.platform === 'darwin'
       ? {
           poolOptions: {
