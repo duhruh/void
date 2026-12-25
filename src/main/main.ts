@@ -141,6 +141,7 @@ import {
   AI_INDEX_FILENAME,
   AiOrchestrator,
   AiSecurityError,
+  BriefingService,
   DocQaService,
   EmbeddedMicroProvider,
   IngestionService,
@@ -320,6 +321,61 @@ let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
 const ingestionService = new IngestionService({ aiOrchestrator });
+const briefingService = new BriefingService({
+  auditLog: {
+    query: (filter) => getAuditLog().query(filter),
+    verify: () => getAuditLog().verify(),
+  },
+  leaseManager,
+  aiOrchestrator,
+  getPostureReport: () =>
+    runSecurityPostureAudit(currentConfig, {
+      refreshPath: async () => {},
+      getAgeVaults: async () => {
+        const mounted = vaultRegistry
+          .listVaults()
+          .filter((v) => v.kind === 'void-native' || v.kind === 'age-git');
+        const results = await Promise.all(
+          mounted.map(async (v) => {
+            try {
+              const recipients = await vaultRegistry.get(v.id).getRecipients();
+              return {
+                id: v.id,
+                alias: v.alias,
+                kind: v.kind as 'void-native' | 'age-git',
+                recipients,
+                isDefault: v.isDefault,
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+        return results.filter((x): x is NonNullable<typeof x> => x !== null);
+      },
+      getYubiKeyAgeSlots: async () => {
+        const res = await listYubiKeyAgeSlots().catch(() => ({ slots: [] }));
+        return res.slots;
+      },
+    }),
+  getVaultEntries: async () => {
+    const mounted = vaultRegistry.listVaults();
+    const lists = await Promise.all(
+      mounted.map(async (v) => {
+        try {
+          const entries = await vaultRegistry.get(v.id).list();
+          return entries.map((entry) => ({
+            ...entry,
+            vaultId: entry.vaultId ?? v.id,
+          }));
+        } catch {
+          return [];
+        }
+      })
+    );
+    return lists.flat();
+  },
+});
 const pasteGuard = new PasteGuard({ aiOrchestrator });
 let firewallAllowlistStore: FirewallAllowlistStore | null = null;
 let firewallInterceptController: FirewallInterceptController | null = null;
@@ -4858,6 +4914,10 @@ function setupIpcHandlers() {
 
   ipcMain.handle('ai:status', async () => {
     return aiOrchestrator.getStatusSnapshot();
+  });
+
+  ipcMain.handle('ai:get-security-briefing', async (_, options?: { windowHours?: number }) => {
+    return briefingService.getBriefing(options);
   });
 
   ipcMain.handle('ai:list-providers', async () => {

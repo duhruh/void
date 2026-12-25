@@ -144,3 +144,23 @@ export {
   type RedactDropIntentCommand,
   type ShareIntentCommand,
 } from './intentCommandParser';
+export {
+  BRIEFING_DEFAULT_WINDOW_HOURS,
+  BRIEFING_DIGEST_SCHEMA_ID,
+  BRIEFING_MAX_ACTION_ITEMS,
+  BriefingService,
+  buildDeterministicDigest,
+  computeActivityStats,
+  rankPrioritizedActions,
+  type BriefingActionItem,
+  type BriefingActionKind,
+  type BriefingActionSeverity,
+  type BriefingActivityStats,
+  type BriefingAuditLogLike,
+  type BriefingDigest,
+  type BriefingDigestSource,
+  type BriefingLeaseManagerLike,
+  type BriefingLeaseView,
+  type BriefingServiceOptions,
+  type SecurityBriefingSnapshot,
+} from './briefingService';
