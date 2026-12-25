@@ -245,11 +245,9 @@ func TestEndToEndAuthenticatedIPC(t *testing.T) {
 }
 
 func TestServerClosePreservesUnreadResponse(t *testing.T) {
-	var endpoint string
-	if runtime.GOOS == "windows" {
-		endpoint = DeriveWindowsEphemeralPipeName(os.Getpid(), "closeflush-"+RandomHex(4))
-	} else {
-		endpoint = filepath.Join(t.TempDir(), "closeflush.sock")
+	endpoint, err := EphemeralEndpoint()
+	if err != nil {
+		t.Fatalf("EphemeralEndpoint failed: %v", err)
 	}
 
 	ln, err := Listen(endpoint)
