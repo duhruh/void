@@ -145,6 +145,7 @@ import {
   EmbeddedMicroProvider,
   IngestionService,
   ModelDownloader,
+  PolicyCopilotService,
   SemanticIndexManager,
   TaxonomyService,
   buildNonSecretEmbeddingText,
@@ -156,6 +157,8 @@ import {
   type AiConfig,
   type AiRequestContext,
   type AiStreamEvent,
+  type DraftBrokerPolicyInput,
+  type DraftBrokerPolicyResult,
   type IngestApproveResult,
   type IngestParseResult,
   type IngestedEntryDraft,
@@ -320,6 +323,7 @@ let brokerPolicyStore: BrokerPolicyStore | null = null;
 const leaseManager = new LeaseManager();
 const aiOrchestrator = new AiOrchestrator();
 const ingestionService = new IngestionService({ aiOrchestrator });
+const policyCopilotService = new PolicyCopilotService({ aiOrchestrator });
 const pasteGuard = new PasteGuard({ aiOrchestrator });
 let firewallAllowlistStore: FirewallAllowlistStore | null = null;
 let firewallInterceptController: FirewallInterceptController | null = null;
@@ -5359,6 +5363,28 @@ function setupIpcHandlers() {
     }
     return ingestionService.cancel(sessionId);
   });
+
+  ipcMain.handle(
+    'ai:draft-broker-policy',
+    async (_, input: DraftBrokerPolicyInput): Promise<DraftBrokerPolicyResult> => {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('Policy Copilot input must be an object.');
+      }
+      const sanitizedInput: DraftBrokerPolicyInput = {
+        ...(typeof input.handle === 'string' ? { handle: input.handle.slice(0, 512) } : {}),
+        ...(typeof input.tokenPrefix === 'string'
+          ? { tokenPrefix: input.tokenPrefix.slice(0, 512) }
+          : {}),
+        ...(typeof input.docsSnippet === 'string'
+          ? { docsSnippet: input.docsSnippet.slice(0, 32_768) }
+          : {}),
+        ...(typeof input.useAi === 'boolean' ? { useAi: input.useAi } : {}),
+        ...(typeof input.allowCloud === 'boolean' ? { allowCloud: input.allowCloud } : {}),
+      };
+      // Never auto-persists policies; returns a validated draft for explicit human review.
+      return policyCopilotService.draft(sanitizedInput);
+    }
+  );
 
   ipcMain.handle('firewall:status', async () => {
     return pasteGuard.getStatus();
