@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <title>Void Drop — Secure Ephemeral Transfer</title>
-  <link rel="icon" href="favicon.ico" sizes="32x32">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="icon" href="favicon.ico?v=3" sizes="48x48">
+  <link rel="icon" href="assets/favicon.svg?v=3" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=3">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,16 +15,20 @@
 
   <style>
     :root {
-      --color-primary: #a085e4;
-      --color-primary-container: #2b1d54;
-      --color-on-primary-container: #eaddff;
-      --color-surface: #0a080d;
-      --color-surface-variant: #1c1824;
-      --color-on-surface: #e6e1e5;
-      --color-on-surface-variant: #cac4d0;
-      --color-outline: #938f99;
-      --glass-bg: rgba(28, 24, 36, 0.45);
+      --color-primary: #b599ff;
+      --color-primary-container: #1b1338;
+      --color-on-primary-container: #e0d4ff;
+      --color-surface: #0b0a10;
+      --color-surface-variant: #111018;
+      --color-on-surface: #f2eff9;
+      --color-on-surface-variant: rgba(226, 220, 242, 0.72);
+      --color-outline: rgba(204, 196, 226, 0.56);
+      --glass-bg: rgba(17, 16, 24, 0.72);
       --glass-border: rgba(255, 255, 255, 0.08);
+      --spectral-start: #7c3aed;
+      --spectral-mid: #38bdf8;
+      --spectral-end: #3cd3c1;
+      --spectral-gradient: linear-gradient(135deg, #7c3aed 0%, #38bdf8 56%, #3cd3c1 100%);
       --color-error: #ffb4ab;
       --color-error-bg: rgba(186, 26, 26, 0.14);
       --color-error-border: rgba(255, 180, 171, 0.25);
@@ -57,10 +61,11 @@
 
     body::before {
       content: '';
-      position: absolute;
-      width: 420px;
-      height: 420px;
-      background: radial-gradient(circle, rgba(143, 111, 216, 0.09) 0%, rgba(0, 0, 0, 0) 70%);
+      position: fixed;
+      width: 680px;
+      height: 680px;
+      background:
+        radial-gradient(circle at 46% 44%, rgba(124, 58, 237, 0.14) 0%, rgba(56, 189, 248, 0.07) 38%, rgba(60, 211, 193, 0.04) 58%, rgba(11, 10, 16, 0) 74%);
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
@@ -91,22 +96,22 @@
     }
 
     .logo-glow {
-      width: 48px;
-      height: 48px;
-      background-color: var(--color-primary-container);
-      border-radius: 16px;
+      width: 56px;
+      height: 56px;
+      background: rgba(17, 16, 24, 0.85);
+      border-radius: 18px;
       display: flex;
       align-items: center;
       justify-content: center;
-      border: 1px solid rgba(160, 133, 228, 0.25);
-      box-shadow: 0 0 20px rgba(160, 133, 228, 0.16);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 0 28px rgba(124, 58, 237, 0.22), 0 0 12px rgba(56, 189, 248, 0.14);
       margin-bottom: 8px;
     }
 
     .logo-glow svg {
-      width: 24px;
-      height: 24px;
-      fill: var(--color-primary);
+      width: 40px;
+      height: 40px;
+      display: block;
     }
 
     h1 {
@@ -157,10 +162,10 @@
       height: 100%;
       border-radius: 50%;
       border: 2px solid transparent;
-      border-top-color: #00f0ff;
-      border-bottom-color: var(--color-primary);
+      border-top-color: var(--spectral-mid);
+      border-bottom-color: var(--spectral-start);
       animation: spin 1.4s cubic-bezier(0.5, 0, 0.5, 1) infinite;
-      box-shadow: 0 0 15px rgba(0, 240, 255, 0.2);
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
     }
 
     @keyframes spin {
@@ -197,7 +202,7 @@
     .progress-fill {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, var(--color-primary), #00f0ff);
+      background: linear-gradient(90deg, var(--spectral-start), var(--spectral-mid), var(--spectral-end));
       border-radius: 999px;
       transition: width 0.15s ease;
     }
@@ -788,8 +793,45 @@
   <div class="container" id="drop-container">
     <header>
       <div class="logo-glow">
-        <svg viewBox="0 0 24 24">
-          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="40" height="40" role="img" aria-label="Void Silver Core Mist emblem">
+          <defs>
+            <radialGradient id="drop-abyss" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#020105" />
+              <stop offset="48%" stop-color="#020105" />
+              <stop offset="78%" stop-color="#0D0920" />
+              <stop offset="94%" stop-color="#221647" />
+              <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38" />
+            </radialGradient>
+            <radialGradient id="drop-silver" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+              <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.72" />
+              <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+            </radialGradient>
+            <linearGradient id="drop-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#7C3AED" />
+              <stop offset="34%" stop-color="#B599FF" />
+              <stop offset="68%" stop-color="#38BDF8" />
+              <stop offset="100%" stop-color="#3CD3C1" />
+            </linearGradient>
+            <linearGradient id="drop-caustic" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#E0D4FF" stop-opacity="0.65" />
+              <stop offset="50%" stop-color="#F0F9FF" stop-opacity="0.4" />
+              <stop offset="100%" stop-color="#99F6E4" stop-opacity="0.6" />
+            </linearGradient>
+            <filter id="drop-glow" x="-35%" y="-35%" width="170%" height="170%">
+              <feGaussianBlur stdDeviation="3.4" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <circle cx="64" cy="64" r="44" fill="none" stroke="url(#drop-ring)" stroke-width="10" stroke-opacity="0.42" filter="url(#drop-glow)" />
+          <circle cx="64" cy="64" r="42.5" fill="url(#drop-abyss)" />
+          <circle cx="64" cy="64" r="32" fill="url(#drop-silver)" />
+          <circle cx="64" cy="64" r="44" fill="none" stroke="url(#drop-ring)" stroke-width="7" />
+          <circle cx="64" cy="64" r="42.5" fill="none" stroke="url(#drop-caustic)" stroke-width="1.5" stroke-opacity="0.52" />
         </svg>
       </div>
       <h1>Void <span>Drop</span></h1>

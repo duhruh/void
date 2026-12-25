@@ -1,7 +1,7 @@
 {
   "name": "void-desktop",
   "version": "2.1.0",
-  "description": "Void - A beautiful, themed GUI wrapper for the gopass CLI",
+  "description": "Void — Local-first, post-quantum, AI-native secrets manager and AI agent credential vault",
   "main": "dist-electron/main/main.js",
   "bin": {
     "void-run": "dist-electron/cli/voidRun.js",
@@ -44,7 +44,8 @@
         "from": "src/assets",
         "to": "assets",
         "filter": [
-          "*.png"
+          "*.png",
+          "*.ico"
         ]
       },
       {
@@ -60,7 +61,7 @@
       "target": [
         "dir"
       ],
-      "icon": "src/assets/light_512.png"
+      "icon": "src/assets/icon.ico"
     },
     "mac": {
       "target": [
@@ -72,7 +73,7 @@
           ]
         }
       ],
-      "icon": "src/assets/light_512.png",
+      "icon": "src/assets/dark_512.png",
       "category": "public.app-category.utilities"
     },
     "linux": {
@@ -80,14 +81,21 @@
         "dir"
       ],
       "executableName": "void",
-      "icon": "src/assets/light_512.png",
+      "icon": "src/assets/dark_512.png",
       "category": "Utility"
     }
   },
   "keywords": [
-    "gopass",
+    "void",
+    "secrets-manager",
     "password-manager",
-    "electron"
+    "post-quantum",
+    "age",
+    "mcp",
+    "ai-agent",
+    "privacy-firewall",
+    "electron",
+    "gopass"
   ],
   "author": "David Rivera <david@duhruh.com>",
   "license": "MIT",

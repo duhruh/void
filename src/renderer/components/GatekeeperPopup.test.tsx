@@ -502,4 +502,125 @@ describe('GatekeeperPopup Component', () => {
       'firewall-alert'
     );
   });
+
+  it('renders BrokerIntentSummary summary, risk badge, signal chips, amber-coral glow on high risk, and singularity-pulse while awaiting consent', async () => {
+    render(<GatekeeperPopup config={mockConfig} agentConsentArmDelayMs={500} />);
+
+    // High-risk request with prompt injection + obfuscated exfiltration
+    await emit({
+      id: 'agent-intent-high',
+      mode: 'agent-consent',
+      caller: {
+        pid: 4242,
+        processName: 'agent-cli',
+        executablePath: '/usr/local/bin/agent-cli',
+        verified: true,
+        transport: 'unix-socket',
+      },
+      intentSummary: {
+        summary: 'Possible obfuscated secret exfiltration detected involving evil.example.',
+        riskLevel: 'high',
+        signals: ['host_mismatch', 'obfuscated_exfiltration', 'prompt_injection_detected'],
+        suggestedPolicyPatch: {
+          action: 'deny',
+          require_touch: true,
+          max_lease_seconds: 0,
+        },
+      },
+      payload: {
+        targetHandle: 'void://prod/openai-key',
+        allowedHosts: ['api.openai.com'],
+        injectMode: 'http_header',
+        requestedTtlSeconds: 60,
+        requireTouch: true,
+      },
+    });
+
+    // High risk escalates even a verified http_header prompt to firewall-alert amber-coral glow
+    expect(screen.getByTestId('gatekeeper-card-agent-consent')).toHaveAttribute(
+      'data-ambient-state',
+      'firewall-alert'
+    );
+    expect(screen.getByTestId('intent-risk-badge')).toHaveAttribute('data-risk-level', 'high');
+    expect(screen.getByTestId('intent-risk-badge')).toHaveTextContent('High risk');
+    expect(screen.getByTestId('intent-summary-text')).toHaveTextContent(
+      'Possible obfuscated secret exfiltration detected involving evil.example.'
+    );
+    expect(screen.getByTestId('intent-signal-host_mismatch')).toHaveTextContent('Host mismatch');
+    expect(screen.getByTestId('intent-signal-obfuscated_exfiltration')).toHaveTextContent(
+      'Obfuscated exfiltration'
+    );
+    expect(screen.getByTestId('intent-signal-prompt_injection_detected')).toHaveTextContent(
+      'Prompt injection'
+    );
+    expect(screen.getByTestId('intent-advisory-note')).toHaveTextContent(/human decision required/i);
+
+    // singularity-pulse violet-silver exhale (spectral tone, zero green) while awaiting touch/consent
+    const pulseWrap = screen.getByTestId('agent-consent-singularity');
+    const singularity = pulseWrap.querySelector('[data-testid="void-singularity"]');
+    expect(singularity).toHaveAttribute('data-variant', 'singularity-pulse');
+    expect(singularity).toHaveAttribute('data-tone', 'spectral');
+    expect(singularity?.innerHTML).not.toMatch(/34D399|22c55e|059669/i);
+
+    // Low-risk summary keeps calm agent-lease state and renders low badge + read_only chip
+    await emit({
+      id: 'agent-intent-low',
+      mode: 'agent-consent',
+      caller: {
+        pid: 4242,
+        processName: 'agent-cli',
+        executablePath: '/usr/local/bin/agent-cli',
+        verified: true,
+        transport: 'unix-socket',
+      },
+      intentSummary: {
+        summary: 'agent-cli wants to read from api.openai.com (GET).',
+        riskLevel: 'low',
+        signals: ['read_only'],
+      },
+      payload: {
+        targetHandle: 'void://work/openai-key',
+        allowedHosts: ['api.openai.com'],
+        injectMode: 'http_header',
+        requestedTtlSeconds: 60,
+      },
+    });
+    expect(screen.getByTestId('gatekeeper-card-agent-consent')).toHaveAttribute(
+      'data-ambient-state',
+      'agent-lease'
+    );
+    expect(screen.getByTestId('intent-risk-badge')).toHaveAttribute('data-risk-level', 'low');
+    expect(screen.getByTestId('intent-risk-badge')).toHaveTextContent('Low risk');
+    expect(screen.getByTestId('intent-signal-read_only')).toHaveTextContent('Read only');
+    expect(screen.queryByTestId('intent-advisory-note')).not.toBeInTheDocument();
+
+    // Even for low risk, Deny remains focused and approvals stay disabled during arming window
+    await act(async () => {
+      vi.advanceTimersByTime(30);
+    });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Deny' }));
+    expect(screen.getByRole('button', { name: 'Approve Once' })).toBeDisabled();
+
+    // Medium-risk summary renders Medium risk badge
+    await emit({
+      id: 'agent-intent-med',
+      mode: 'agent-consent',
+      intentSummary: {
+        summary: 'agent-cli wants to send data to api.openai.com (POST).',
+        riskLevel: 'medium',
+        signals: ['mutating_method', 'large_encoded_body'],
+      },
+      payload: {
+        targetHandle: 'void://work/openai-key',
+        allowedHosts: ['api.openai.com'],
+        injectMode: 'http_header',
+        requestedTtlSeconds: 60,
+      },
+    });
+    expect(screen.getByTestId('intent-risk-badge')).toHaveAttribute('data-risk-level', 'medium');
+    expect(screen.getByTestId('intent-risk-badge')).toHaveTextContent('Medium risk');
+    expect(screen.getByTestId('intent-signal-large_encoded_body')).toHaveTextContent(
+      'Large encoded body'
+    );
+  });
 });

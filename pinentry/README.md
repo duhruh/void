@@ -1,11 +1,15 @@
 <p align="center">
-  <img src="../src/assets/light.svg" alt="Void Pinentry Logo" width="112" height="112">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../src/assets/lockup-integrated-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../src/assets/lockup-integrated-light.svg">
+    <img src="../src/assets/lockup-integrated-light.svg" alt="Void" width="200">
+  </picture>
 </p>
 
 <h1 align="center">Void Pinentry (<code>pinentry-void</code>)</h1>
 
 <p align="center">
-  <strong>A secure, zero-dependency Go Assuan pinentry shim that brings elegant passphrase prompts to <code>gopass</code>, <code>git</code>, and GnuPG.</strong>
+  <strong>Zero-dependency Go Assuan bridge connecting <code>gpg</code>, <code>git</code>, and legacy <code>gopass</code> stores to Void Gatekeeper's screen-capture-protected prompt UI.</strong>
 </p>
 
 <p align="center">

@@ -66,11 +66,11 @@ async function convert() {
   const assetsDir = path.resolve(__dirname, '../src/assets');
   const docsDir = path.resolve(__dirname, '../docs');
   const docsAssetsDir = path.join(docsDir, 'assets');
-  if (!fs.existsSync(assetsDir)) {
-    fs.mkdirSync(assetsDir, { recursive: true });
-  }
-  if (!fs.existsSync(docsAssetsDir)) {
-    fs.mkdirSync(docsAssetsDir, { recursive: true });
+  const extIconsDir = path.resolve(__dirname, '../extensions/void-origin-bridge/icons');
+  for (const dir of [assetsDir, docsAssetsDir, extIconsDir]) {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
   }
 
   const svgs = {};
@@ -176,7 +176,12 @@ ${darkInner}
   }
 
   if (svgs.dark) {
-    // Generate multi-size docs/favicon.ico (16x16 and 32x32)
+    // Sync docs/assets/logo.svg with Silver Core Mist dark mark (replaces legacy v1 padlock SVG)
+    const docsLogoPath = path.join(docsAssetsDir, 'logo.svg');
+    fs.writeFileSync(docsLogoPath, svgs.dark, 'utf8');
+    console.log(`Generated ${docsLogoPath}`);
+
+    // Load dark SVG once for all multi-resolution raster exports
     await page.setContent(`
       <!DOCTYPE html>
       <html>
@@ -192,18 +197,40 @@ ${darkInner}
       </html>
     `);
 
-    const icoEntries = [];
-    for (const size of [16, 32]) {
+    const renderedPngs = new Map();
+    for (const size of [16, 24, 32, 48, 64, 128, 256]) {
       await page.setViewportSize({ width: size, height: size });
       const png = await page.screenshot({
         omitBackground: true,
         type: 'png'
       });
-      icoEntries.push({ size, png });
+      renderedPngs.set(size, png);
     }
+
+    // Generate multi-resolution Windows app/installer/taskbar icon (src/assets/icon.ico)
+    const appIcoEntries = [16, 24, 32, 48, 64, 128, 256].map((size) => ({
+      size,
+      png: renderedPngs.get(size)
+    }));
+    const appIcoPath = path.join(assetsDir, 'icon.ico');
+    fs.writeFileSync(appIcoPath, createIco(appIcoEntries));
+    console.log(`Generated ${appIcoPath}`);
+
+    // Generate multi-size docs/favicon.ico (16x16, 32x32, and 48x48)
+    const faviconIcoEntries = [16, 32, 48].map((size) => ({
+      size,
+      png: renderedPngs.get(size)
+    }));
     const faviconIcoPath = path.join(docsDir, 'favicon.ico');
-    fs.writeFileSync(faviconIcoPath, createIco(icoEntries));
+    fs.writeFileSync(faviconIcoPath, createIco(faviconIcoEntries));
     console.log(`Generated ${faviconIcoPath}`);
+
+    // Generate browser extension icons (extensions/void-origin-bridge/icons/)
+    for (const size of [16, 32, 48, 128]) {
+      const extIconPath = path.join(extIconsDir, `icon-${size}.png`);
+      fs.writeFileSync(extIconPath, renderedPngs.get(size));
+      console.log(`Generated ${extIconPath}`);
+    }
 
     // Generate 180x180 opaque Apple Touch Icon
     await page.setViewportSize({ width: 180, height: 180 });

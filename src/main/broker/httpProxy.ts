@@ -1,5 +1,12 @@
 import * as http from 'http';
 import * as https from 'https';
+import {
+  analyzeIntentDeterministically,
+  inspectBrokerPayload,
+  sanitizeAdvisoryIntentSummary,
+  type IntentAnalysisInput,
+} from '../core/ai/intentAnalyzer';
+import type { BrokerIntentSummary } from '../core/ai/types';
 import type { CallerAttribution, GatekeeperPromptResponse } from '../gatekeeper/types';
 import {
   defaultCreateScrubber,
@@ -70,6 +77,8 @@ export interface BrokerConsentRequest {
   requireTouch: boolean;
   method: string;
   url: string;
+  /** Strictly advisory intent summary; never auto-approves or relaxes BrokerPolicy. */
+  intentSummary?: BrokerIntentSummary;
 }
 
 export interface BrokerHttpProxyDeps {
@@ -107,6 +116,11 @@ export interface BrokerHttpProxyDeps {
   isHostAllowed?: (hostname: string, allowedHosts: string[]) => boolean;
   createScrubber?: (secrets: string[]) => SecretScrubberLike;
   normalizeHeaderTemplate?: (template?: string) => { name: string; valueTemplate: string };
+
+  // Optional RFC 0002 M10 advisory intent analyzer (never skips consent or widens policy)
+  analyzeIntent?: (
+    input: IntentAnalysisInput
+  ) => Promise<BrokerIntentSummary | undefined> | BrokerIntentSummary | undefined;
 
   // Safety / transport options
   allowInsecureLoopbackForDev?: boolean;
@@ -549,6 +563,45 @@ export async function executeBrokeredHttpRequest(
     const maxLease = Math.min(Math.max(Math.floor(policy.max_lease_seconds || 0), 0), MAX_LEASE_TTL_SECONDS);
     const requestedTtlSeconds = policy.require_touch ? 0 : maxLease;
 
+    // Build advisory intent summary WITHOUT decrypting the secret.
+    const intentInput: IntentAnalysisInput = {
+      targetHandle: parsedHandle.canonical,
+      method,
+      url: sanitizeUrlForLog(initialUrl),
+      destinationHost,
+      allowedHosts: [...policy.allowed_hosts],
+      injectMode: policy.inject_mode,
+      headers: callerHeaderCheck.headers,
+      body: request.body,
+      caller,
+      requestedTtlSeconds,
+      requireTouch: Boolean(policy.require_touch),
+      currentPolicy: {
+        brokerable: policy.brokerable,
+        allow_raw_read: policy.allow_raw_read,
+        require_touch: policy.require_touch,
+        max_lease_seconds: policy.max_lease_seconds,
+        allowed_hosts: [...policy.allowed_hosts],
+      },
+    };
+    const baselineIntent = analyzeIntentDeterministically(intentInput);
+    let intentSummary: BrokerIntentSummary = baselineIntent;
+    if (deps.analyzeIntent) {
+      try {
+        const candidate = await deps.analyzeIntent(intentInput);
+        if (candidate) {
+          intentSummary = sanitizeAdvisoryIntentSummary(
+            candidate,
+            baselineIntent,
+            intentInput.currentPolicy
+          );
+        }
+      } catch {
+        // Advisory AI failures must never block or bypass Gatekeeper consent.
+        intentSummary = baselineIntent;
+      }
+    }
+
     let consent: GatekeeperPromptResponse;
     try {
       consent = await deps.requestConsent({
@@ -561,6 +614,7 @@ export async function executeBrokeredHttpRequest(
         requireTouch: Boolean(policy.require_touch),
         method,
         url: sanitizeUrlForLog(initialUrl),
+        intentSummary,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Consent prompt failed.';
@@ -886,7 +940,37 @@ export async function executeBrokeredHttpRequest(
         continue;
       }
 
-      // 8. Scrub ALL response headers, statusText, and response body
+      // 8. Inspect caller request + raw response for prompt injection & obfuscated exfiltration
+      //    (never inspects broker-injected auth headers to avoid false positives; never stores secret text).
+      const payloadInspection = inspectBrokerPayload({
+        url: request.url,
+        headers: callerHeaderCheck.headers,
+        body: request.body,
+        responseHeaders: exchange.headers,
+        responseBody: exchange.body,
+        activeSecrets: [secretText],
+      });
+      const securitySignals = payloadInspection.signals;
+      const responseIntentSummary =
+        securitySignals.length > 0
+          ? analyzeIntentDeterministically({
+              targetHandle: parsedHandle.canonical,
+              method: currentMethod,
+              url: sanitizeUrlForLog(currentUrl),
+              destinationHost: currentHost,
+              allowedHosts: [...policy.allowed_hosts],
+              injectMode: policy.inject_mode,
+              headers: callerHeaderCheck.headers,
+              body: request.body,
+              responseHeaders: exchange.headers,
+              responseBody: exchange.body,
+              caller,
+              activeSecrets: [secretText],
+              requireTouch: Boolean(policy.require_touch),
+            })
+          : undefined;
+
+      // 8b. Scrub ALL response headers, statusText, and response body
       const scrubbedHeaders = scrubber.scrubHeaders(exchange.headers);
       const scrubbedBody = scrubber.scrubString(exchange.body);
       const scrubbedStatusText = scrubber.scrubString(exchange.statusMessage);
@@ -907,6 +991,9 @@ export async function executeBrokeredHttpRequest(
           touchVerified,
           scrubbedCount,
           redirectCount,
+          ...(securitySignals.length > 0
+            ? { securitySignals: securitySignals.join(',') }
+            : {}),
         },
       });
 
@@ -918,6 +1005,8 @@ export async function executeBrokeredHttpRequest(
         body: scrubbedBody.text,
         scrubbedCount,
         destinationHost: currentHost,
+        ...(securitySignals.length > 0 ? { securitySignals } : {}),
+        ...(responseIntentSummary ? { intentSummary: responseIntentSummary } : {}),
       };
     }
   } catch (err) {
