@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Void" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#08070D</item>
+        <item name="android:statusBarColor">#08070D</item>
+        <item name="android:navigationBarColor">#08070D</item>
+        <item name="android:windowSplashScreenBackground">#08070D</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#08070D</item>
+    </style>
+</resources>

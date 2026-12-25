@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 
 /**
  * Purges volatile decrypted secret caches, derived `fido2-hmac` identity buffers,
@@ -21,7 +22,12 @@ class ScreenLockReceiver(
 
     fun register(context: Context) {
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
-        context.registerReceiver(this, filter)
+        ContextCompat.registerReceiver(
+            context,
+            this,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     fun unregister(context: Context) {

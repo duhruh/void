@@ -221,7 +221,7 @@ fun NfcGatekeeperSheetContent(
                     onClick = { request.onConfirm(manualPin.ifBlank { null }) },
                     modifier = Modifier.weight(1f).height(46.dp),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore),
+                    colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
                 ) {
                     Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))

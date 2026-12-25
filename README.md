@@ -47,6 +47,7 @@ Void supports **Void Native PQ** vaults (`jj`/`git` synced with zero filename le
   - **Pane 2**: Searchable list of secrets in the active folder with full in-app secret and directory rename/move (`F2`, Move button, context menus, multi-select bulk move, and drag-and-drop onto folders across Void Native, Age+Git, and `gopass` vaults).
   - **Pane 3**: Rich inspector and editor supporting dynamic key-value metadata fields, Markdown-rendered secure notes, password strength visualization, live TOTP codes, and binary/PDF attachments.
 - **🛡️ Guided YubiKey + Post-Quantum Migration & `gopass` Compatibility**: Seamlessly mount existing `gopass` / OpenPGP stores side by side or migrate them at your own pace to native `age` / hybrid post-quantum `age1tagpq1...` vaults with in-app YubiKey provisioning and C2SP `identity-v1` plugin decryption via Void Gatekeeper.
+- **📱 Void for Android (YubiKey NFC, `age` & `gopass`)**: Native Kotlin + Jetpack Compose Material 3 companion powered by the shared Rust `void-core` engine. Supports post-quantum `age` (`age1pq1...`), `age-plugin-yubikey` (PIV), `age-plugin-fido2-hmac` (FIDO2), legacy `gopass`/OpenPGP smartcard APDUs over NFC & USB-C, 4-layer `BIOMETRIC_STRONG` security with `StrongBox` fallback, one-tap GitHub Deploy Key onboarding (OAuth Device Flow, token immediately zeroized), Android 11+ inline Autofill, Quick Settings Tiles, and Void Drop mobile. See **[Void for Android](docs/android.html)** and **[Android Docs](docs/android-docs.html)**.
 - **🔄 Atomic Delta Updates & Animated Splash**: Powered by **Velopack** for atomic in-place updates and binary delta patches directly from GitHub Releases (no duplicate installs), paired with an animated startup splash screen showing live download progress.
 - **⚡ Fully Custom Shortcuts & Screen-Capture Protection**: Record custom hotkeys under **File > Settings**, enforce OS-level content protection on secret and passphrase windows, and switch smoothly between Obsidian Dark, Light, and System themes.
 
@@ -242,6 +243,12 @@ npm run test
 # Run Go pinentry tests
 cd pinentry && go test -v ./...
 
+# Run Rust void-core unit tests
+cd core && cargo test --lib
+
+# Run Android unit tests & assemble debug APK
+cd android && ./gradlew testDebugUnitTest assembleDebug
+
 # Run Playwright end-to-end tests
 npm run test:e2e
 
@@ -254,6 +261,9 @@ node scripts/capture-screenshots.js
 ## 📚 Documentation
 
 - **[Void Documentation Site](docs/docs.html)** — Multi-page guides covering Void Native PQ vaults, Intent Bar, Privacy Firewall, Agent Broker, and Void Drop.
+- **[Void for Android](docs/android.html)** — Dedicated Void Android marketing page with real screenshots, YubiKey NFC triple-applet overview, and Obtainium APK downloads.
+- **[Void for Android Documentation](docs/android-docs.html)** — Setup, YubiKey NFC (PIV, FIDO2, OpenPGP), GitHub Deploy Key onboarding, 4-layer biometrics, Autofill, and build-from-source guide.
+- **[RFC 0003: Void Android Architecture](rfcs/0003-void-android.md)** — Shared Rust `void-core`, UniFFI boundary, triple-applet hardware transport, and Obsidian MD3 design specification.
 - **[Void Native Vault Format (`void-native` v1)](docs/void-native-format.md)** — Post-quantum `age` format specification, opaque UUID layout, three-way merge semantics, and independent CLI recovery.
 - **[Agent Credential Broker (`void-run` & `void-mcp`)](docs/agent-broker.md)** — Setup and security guide for opaque `void://` handles, scoped HTTP proxy, subprocess runner, and MCP integration.
 - **[Void Origin Bridge (Browser Extension)](extensions/void-origin-bridge/README.md)** — Opt-in origin-only MV3 companion for Void's Outbound Privacy Firewall.

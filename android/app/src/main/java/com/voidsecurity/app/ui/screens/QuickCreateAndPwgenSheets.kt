@@ -205,7 +205,7 @@ fun QuickCreateSheetContent(
                 enabled = previewPath.isNotEmpty() && password.isNotEmpty(),
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore),
+                colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
             ) {
                 Text("Save & Sync")
             }
@@ -310,7 +310,7 @@ fun PwgenSheetContent(
             onClick = { onCopy(value); onDismiss() },
             modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore),
+            colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
         ) {
             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
