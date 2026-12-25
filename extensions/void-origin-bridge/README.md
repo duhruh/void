@@ -1,6 +1,20 @@
-# Void Origin Bridge (Optional MV3 Companion)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../src/assets/lockup-integrated-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../../src/assets/lockup-integrated-light.svg">
+    <img src="../../src/assets/lockup-integrated-light.svg" alt="Void" width="180">
+  </picture>
+</p>
 
-Minimal, opt-in browser extension that lets **Void Desktop's Privacy Firewall** detect exact domain mismatches when pasting secrets (for example, warning when a `github.com` token is about to be pasted into `chatgpt.com`).
+<h1 align="center">Void Origin Bridge</h1>
+
+<p align="center">
+  <strong>Minimal, opt-in MV3 companion for Void's Outbound Privacy Firewall — reports only the active tab origin over local native messaging.</strong>
+</p>
+
+---
+
+**Void Origin Bridge** lets [Void Desktop](../../README.md)'s local-first **Privacy Firewall** detect exact domain mismatches before a secret leaves your clipboard (for example, warning when a `github.com` token is about to be pasted into `chatgpt.com`).
 
 ## Privacy Guarantees
 

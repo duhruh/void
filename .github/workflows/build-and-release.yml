@@ -468,12 +468,18 @@ jobs:
               --channel "osx-x64" \
               --outputDir Releases
           else
+            if [[ "${{ matrix.vpk_os }}" == "win" ]]; then
+              VPK_ICON="src/assets/icon.ico"
+            else
+              VPK_ICON="src/assets/dark_512.png"
+            fi
             vpk "[${{ matrix.vpk_os }}]" pack \
               --packId Void \
               --packTitle Void \
               --packVersion "${{ steps.version.outputs.version }}" \
               --packDir "${{ matrix.pack_dir }}" \
               --mainExe "${{ matrix.main_exe }}" \
+              --icon "$VPK_ICON" \
               --channel "${{ matrix.channel }}" \
               --outputDir Releases
           fi

@@ -1262,9 +1262,11 @@ if (!isPinentryOnly && process.env.E2E_TEST !== 'true' && process.env.VITEST !==
 
 function getAppIconPath(mode: string, type: 'tray' | 'window'): string {
   const isDark = mode === 'dark' || (mode === 'system' && nativeTheme.shouldUseDarkColors);
-  const sizeSuffix = type === 'tray' ? '_16.png' : '_256.png';
-  const iconName = `${isDark ? 'dark' : 'light'}${sizeSuffix}`;
-  
+  const iconName =
+    process.platform === 'win32' && type === 'window'
+      ? 'icon.ico'
+      : `${isDark ? 'dark' : 'light'}${type === 'tray' ? '_16.png' : '_256.png'}`;
+
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'assets', iconName);
   } else {
@@ -1279,20 +1281,23 @@ function updateAppIcons() {
   if (tray) {
     tray.setImage(nativeImage.createFromPath(trayIconPath));
   }
-  if (dashboardWindow) {
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     dashboardWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (quickAccessWindow) {
+  if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
     quickAccessWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (quickCreateWindow) {
+  if (quickCreateWindow && !quickCreateWindow.isDestroyed()) {
     quickCreateWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (pwgenWindow) {
+  if (pwgenWindow && !pwgenWindow.isDestroyed()) {
     pwgenWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
-  if (pinentryWindow) {
+  if (pinentryWindow && !pinentryWindow.isDestroyed()) {
     pinentryWindow.setIcon(nativeImage.createFromPath(winIconPath));
+  }
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.setIcon(nativeImage.createFromPath(winIconPath));
   }
 }
 
@@ -1359,10 +1364,6 @@ function checkDevServer(): Promise<boolean> {
     request.end();
   });
 }
-
-// A simple base64-encoded 16x16 PNG key icon for the tray
-const TRAY_ICON_BASE64 = 
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAP0lEQVR42mNkoBAwUqifAWwgZGBg+M9AIWAcNYCBYdQABoZRABgGIIXRgEUBowEwDAwGwCgwGACjwGAAjAJCBgYAH98ED3gLqioAAAAASUVORK5CYII=';
 
 function createTray() {
   const iconPath = getAppIconPath(currentConfig.theme.mode, 'tray');

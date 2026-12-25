@@ -1,11 +1,9 @@
-# Void v3 Site & Docs Previews (Staged)
+# Void v3 Site & Docs (Promoted Live)
 
-This directory holds early preview builds for the upcoming Void v3 marketing site and multi-page documentation experience proposed in [RFC 0002](../../rfcs/0002-ai-native-void.md):
+These Void v3 marketing site, multi-page documentation, and motion showcase files have now been **promoted live** to the root of `docs/`:
 
-- `index.html`: Spacious 6-act interactive marketing preview featuring the Obsidian & Spectral Light palette, Silver Core Mist mark, and giant rotating horizon exit.
-- `docs.html`: Multi-page human-first documentation preview with 8 routed guide pages, deep-linkable section anchors, search modal (`Ctrl+K`), OS install tabs, and Dark/Light toggle.
-- `motion.html`: Consolidated Void Singularity Motion Library showcase preserving all 7 approved animation primitives, speed presets, SVG copy actions, and exportable JSON design tokens.
+- `index.html` → live at [`docs/index.html`](../index.html)
+- `docs.html` → live at [`docs/docs.html`](../docs.html)
+- `motion.html` → live at [`docs/motion.html`](../motion.html)
 
-## Why These Are Not Default Yet
-
-The live default site remains at `docs/index.html` (and `docs/drop.html`). These files are staged under `docs/v3/` with `noindex, nofollow` so we can preserve and iterate on them in version control without changing the public default until both RFC 0001 and RFC 0002 land with final v3 UI screenshots and brand assets.
+See the live site entry points in `docs/` (including [`docs/drop.html`](../drop.html) for Void Drop). These copies remain under `docs/v3/` as the original RFC 0002 staging snapshot.
