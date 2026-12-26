@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -62,6 +63,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.voidsecurity.app.ui.theme.LocalVoidTokens
 import com.voidsecurity.app.ui.theme.VoidColors
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -96,7 +98,11 @@ fun QrScannerOverlay(
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+            runCatching {
+                permissionLauncher.launch(Manifest.permission.CAMERA)
+            }.onFailure { err ->
+                cameraError = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+            }
         }
     }
 
@@ -106,73 +112,130 @@ fun QrScannerOverlay(
             .background(Color(0xFF08070D)),
     ) {
         if (hasCameraPermission && cameraError == null) {
-            val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-            val reader = remember {
-                MultiFormatReader().apply {
-                    setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
-                }
+            val previewView = remember(context) {
+                runCatching {
+                    PreviewView(context).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                    }
+                }.getOrNull()
             }
 
-            DisposableEffect(Unit) {
-                onDispose {
-                    activeCamera = null
-                    analysisExecutor.shutdown()
+            if (previewView == null) {
+                LaunchedEffect(Unit) {
+                    cameraError = "Unable to initialize camera view."
                 }
-            }
+            } else {
+                val reader = remember {
+                    MultiFormatReader().apply {
+                        setHints(
+                            mapOf(
+                                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                                DecodeHintType.TRY_HARDER to true,
+                            ),
+                        )
+                    }
+                }
 
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { viewCtx ->
-                    val previewView = PreviewView(viewCtx)
-                    val cameraProviderFuture = ProcessCameraProvider.getInstance(viewCtx)
-                    cameraProviderFuture.addListener(
-                        {
-                            runCatching {
-                                val provider = cameraProviderFuture.get()
-                                val preview = Preview.Builder().build().also {
-                                    it.surfaceProvider = previewView.surfaceProvider
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { previewView },
+                )
+
+                DisposableEffect(previewView, lifecycleOwner) {
+                    val disposed = AtomicBoolean(false)
+                    val analysisExecutor = Executors.newSingleThreadExecutor()
+                    var boundProvider: ProcessCameraProvider? = null
+                    var boundAnalysis: ImageAnalysis? = null
+
+                    val futureResult = runCatching { ProcessCameraProvider.getInstance(context) }
+                    futureResult.onFailure { err ->
+                        if (!disposed.get()) {
+                            cameraError = err.message?.takeIf { it.isNotBlank() }
+                                ?: "Unable to start camera preview (${err::class.java.simpleName})."
+                        }
+                    }.onSuccess { cameraProviderFuture ->
+                        cameraProviderFuture.addListener(
+                            {
+                                if (disposed.get() || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.INITIALIZED)) {
+                                    return@addListener
                                 }
-                                val analysis = ImageAnalysis.Builder()
-                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                    .build()
-                                analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                                    try {
-                                        val decoded = decodeQrFrame(imageProxy, reader)
-                                        if (decoded != null && scanDelivered.compareAndSet(false, true)) {
-                                            previewView.post { onQrScanned(decoded) }
+                                runCatching {
+                                    val provider = cameraProviderFuture.get()
+                                    val selector = when {
+                                        provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                                        provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                                        else -> throw IllegalStateException("No camera found on this device.")
+                                    }
+                                    val preview = Preview.Builder().build().also {
+                                        it.surfaceProvider = previewView.surfaceProvider
+                                    }
+                                    val analysis = ImageAnalysis.Builder()
+                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                                        .build()
+                                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        try {
+                                            if (!disposed.get() && !scanDelivered.get()) {
+                                                val decoded = decodeQrFrame(imageProxy, reader)
+                                                if (decoded != null && scanDelivered.compareAndSet(false, true)) {
+                                                    previewView.post {
+                                                        if (!disposed.get()) {
+                                                            onQrScanned(decoded)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } catch (_: Throwable) {
+                                            // Never crash the app from a single camera frame or decoder error.
+                                        } finally {
+                                            runCatching { imageProxy.close() }
                                         }
-                                    } finally {
-                                        imageProxy.close()
+                                    }
+                                    provider.unbindAll()
+                                    val camera = provider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        selector,
+                                        preview,
+                                        analysis,
+                                    )
+                                    boundProvider = provider
+                                    boundAnalysis = analysis
+                                    activeCamera = camera
+                                }.onFailure { err ->
+                                    if (!disposed.get()) {
+                                        cameraError = err.message?.takeIf { it.isNotBlank() }
+                                            ?: "Unable to start camera preview (${err::class.java.simpleName})."
                                     }
                                 }
-                                provider.unbindAll()
-                                activeCamera = provider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    analysis,
-                                )
-                            }.onFailure { err ->
-                                cameraError = err.message ?: "Unable to start camera preview."
-                            }
-                        },
-                        ContextCompat.getMainExecutor(viewCtx),
-                    )
-                    previewView
-                },
-            )
+                            },
+                            ContextCompat.getMainExecutor(context),
+                        )
+                    }
 
-            // Viewfinder reticle
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
+                    onDispose {
+                        disposed.set(true)
+                        runCatching { boundAnalysis?.clearAnalyzer() }
+                        runCatching { boundProvider?.unbindAll() }
+                        boundAnalysis = null
+                        boundProvider = null
+                        activeCamera = null
+                        runCatching { analysisExecutor.shutdownNow() }
+                    }
+                }
+
+                // Viewfinder reticle
                 Box(
-                    modifier = Modifier
-                        .size(250.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .border(2.dp, VoidColors.CyanHorizon.copy(alpha = 0.85f), RoundedCornerShape(28.dp)),
-                )
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(250.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .border(2.dp, VoidColors.CyanHorizon.copy(alpha = 0.85f), RoundedCornerShape(28.dp)),
+                    )
+                }
             }
         } else {
             Box(
@@ -220,7 +283,13 @@ fun QrScannerOverlay(
                         }
                         if (cameraError == null) {
                             Button(
-                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                onClick = {
+                                    runCatching {
+                                        permissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }.onFailure { err ->
+                                        cameraError = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+                                    }
+                                },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -265,7 +334,7 @@ fun QrScannerOverlay(
                     onClick = {
                         val next = !torchEnabled
                         torchEnabled = next
-                        activeCamera?.cameraControl?.enableTorch(next)
+                        runCatching { activeCamera?.cameraControl?.enableTorch(next) }
                     },
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -296,27 +365,84 @@ fun QrScannerOverlay(
     }
 }
 
-private fun decodeQrFrame(imageProxy: ImageProxy, reader: MultiFormatReader): String? {
-    val plane = imageProxy.planes.firstOrNull() ?: return null
-    val buffer = plane.buffer
-    val data = ByteArray(buffer.remaining())
-    buffer.get(data)
-    val source = PlanarYUVLuminanceSource(
-        data,
-        plane.rowStride,
-        imageProxy.height,
-        0,
-        0,
-        imageProxy.width.coerceAtMost(plane.rowStride),
-        imageProxy.height,
-        false,
-    )
+internal fun extractYPlaneLuminance(
+    buffer: ByteBuffer,
+    width: Int,
+    height: Int,
+    rowStride: Int,
+    pixelStride: Int,
+): ByteArray? {
+    if (width <= 0 || height <= 0 || rowStride < width || pixelStride <= 0) return null
+    val src = buffer.duplicate()
+    src.rewind()
+    val limit = src.remaining()
+    val out = ByteArray(width * height)
+    if (pixelStride == 1 && rowStride == width) {
+        if (limit < out.size) return null
+        src.get(out, 0, out.size)
+        return out
+    }
+    val lastRowStart = (height - 1).toLong() * rowStride.toLong()
+    val lastRowEnd = lastRowStart + (width - 1).toLong() * pixelStride.toLong() + 1L
+    if (lastRowEnd > limit.toLong()) return null
+
+    if (pixelStride == 1) {
+        for (y in 0 until height) {
+            src.position(y * rowStride)
+            src.get(out, y * width, width)
+        }
+    } else {
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            val dstRowOffset = y * width
+            for (x in 0 until width) {
+                out[dstRowOffset + x] = src.get(rowOffset + x * pixelStride)
+            }
+        }
+    }
+    return out
+}
+
+internal fun decodeQrLuminance(
+    luminance: ByteArray,
+    width: Int,
+    height: Int,
+    reader: MultiFormatReader,
+): String? {
+    if (width <= 0 || height <= 0 || luminance.size < width * height) return null
     return try {
-        val result = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-        result.text
-    } catch (_: Exception) {
+        val source = PlanarYUVLuminanceSource(
+            luminance,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
+            false,
+        )
+        reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+    } catch (_: Throwable) {
         null
     } finally {
-        reader.reset()
+        runCatching { reader.reset() }
+    }
+}
+
+private fun decodeQrFrame(imageProxy: ImageProxy, reader: MultiFormatReader): String? {
+    return try {
+        val plane = imageProxy.planes.firstOrNull() ?: return null
+        val width = imageProxy.width
+        val height = imageProxy.height
+        val luminance = extractYPlaneLuminance(
+            buffer = plane.buffer,
+            width = width,
+            height = height,
+            rowStride = plane.rowStride,
+            pixelStride = plane.pixelStride,
+        ) ?: return null
+        decodeQrLuminance(luminance, width, height, reader)
+    } catch (_: Throwable) {
+        null
     }
 }
