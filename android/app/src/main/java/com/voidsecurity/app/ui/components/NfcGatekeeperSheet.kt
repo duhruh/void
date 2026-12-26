@@ -132,8 +132,12 @@ fun NfcGatekeeperSheetContent(
 
         Spacer(Modifier.height(16.dp))
         VoidAnimatedLogo(
-            size = if (request.isListeningForYubiKey) 88.dp else 64.dp,
-            pulseActive = request.isListeningForYubiKey,
+            size = if (request.isListeningForYubiKey || request.isDecrypting) 92.dp else 64.dp,
+            variant = when {
+                request.isDecrypting -> VoidSingularityVariant.GRAVITATIONAL_PULL
+                request.isListeningForYubiKey -> VoidSingularityVariant.SINGULARITY_PULSE
+                else -> VoidSingularityVariant.AURORA_TIDE
+            },
             accentOverride = when {
                 lockoutDanger || !request.errorText.isNullOrBlank() -> VoidColors.AlertRose
                 else -> null

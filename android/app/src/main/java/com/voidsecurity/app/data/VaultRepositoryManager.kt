@@ -754,25 +754,29 @@ class VaultRepositoryManager(
         }
     }
 
-    suspend fun decryptEntryWithYubiKey(
+    /**
+     * Executes YubiKey decryption synchronously on the caller's thread so NFC `IsoDep`
+     * operations run immediately on YubiKit's active discovery worker before the tag closes.
+     */
+    fun decryptEntryWithYubiKeyBlocking(
         vault: PersistedVaultConfig,
         entry: VaultEntryUi,
         device: YubiKeyDevice,
         transportManager: YubiKeyTransportManager,
         pin: ByteArray,
-    ): VaultDecryptResult = withContext(Dispatchers.IO) {
+    ): VaultDecryptResult {
         val ctFile = resolveEntryFile(vault, entry)
         if (!ctFile.exists()) {
             pin.fill(0)
-            return@withContext VaultDecryptResult.Failure("Ciphertext file not found on disk.")
+            return VaultDecryptResult.Failure("Ciphertext file not found on disk.")
         }
         val transport = AndroidHardwareTransport(device, transportManager)
-        return@withContext try {
+        return try {
             val ct = ctFile.readBytes()
             if (vault.kind == VaultKindUi.GOPASS_GPG) {
                 val publicKeys = loadVaultGpgPublicKeys(vault)
                 if (publicKeys.isEmpty()) {
-                    return@withContext VaultDecryptResult.Failure(
+                    return VaultDecryptResult.Failure(
                         "No OpenPGP public key imported for this vault. Open Settings to import your public key (.asc/.gpg) or fetch it from GitHub / keys.openpgp.org.",
                     )
                 }
@@ -800,11 +804,27 @@ class VaultRepositoryManager(
                 VaultDecryptResult.Success(parsed.secret, parsed.metadata, parsed.body, parsed.totpUri)
             }
         } catch (e: Exception) {
-            VaultDecryptResult.Failure(e.message ?: "Hardware decryption failed.")
+            VaultDecryptResult.Failure(cleanHardwareError(e))
         } finally {
             pin.fill(0)
             transport.closeOpenPgpSession()
         }
+    }
+
+    suspend fun decryptEntryWithYubiKey(
+        vault: PersistedVaultConfig,
+        entry: VaultEntryUi,
+        device: YubiKeyDevice,
+        transportManager: YubiKeyTransportManager,
+        pin: ByteArray,
+    ): VaultDecryptResult = withContext(Dispatchers.IO) {
+        decryptEntryWithYubiKeyBlocking(vault, entry, device, transportManager, pin)
+    }
+
+    private fun cleanHardwareError(e: Throwable): String {
+        val raw = e.message?.trim().orEmpty()
+        if (raw.isBlank()) return "Hardware decryption failed."
+        return raw.removePrefix("detail=").trim()
     }
 
     suspend fun syncVault(vault: PersistedVaultConfig): GitSyncOutcome = withContext(Dispatchers.IO) {

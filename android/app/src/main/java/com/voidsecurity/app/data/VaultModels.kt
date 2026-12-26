@@ -56,6 +56,7 @@ data class GatekeeperRequest(
     val biometricReady: Boolean,
     val hasCachedPin: Boolean = false,
     val isListeningForYubiKey: Boolean = false,
+    val isDecrypting: Boolean = false,
     val statusText: String? = null,
     val errorText: String? = null,
     val waitingForFido2Touch: Boolean = false,

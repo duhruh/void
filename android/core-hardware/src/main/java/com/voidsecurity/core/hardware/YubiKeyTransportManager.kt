@@ -56,7 +56,7 @@ class YubiKeyTransportManager(context: Context) {
         _statusMessage.value = "Waiting for YubiKey (NFC / USB-C)…"
         try {
             val nfcConfig = NfcConfiguration()
-                .timeout(10_000)
+                .timeout(15_000)
                 .skipNdefCheck(true)
             yubiKit.startNfcDiscovery(nfcConfig, activity) { device ->
                 _statusMessage.value = "YubiKey connected via NFC — hold steady…"
@@ -247,12 +247,75 @@ class YubiKeyTransportManager(context: Context) {
 
     /**
      * Transceive a raw ISO 7816-4 APDU against the OpenPGP applet (`gopass` `.gpg`).
+     * Automatically chains extended-length APDUs (such as RSA-4096 `PSO: DECIPHER`) into
+     * ISO 7816-4 short-APDU chunks if the phone's NFC controller lacks extended-length support.
      */
     fun openPgpTransceive(conn: SmartCardConnection, apdu: ByteArray): ByteArray {
         return try {
-            conn.sendAndReceive(apdu)
+            if (isExtendedLengthApdu(apdu) && !conn.isExtendedLengthApduSupported) {
+                val chunks = splitExtendedApduToChained(apdu)
+                var lastResp = byteArrayOf()
+                for ((idx, chunk) in chunks.withIndex()) {
+                    lastResp = conn.sendAndReceive(chunk)
+                    val isFinal = idx == chunks.lastIndex
+                    if (!isFinal && (lastResp.size < 2 || lastResp[lastResp.size - 2] != 0x90.toByte() || lastResp[lastResp.size - 1] != 0x00.toByte())) {
+                        return lastResp
+                    }
+                }
+                lastResp
+            } else {
+                conn.sendAndReceive(apdu)
+            }
         } catch (e: IOException) {
             throw IOException("NFC tag lost during OpenPGP command", e)
+        }
+    }
+
+    companion object {
+        private const val MAX_CHAINED_CHUNK_BYTES = 254
+
+        fun isExtendedLengthApdu(apdu: ByteArray): Boolean =
+            apdu.size > 261 && apdu.size >= 7 && apdu[4] == 0.toByte()
+
+        /**
+         * Splits an extended-length ISO 7816-4 Case 3/4 APDU (`CLA INS P1 P2 00 LcHi LcLo <data> [LeHi LeLo]`)
+         * into chained short APDUs (`CLA | 0x10` for intermediate chunks, original `CLA` + `Le=0x00` for final).
+         */
+        fun splitExtendedApduToChained(apdu: ByteArray): List<ByteArray> {
+            require(apdu.size >= 7 && apdu[4] == 0.toByte()) { "Not an extended-length APDU" }
+            val cla = apdu[0].toInt() and 0xFF
+            val ins = apdu[1]
+            val p1 = apdu[2]
+            val p2 = apdu[3]
+            val lc = ((apdu[5].toInt() and 0xFF) shl 8) or (apdu[6].toInt() and 0xFF)
+            require(apdu.size >= 7 + lc) { "Extended APDU shorter than Lc ($lc bytes)" }
+            val hasLe = apdu.size > 7 + lc
+            val data = apdu.copyOfRange(7, 7 + lc)
+
+            if (data.isEmpty()) return listOf(apdu)
+
+            val chunks = mutableListOf<ByteArray>()
+            var offset = 0
+            while (offset < data.size) {
+                val remaining = data.size - offset
+                val chunkLen = minOf(MAX_CHAINED_CHUNK_BYTES, remaining)
+                val isLast = offset + chunkLen >= data.size
+                val outCla = (if (isLast) cla else (cla or 0x10)).toByte()
+                val extraLe = if (isLast && hasLe) 1 else 0
+                val frame = ByteArray(5 + chunkLen + extraLe)
+                frame[0] = outCla
+                frame[1] = ins
+                frame[2] = p1
+                frame[3] = p2
+                frame[4] = chunkLen.toByte()
+                System.arraycopy(data, offset, frame, 5, chunkLen)
+                if (extraLe == 1) {
+                    frame[frame.lastIndex] = 0x00
+                }
+                chunks += frame
+                offset += chunkLen
+            }
+            return chunks
         }
     }
 

@@ -78,6 +78,7 @@ import com.voidsecurity.core.hardware.YubiKeyTransportManager
 import com.voidsecurity.core.sync.GitHubDeviceFlowClient
 import com.voidsecurity.core.sync.OpenSshKeyEncoder
 import com.yubico.yubikit.core.YubiKeyDevice
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -99,6 +100,7 @@ class MainActivity : FragmentActivity() {
     private val launchActionState = mutableStateOf<String?>(null)
     private val lastDiscoveryState = mutableStateOf<YubiKeyDiscoveryResult?>(null)
     private val pendingHardwareAction = mutableStateOf<((YubiKeyDevice, String) -> Unit)?>(null)
+    private val decryptInFlight = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -167,17 +169,34 @@ class MainActivity : FragmentActivity() {
                         pendingHardwareAction.value?.invoke(device, label)
                     }
                 },
-                onAwaitYubiKeyForDecrypt = { handler ->
+                onStartYubiKeyDecryptListening = { onDeviceSync ->
+                    decryptInFlight.set(false)
                     pendingHardwareAction.value = { device, _ ->
-                        pendingHardwareAction.value = null
-                        transportManager.stopListening(this@MainActivity)
-                        handler(device)
+                        // Run NFC IsoDep work SYNCHRONOUSLY on YubiKit's active worker thread
+                        // WITHOUT calling stopListening() first (disableReaderMode kills IsoDep!).
+                        if (decryptInFlight.compareAndSet(false, true)) {
+                            val finished = try {
+                                onDeviceSync(device)
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (finished) {
+                                runOnUiThread {
+                                    pendingHardwareAction.value = null
+                                    decryptInFlight.set(false)
+                                    transportManager.stopListening(this@MainActivity)
+                                }
+                            } else {
+                                decryptInFlight.set(false)
+                            }
+                        }
                     }
                     transportManager.startListening(this@MainActivity) { device, label ->
                         pendingHardwareAction.value?.invoke(device, label)
                     }
                 },
                 onStopYubiKeyListening = {
+                    decryptInFlight.set(false)
                     pendingHardwareAction.value = null
                     transportManager.stopListening(this@MainActivity)
                 },
@@ -249,7 +268,7 @@ private fun VoidRootApp(
     yubiKeyDiscovery: YubiKeyDiscoveryResult?,
     onClearDiscovery: () -> Unit,
     onStartYubiKeyDiscovery: ((YubiKeyDiscoveryResult) -> Unit) -> Unit,
-    onAwaitYubiKeyForDecrypt: ((YubiKeyDevice) -> Unit) -> Unit,
+    onStartYubiKeyDecryptListening: ((YubiKeyDevice) -> Boolean) -> Unit,
     onStopYubiKeyListening: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onToggleFlagSecure: (Boolean) -> Unit,
@@ -855,12 +874,13 @@ private fun VoidRootApp(
                                     fun startListeningForEntryDecrypt(pinBytes: ByteArray, retryError: String? = null) {
                                         gatekeeperRequest = gatekeeperRequest?.copy(
                                             isListeningForYubiKey = true,
+                                            isDecrypting = false,
                                             statusText = "NFC & USB-C listening — hold your YubiKey steady against the back of your phone.",
                                             errorText = retryError,
                                         )
-                                        onAwaitYubiKeyForDecrypt { device ->
-                                            scope.launch {
-                                                if (isDemoPreview || vault == null) {
+                                        onStartYubiKeyDecryptListening { device ->
+                                            if (isDemoPreview || vault == null) {
+                                                scope.launch(Dispatchers.Main.immediate) {
                                                     val pw = entry.secretPreview ?: "decrypted-in-ram"
                                                     secretCache.put(entry.id, pw)
                                                     decryptedPassword = pw
@@ -872,16 +892,22 @@ private fun VoidRootApp(
                                                     secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
                                                     gatekeeperRequest = null
                                                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                                    return@launch
                                                 }
+                                                return@onStartYubiKeyDecryptListening true
+                                            }
+                                            scope.launch(Dispatchers.Main.immediate) {
                                                 gatekeeperRequest = gatekeeperRequest?.copy(
                                                     isListeningForYubiKey = true,
+                                                    isDecrypting = true,
                                                     statusText = "YubiKey detected — decrypting, keep holding steady…",
                                                     errorText = null,
                                                 )
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                when (val dec = vaultRepo.decryptEntryWithYubiKey(vault, entry, device, transportManager, pinBytes.copyOf())) {
-                                                    is VaultDecryptResult.Success -> {
+                                            }
+                                            // Execute synchronously on YubiKit's active NFC worker thread while IsoDep is alive.
+                                            when (val dec = vaultRepo.decryptEntryWithYubiKeyBlocking(vault, entry, device, transportManager, pinBytes.copyOf())) {
+                                                is VaultDecryptResult.Success -> {
+                                                    scope.launch(Dispatchers.Main.immediate) {
                                                         secretCache.put(entry.id, dec.password)
                                                         decryptedPassword = dec.password
                                                         decryptedMetadata = dec.metadata
@@ -897,33 +923,50 @@ private fun VoidRootApp(
                                                         gatekeeperRequest = null
                                                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                                                     }
-                                                    is VaultDecryptResult.Failure -> {
-                                                        val msg = dec.message
-                                                        val isPinIssue = msg.contains("wrong pin", ignoreCase = true) ||
-                                                            msg.contains("lockout", ignoreCase = true) ||
-                                                            msg.contains("63c", ignoreCase = true)
-                                                        if (isPinIssue) {
+                                                    true
+                                                }
+                                                is VaultDecryptResult.Failure -> {
+                                                    val msg = dec.message
+                                                    val isPinIssue = msg.contains("wrong pin", ignoreCase = true) ||
+                                                        msg.contains("lockout", ignoreCase = true) ||
+                                                        msg.contains("63c", ignoreCase = true)
+                                                    if (isPinIssue) {
+                                                        scope.launch(Dispatchers.Main.immediate) {
                                                             keystore.wipeRamPinCache()
                                                             gatekeeperRequest = gatekeeperRequest?.copy(
                                                                 isListeningForYubiKey = false,
+                                                                isDecrypting = false,
                                                                 hasCachedPin = false,
                                                                 biometricReady = false,
                                                                 statusText = null,
                                                                 errorText = msg,
                                                             )
-                                                        } else {
-                                                            startListeningForEntryDecrypt(
-                                                                pinBytes = pinBytes,
-                                                                retryError = "$msg — hold steady and tap again.",
+                                                        }
+                                                        true
+                                                    } else {
+                                                        val alreadyPromptsRetry = msg.contains("retry", ignoreCase = true) ||
+                                                            msg.contains("hold steady", ignoreCase = true)
+                                                        val friendlyMsg = if (alreadyPromptsRetry) msg else "$msg — hold steady and tap again."
+                                                        scope.launch(Dispatchers.Main.immediate) {
+                                                            gatekeeperRequest = gatekeeperRequest?.copy(
+                                                                isListeningForYubiKey = true,
+                                                                isDecrypting = false,
+                                                                statusText = "NFC & USB-C still listening — tap again to retry.",
+                                                                errorText = friendlyMsg,
                                                             )
                                                         }
+                                                        false
                                                     }
-                                                    is VaultDecryptResult.NeedsYubiKey -> {
-                                                        startListeningForEntryDecrypt(
-                                                            pinBytes = pinBytes,
-                                                            retryError = dec.detail,
+                                                }
+                                                is VaultDecryptResult.NeedsYubiKey -> {
+                                                    scope.launch(Dispatchers.Main.immediate) {
+                                                        gatekeeperRequest = gatekeeperRequest?.copy(
+                                                            isListeningForYubiKey = true,
+                                                            isDecrypting = false,
+                                                            errorText = dec.detail,
                                                         )
                                                     }
+                                                    false
                                                 }
                                             }
                                         }

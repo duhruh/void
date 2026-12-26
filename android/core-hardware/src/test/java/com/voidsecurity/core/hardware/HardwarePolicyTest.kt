@@ -94,4 +94,36 @@ class HardwarePolicyTest {
         }.isFailure
         assertTrue("Expected non-9000 status word to throw", badSwThrown)
     }
+
+    @Test
+    fun splitExtendedApduToChainedSplitsRsa4096DecipherPayload() {
+        val payload = ByteArray(513) { i -> (i and 0xFF).toByte() }
+        val ext = ByteArray(7 + payload.size + 2)
+        ext[0] = 0x00
+        ext[1] = 0x2A
+        ext[2] = 0x80.toByte()
+        ext[3] = 0x86.toByte()
+        ext[4] = 0x00
+        ext[5] = ((payload.size shr 8) and 0xFF).toByte()
+        ext[6] = (payload.size and 0xFF).toByte()
+        System.arraycopy(payload, 0, ext, 7, payload.size)
+        ext[ext.size - 2] = 0x00
+        ext[ext.size - 1] = 0x00
+
+        assertTrue(YubiKeyTransportManager.isExtendedLengthApdu(ext))
+        val chunks = YubiKeyTransportManager.splitExtendedApduToChained(ext)
+        assertEquals(3, chunks.size)
+        assertEquals(0x10.toByte(), chunks[0][0])
+        assertEquals(0x10.toByte(), chunks[1][0])
+        assertEquals(0x00.toByte(), chunks[2][0])
+        assertEquals(0x00.toByte(), chunks[2].last())
+
+        val reassembled = chunks.flatMapIndexed { idx, frame ->
+            val len = frame[4].toInt() and 0xFF
+            val data = frame.copyOfRange(5, 5 + len).toList()
+            if (idx == chunks.lastIndex) assertEquals(5 + len + 1, frame.size) else assertEquals(5 + len, frame.size)
+            data
+        }.toByteArray()
+        assertTrue(payload.contentEquals(reassembled))
+    }
 }
