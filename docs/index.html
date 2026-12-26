@@ -327,15 +327,15 @@
         </p>
 
         <div class="mt-10 flex items-center gap-6">
-          <button
+          <a
             id="hero-dl"
-            type="button"
-            data-goto="5"
-            class="magnetic px-6 py-2.5 rounded-full text-sm font-medium cursor-pointer"
+            href="https://github.com/duhruh/void/releases/latest/download/Void-win-Setup.exe"
+            download
+            class="magnetic px-6 py-2.5 rounded-full text-sm font-medium"
             style="background: var(--cta-bg); color: var(--cta-fg);"
           >
-            Download Void
-          </button>
+            Download for Windows
+          </a>
           <button type="button" data-goto="1" class="text-sm quiet-link cursor-pointer">Explore →</button>
         </div>
 
@@ -554,23 +554,24 @@
 
           <a
             id="final-dl"
-            href="https://github.com/duhruh/void/releases/latest"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="https://github.com/duhruh/void/releases/latest/download/Void-win-Setup.exe"
+            download
             class="magnetic mt-9 px-8 py-3 rounded-full text-sm font-medium"
             style="background: var(--cta-bg); color: var(--cta-fg);"
           >
             Download for Windows
           </a>
 
-          <div class="mt-6 flex items-center gap-4 text-xs" style="color: var(--text-soft);">
-            <button type="button" data-os="mac" class="os-pick hover:opacity-100 opacity-70 cursor-pointer">macOS</button>
+          <div class="mt-6 flex flex-wrap justify-center items-center gap-x-4 gap-y-2 text-xs" style="color: var(--text-soft);">
+            <a href="https://github.com/duhruh/void/releases/latest/download/Void-osx-arm64-Setup.pkg" download data-os="mac-arm64" class="os-pick hover:opacity-100 opacity-70">macOS (Apple Silicon)</a>
             <span style="color: var(--text-faint);">·</span>
-            <button type="button" data-os="win" class="os-pick hover:opacity-100 opacity-70 cursor-pointer">Windows</button>
+            <a href="https://github.com/duhruh/void/releases/latest/download/Void-osx-x64-Setup.pkg" download data-os="mac-x64" class="os-pick hover:opacity-100 opacity-70">macOS (Intel)</a>
             <span style="color: var(--text-faint);">·</span>
-            <button type="button" data-os="linux" class="os-pick hover:opacity-100 opacity-70 cursor-pointer">Linux</button>
+            <a href="https://github.com/duhruh/void/releases/latest/download/Void-win-Setup.exe" download data-os="win" class="os-pick hover:opacity-100 opacity-70">Windows</a>
             <span style="color: var(--text-faint);">·</span>
-            <a href="./android.html" class="hover:opacity-100 opacity-70">Android ↗</a>
+            <a href="https://github.com/duhruh/void/releases/latest/download/Void.AppImage" download data-os="linux" class="os-pick hover:opacity-100 opacity-70">Linux</a>
+            <span style="color: var(--text-faint);">·</span>
+            <a href="https://github.com/duhruh/void/releases/latest/download/Void-Android-arm64-v8a.apk" download data-os="android" class="os-pick hover:opacity-100 opacity-70">Android</a>
           </div>
         </div>
 
@@ -1248,18 +1249,58 @@
     a5Native.addEventListener('click', () => setDiskView('native'));
     setDiskView('legacy');
 
-    /* ==================== OS DETECTION ==================== */
-    const osLabels = { win: 'Download for Windows', mac: 'Download for macOS', linux: 'Download for Linux' };
+    /* ==================== OS DETECTION & DIRECT DOWNLOADS ==================== */
+    const RELEASE_BASE = 'https://github.com/duhruh/void/releases/latest/download';
+    const DOWNLOADS = {
+      win: { label: 'Download for Windows', url: `${RELEASE_BASE}/Void-win-Setup.exe` },
+      'mac-arm64': { label: 'Download for macOS (Apple Silicon)', url: `${RELEASE_BASE}/Void-osx-arm64-Setup.pkg` },
+      'mac-x64': { label: 'Download for macOS (Intel)', url: `${RELEASE_BASE}/Void-osx-x64-Setup.pkg` },
+      linux: { label: 'Download for Linux', url: `${RELEASE_BASE}/Void.AppImage` },
+      android: { label: 'Download for Android', url: `${RELEASE_BASE}/Void-Android-arm64-v8a.apk` },
+    };
     function setOs(os) {
-      document.getElementById('hero-dl').textContent = osLabels[os];
-      document.getElementById('final-dl').textContent = osLabels[os];
-      document.querySelectorAll('.os-pick').forEach((b) => {
-        b.style.color = b.dataset.os === os ? 'var(--text-main)' : 'var(--text-faint)';
+      const info = DOWNLOADS[os] || DOWNLOADS.win;
+      const heroDl = document.getElementById('hero-dl');
+      const finalDl = document.getElementById('final-dl');
+      heroDl.textContent = info.label;
+      heroDl.href = info.url;
+      finalDl.textContent = info.label;
+      finalDl.href = info.url;
+      document.querySelectorAll('.os-pick').forEach((el) => {
+        el.style.color = el.dataset.os === os ? 'var(--text-main)' : 'var(--text-faint)';
       });
     }
-    document.querySelectorAll('.os-pick').forEach((b) => b.addEventListener('click', () => setOs(b.dataset.os)));
+    document.querySelectorAll('.os-pick').forEach((el) => el.addEventListener('click', () => setOs(el.dataset.os)));
+
+    function detectMacArchFallback() {
+      try {
+        const gl = document.createElement('canvas').getContext('webgl');
+        if (gl) {
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          const renderer = (ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
+          if (/intel|amd|radeon/i.test(renderer) && !/apple/i.test(renderer)) return 'mac-x64';
+        }
+      } catch (_) {}
+      return 'mac-arm64';
+    }
+
     const ua = navigator.userAgent.toLowerCase();
-    setOs(ua.includes('mac') ? 'mac' : ua.includes('linux') ? 'linux' : 'win');
+    if (ua.includes('android')) {
+      setOs('android');
+    } else if (ua.includes('mac')) {
+      setOs(detectMacArchFallback());
+      if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+        navigator.userAgentData.getHighEntropyValues(['architecture']).then((vals) => {
+          if (vals && vals.architecture) {
+            setOs(vals.architecture.toLowerCase().includes('arm') ? 'mac-arm64' : 'mac-x64');
+          }
+        }).catch(() => {});
+      }
+    } else if (ua.includes('linux')) {
+      setOs('linux');
+    } else {
+      setOs('win');
+    }
 
     /* ==================== ACT 6: ORBITAL ECOSYSTEM GRID ==================== */
     const ACT6_ITEMS = [

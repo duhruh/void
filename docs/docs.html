@@ -915,15 +915,16 @@ Linux:    sudo apt install gopass`)}
     function renderOsTabs() {
       const osPanel = document.getElementById('os-panel');
       if (!osPanel) return;
+      const releaseBase = 'https://github.com/duhruh/void/releases/latest/download';
       const content = {
         win: `
-          <p>Download <strong>Void-win-Setup.exe</strong> from the latest GitHub Release and run it. Void installs per-user into <code>%LocalAppData%\\Void</code> with no UAC administrator prompt.</p>
+          <p>Download <a href="${releaseBase}/Void-win-Setup.exe" download class="underline font-semibold" style="color: var(--text-main);">Void-win-Setup.exe</a> (or <a href="${releaseBase}/Void-win-Portable.zip" download class="underline" style="color: var(--text-main);">Void-win-Portable.zip</a>) and run it. Void installs per-user into <code>%LocalAppData%\\Void</code> with no UAC administrator prompt.</p>
           <p>Background global shortcuts, system-tray hiding, and Windows Hello unlock work out of the box.</p>`,
         mac: `
-          <p>Download <strong>Void-osx-arm64-Setup.pkg</strong> (Apple Silicon) or <strong>Void-osx-x64-Setup.pkg</strong> (Intel) and complete the installer.</p>
+          <p>Download <a href="${releaseBase}/Void-osx-arm64-Setup.pkg" download class="underline font-semibold" style="color: var(--text-main);">Void-osx-arm64-Setup.pkg</a> (Apple Silicon) or <a href="${releaseBase}/Void-osx-x64-Setup.pkg" download class="underline font-semibold" style="color: var(--text-main);">Void-osx-x64-Setup.pkg</a> (Intel) and complete the installer.</p>
           <p>Touch ID enclave unlock and concealed NSPasteboard clipboard markers are enabled automatically.</p>`,
         linux: `
-          <p>Download <strong>Void.AppImage</strong>, make it executable, and launch it directly:</p>
+          <p>Download <a href="${releaseBase}/Void.AppImage" download class="underline font-semibold" style="color: var(--text-main);">Void.AppImage</a>, make it executable, and launch it directly:</p>
           ${codeBlock('Launch Void AppImage on Linux', 'linux-run', `chmod +x Void.AppImage\n./Void.AppImage`)}`,
       };
 
