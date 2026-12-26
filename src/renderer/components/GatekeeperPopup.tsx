@@ -933,6 +933,7 @@ export default function GatekeeperPopup({
 
   return (
     <Box
+      className="animate-fade-in"
       sx={{
         width: '100vw',
         minHeight: '100vh',
@@ -950,7 +951,7 @@ export default function GatekeeperPopup({
         key={shakeKey}
         data-testid={`gatekeeper-card-${mode}`}
         data-ambient-state={gatekeeperAmbientState}
-        className={`glass-panel ambient-surface specular-edge animate-fade-in${displayedError ? ' animate-shake' : ''}`}
+        className={`glass-panel ambient-surface specular-edge${displayedError ? ' animate-shake' : ''}`}
         elevation={3}
         sx={{
           width: '100%',

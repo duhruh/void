@@ -193,12 +193,22 @@ describe('Obsidian & Spectral Light CSS tokens (src/renderer/index.css)', () => 
       expect(indexCss).toContain(`[data-ambient-state="${state}"]`);
     }
 
-    // Ensure idle state enforces zero permanent decorative glow
+    // Ensure idle state enforces zero permanent decorative glow and disables entry animation replay
     const idleRuleMatch = indexCss.match(
       /\[data-ambient-state="idle"\]\s+\.ambient-surface[\s\S]*?\}/
     );
     expect(idleRuleMatch).not.toBeNull();
     expect(idleRuleMatch?.[0]).toContain('var(--specular-edge-highlight)');
+    expect(idleRuleMatch?.[0]).toContain('animation: none;');
+
+    const firewallRuleMatch = indexCss.match(
+      /\[data-ambient-state="firewall-alert"\]\s+\.ambient-surface[\s\S]*?\}/
+    );
+    expect(firewallRuleMatch).not.toBeNull();
+    expect(firewallRuleMatch?.[0]).toContain('animation: none;');
+
+    // Ensure conditional error shake remains active on ambient surfaces
+    expect(indexCss).toContain('.ambient-surface[data-ambient-state].animate-shake');
 
     // Ensure Gravitational Lock exhale stays silver-violet (#E2E8F0 -> #B599FF -> #7C3AED) with zero green
     const lockBlockMatch = indexCss.match(/@keyframes ambientGravitationalLock\s*\{[\s\S]*?\n\}/);
@@ -208,6 +218,21 @@ describe('Obsidian & Spectral Light CSS tokens (src/renderer/index.css)', () => 
     expect(lockBlock).toContain('rgba(181, 153, 255'); // #B599FF
     expect(lockBlock).toContain('rgba(124, 58, 237'); // #7C3AED
     expect(lockBlock).not.toMatch(/34D399|059669|52,\s*211,\s*153|5,\s*150,\s*105/i);
+  });
+
+  it('keeps animate-fade-in decoupled from ambient-surface in QuickAccess and GatekeeperPopup', () => {
+    for (const relPath of [
+      '../components/QuickAccess.tsx',
+      '../components/GatekeeperPopup.tsx',
+    ]) {
+      const src = fs.readFileSync(path.resolve(__dirname, relPath), 'utf8');
+      const paperBlocks = src.match(/<Paper[\s\S]*?>/g) ?? [];
+      const ambientPapers = paperBlocks.filter((tag) => tag.includes('ambient-surface'));
+      expect(ambientPapers.length).toBeGreaterThan(0);
+      for (const tag of ambientPapers) {
+        expect(tag).not.toContain('animate-fade-in');
+      }
+    }
   });
 
   it('respects prefers-reduced-motion for ambient animations and preserves legacy logo classes', () => {
