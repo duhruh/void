@@ -1,6 +1,6 @@
 {
   "name": "void-desktop",
-  "version": "3.3.8",
+  "version": "3.3.9",
   "description": "Void — Local-first, post-quantum, AI-native secrets manager and AI agent credential vault",
   "main": "dist-electron/main/main.js",
   "bin": {
