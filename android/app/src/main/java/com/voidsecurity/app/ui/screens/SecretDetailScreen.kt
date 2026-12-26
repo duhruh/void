@@ -45,6 +45,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voidsecurity.app.data.VaultEntryUi
+import com.voidsecurity.app.media.BinaryFileInfoCard
+import com.voidsecurity.app.media.DecryptedVaultPayload
+import com.voidsecurity.app.media.MarkdownFileViewerCard
+import com.voidsecurity.app.media.PlainTextViewerCard
+import com.voidsecurity.app.media.RamAudioPlayerCard
+import com.voidsecurity.app.media.RamImageViewerCard
+import com.voidsecurity.app.media.RamPdfViewerCard
+import com.voidsecurity.app.media.RamVideoPlayerCard
+import com.voidsecurity.app.media.VaultContentKind
+import com.voidsecurity.app.media.VaultPayloadClassifier
 import com.voidsecurity.app.ui.components.SafeMarkdownText
 import com.voidsecurity.app.ui.components.StatusPill
 import com.voidsecurity.app.ui.components.TotpRingCard
@@ -56,6 +66,7 @@ import com.voidsecurity.app.ui.theme.VoidFonts
 fun SecretDetailScreen(
     entry: VaultEntryUi,
     decryptedPassword: String?,
+    decryptedPayload: DecryptedVaultPayload? = null,
     statusMessage: String? = null,
     errorMessage: String? = null,
     onBack: () -> Unit,
@@ -67,7 +78,32 @@ fun SecretDetailScreen(
     fixedTotpUnixSeconds: Long? = null,
 ) {
     val tokens = LocalVoidTokens.current
-    var revealPassword by remember(decryptedPassword != null) { mutableStateOf(decryptedPassword != null) }
+    val effectivePassword = decryptedPayload?.takeIf { it.isPassword }?.password ?: decryptedPassword
+    var revealPassword by remember(effectivePassword != null) { mutableStateOf(effectivePassword != null) }
+    val expectedKind = remember(entry.path, entry.entryType) {
+        if (entry.entryType == "file") VaultContentKind.BINARY
+        else VaultPayloadClassifier.inferExpectedKindFromPath(entry.path)
+    }
+    val cardSectionLabel = when (expectedKind) {
+        VaultContentKind.IMAGE -> "IMAGE"
+        VaultContentKind.PDF -> "PDF DOCUMENT"
+        VaultContentKind.AUDIO -> "AUDIO"
+        VaultContentKind.VIDEO -> "VIDEO"
+        VaultContentKind.MARKDOWN -> "MARKDOWN DOCUMENT"
+        VaultContentKind.PLAIN_TEXT -> "TEXT FILE"
+        VaultContentKind.BINARY -> "ENCRYPTED FILE"
+        VaultContentKind.PASSWORD -> "PASSWORD"
+    }
+    val decryptButtonLabel = when (expectedKind) {
+        VaultContentKind.IMAGE -> "Decrypt Image in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.PDF -> "Decrypt PDF in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.AUDIO -> "Decrypt Audio in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.VIDEO -> "Decrypt Video in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.MARKDOWN -> "Decrypt Markdown in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.PLAIN_TEXT -> "Decrypt Text File in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.BINARY -> "Decrypt File in RAM (${entry.requiredApplet.badgeText})"
+        VaultContentKind.PASSWORD -> "Decrypt with YubiKey (${entry.requiredApplet.badgeText})"
+    }
 
     Column(
         modifier = Modifier
@@ -142,50 +178,63 @@ fun SecretDetailScreen(
         }
 
         Spacer(Modifier.height(18.dp))
-        // Password Card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(tokens.glassBg)
-                .border(1.dp, tokens.borderHair, RoundedCornerShape(20.dp))
-                .padding(16.dp),
-        ) {
-            Text("PASSWORD", style = MaterialTheme.typography.labelSmall, color = tokens.textFaint, letterSpacing = 0.8.sp)
-            Spacer(Modifier.height(8.dp))
-            if (decryptedPassword == null) {
-                Button(
-                    onClick = onUnlockWithYubiKey,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
-                ) {
-                    Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Decrypt with YubiKey (${entry.requiredApplet.badgeText})")
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (revealPassword) decryptedPassword else "••••••••••••••••••••",
-                        fontFamily = VoidFonts.Mono,
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = { revealPassword = !revealPassword }) {
-                        Icon(
-                            if (revealPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = "Toggle password",
-                            tint = tokens.textSoft,
-                        )
+        // Primary Content Card: RAM-only media/doc viewer OR password card
+        val activeFilePayload = decryptedPayload?.takeIf { !it.isPassword }
+        if (activeFilePayload != null) {
+            when (activeFilePayload.kind) {
+                VaultContentKind.IMAGE -> RamImageViewerCard(payload = activeFilePayload)
+                VaultContentKind.PDF -> RamPdfViewerCard(payload = activeFilePayload)
+                VaultContentKind.AUDIO -> RamAudioPlayerCard(payload = activeFilePayload)
+                VaultContentKind.VIDEO -> RamVideoPlayerCard(payload = activeFilePayload)
+                VaultContentKind.MARKDOWN -> MarkdownFileViewerCard(payload = activeFilePayload, onCopy = onCopy)
+                VaultContentKind.PLAIN_TEXT -> PlainTextViewerCard(payload = activeFilePayload, onCopy = onCopy)
+                VaultContentKind.BINARY, VaultContentKind.PASSWORD -> BinaryFileInfoCard(payload = activeFilePayload)
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(tokens.glassBg)
+                    .border(1.dp, tokens.borderHair, RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+            ) {
+                Text(cardSectionLabel, style = MaterialTheme.typography.labelSmall, color = tokens.textFaint, letterSpacing = 0.8.sp)
+                Spacer(Modifier.height(8.dp))
+                if (effectivePassword == null) {
+                    Button(
+                        onClick = onUnlockWithYubiKey,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(decryptButtonLabel)
                     }
-                    IconButton(onClick = { onCopy("Password", decryptedPassword) }) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy password", tint = VoidColors.VioletSoft)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (revealPassword) effectivePassword else "••••••••••••••••••••",
+                            fontFamily = VoidFonts.Mono,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { revealPassword = !revealPassword }) {
+                            Icon(
+                                if (revealPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = "Toggle password",
+                                tint = tokens.textSoft,
+                            )
+                        }
+                        IconButton(onClick = { onCopy("Password", effectivePassword) }) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy password", tint = VoidColors.VioletSoft)
+                        }
                     }
                 }
             }
@@ -234,7 +283,7 @@ fun SecretDetailScreen(
         }
 
         // Attachment viewer button (RAM-only!)
-        if (!entry.attachmentName.isNullOrBlank()) {
+        if (!entry.attachmentName.isNullOrBlank() && activeFilePayload == null) {
             Spacer(Modifier.height(14.dp))
             OutlinedButton(
                 onClick = onOpenAttachment,
