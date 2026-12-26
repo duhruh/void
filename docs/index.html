@@ -175,7 +175,7 @@
       transition: opacity 280ms ease, transform 280ms ease;
     }
 
-    /* Orbital accents for Acts 3, 4 & 6 */
+    /* Orbital accents for Acts 3 & 4 */
     @keyframes idx-spin-cw {
       from { transform: rotate(0deg); }
       to   { transform: rotate(360deg); }
@@ -184,37 +184,13 @@
       from { transform: rotate(360deg); }
       to   { transform: rotate(0deg); }
     }
-    @keyframes idx-orb-ripple {
-      0%   { opacity: 0.2; transform: scale(0.96); }
-      50%  { opacity: 1; transform: scale(1.04); }
-      100% { opacity: 0.2; transform: scale(1.08); }
-    }
-    @keyframes idx-orb-pulse {
-      0%, 100% { opacity: 0.45; transform: scale(0.92); }
-      50%      { opacity: 1; transform: scale(1.22); }
-    }
     .idx-broker-sats { transform-origin: 280px 64px; animation: idx-spin-cw 8.4s linear infinite; }
     .idx-broker-track { transform-origin: 280px 64px; animation: idx-spin-ccw 14s linear infinite; }
-    .idx-eco-card {
-      background: var(--surface-glass);
-      border: 1px solid var(--border-hair);
-      backdrop-filter: blur(18px);
-      transition: border-color 200ms ease, transform 200ms ease;
-    }
-    .idx-eco-card:hover {
-      border-color: rgba(181, 153, 255, 0.42);
-      transform: translateY(-2px);
-    }
-    .idx-orb-drop-1 { transform-origin: 64px 64px; animation: idx-orb-ripple 2.1s ease-in-out infinite; }
-    .idx-orb-drop-2 { transform-origin: 64px 64px; animation: idx-orb-ripple 2.1s ease-in-out infinite 0.55s; }
-    .idx-orb-pin    { transform-box: fill-box; transform-origin: center; animation: idx-orb-pulse 2.4s ease-in-out infinite; }
-    .idx-orb-sats   { transform-origin: 64px 64px; animation: idx-spin-cw 9s linear infinite; }
 
     @media (prefers-reduced-motion: reduce) {
       .scroll-cue, .anim-grav, .anim-mist, .anim-lock-exhale, .anim-lock-comp,
       .broker-exhale.fire, .broker-core-wrap.fire,
-      .idx-broker-sats, .idx-broker-track, .idx-orb-drop-1, .idx-orb-drop-2,
-      .idx-orb-pin, .idx-orb-sats {
+      .idx-broker-sats, .idx-broker-track {
         animation: none !important;
       }
       .act-reveal { opacity: 1 !important; transform: none !important; }
@@ -261,7 +237,7 @@
       <a href="./motion.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Brand &amp; Motion</a>
       <a href="./drop.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Void Drop</a>
       <a href="./android.html" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity" style="color: var(--text-main);">Android</a>
-      <button type="button" data-goto="6" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Download</button>
+      <button type="button" data-goto="5" class="hidden sm:inline opacity-65 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Download</button>
       <button type="button" id="btn-theme" class="opacity-70 hover:opacity-100 transition-opacity cursor-pointer" style="color: var(--text-main);">Light</button>
     </div>
   </header>
@@ -273,8 +249,7 @@
     <button type="button" data-goto="2" class="rail-btn p-1 cursor-pointer" aria-label="Act 3: Firewall"><span class="rail-dot block"></span></button>
     <button type="button" data-goto="3" class="rail-btn p-1 cursor-pointer" aria-label="Act 4: Broker"><span class="rail-dot block"></span></button>
     <button type="button" data-goto="4" class="rail-btn p-1 cursor-pointer" aria-label="Act 5: Encrypted Index"><span class="rail-dot block"></span></button>
-    <button type="button" data-goto="5" class="rail-btn p-1 cursor-pointer" aria-label="Act 6: Ecosystem"><span class="rail-dot block"></span></button>
-    <button type="button" data-goto="6" class="rail-btn p-1 cursor-pointer" aria-label="Act 7: Horizon"><span class="rail-dot block"></span></button>
+    <button type="button" data-goto="5" class="rail-btn p-1 cursor-pointer" aria-label="Act 6: Horizon"><span class="rail-dot block"></span></button>
   </nav>
 
   <!-- Silky One-Act Smooth Glide Viewport -->
@@ -520,29 +495,8 @@
         </div>
       </section>
 
-      <!-- ==================== ACT 6: ORBITAL ECOSYSTEM ==================== -->
-      <section id="act-6" class="act-section px-6 flex flex-col items-center justify-center text-center relative">
-        <div class="act-reveal w-full max-w-5xl flex flex-col items-center">
-          <div class="text-xs font-mono uppercase tracking-[0.14em] mb-2" style="color: var(--text-faint);">
-            Orbital Geometry System
-          </div>
-          <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight">
-            One singularity. Every surface.
-          </h2>
-          <p class="mt-3 text-sm sm:text-base font-light max-w-lg" style="color: var(--text-soft);">
-            Every Void tool, crate, and extension orbits the same untouched Silver Core Mist mark.
-          </p>
-
-          <div id="a6-eco-grid" class="mt-8 w-full grid grid-cols-2 sm:grid-cols-3 gap-3 text-left"></div>
-
-          <a href="./motion.html" class="mt-7 quiet-link text-xs sm:text-sm font-medium">
-            Explore Brand &amp; Motion Guidelines →
-          </a>
-        </div>
-      </section>
-
-      <!-- ==================== ACT 7: GIGANTIC EVENT HORIZON EXIT ==================== -->
-      <section id="act-7" class="act-section px-6 flex flex-col items-center justify-center text-center relative overflow-hidden">
+      <!-- ==================== ACT 6: GIGANTIC EVENT HORIZON EXIT ==================== -->
+      <section id="act-6" class="act-section px-6 flex flex-col items-center justify-center text-center relative overflow-hidden">
         <!-- Gigantic slowly-rotating black hole dome with gravitational lensing -->
         <canvas id="horizon-canvas" class="absolute bottom-0 inset-x-0 w-full h-[46vh] min-h-[260px] max-h-[460px] pointer-events-none z-0"></canvas>
 
@@ -605,7 +559,7 @@
     let firewallAlert = false;
 
     /* ==================== SILKY ONE-ACT SMOOTH GLIDE (ZERO RESISTANCE / ZERO OVERSHOOT) ==================== */
-    const TOTAL_ACTS = 7;
+    const TOTAL_ACTS = 6;
     const track = document.getElementById('act-track');
     const railDots = document.querySelectorAll('.rail-dot');
     const actReveals = document.querySelectorAll('.act-reveal');
@@ -718,7 +672,6 @@
       document.getElementById('a4-r0').setAttribute('stop-color', isDark ? '#DB2777' : '#9D174D');
       document.getElementById('a4-r1').setAttribute('stop-color', isDark ? '#F472B6' : '#DB2777');
       document.getElementById('a4-r2').setAttribute('stop-color', isDark ? '#38BDF8' : '#0284C7');
-      renderAct6Ecosystem();
     });
 
     /* ==================== 60FPS SPACETIME GRAVITY CANVAS ==================== */
@@ -1262,8 +1215,12 @@
       const info = DOWNLOADS[os] || DOWNLOADS.win;
       const heroDl = document.getElementById('hero-dl');
       const finalDl = document.getElementById('final-dl');
+      clearTimeout(Number(heroDl.dataset.dlTimer || 0));
+      clearTimeout(Number(finalDl.dataset.dlTimer || 0));
+      heroDl.dataset.origLabel = info.label;
       heroDl.textContent = info.label;
       heroDl.href = info.url;
+      finalDl.dataset.origLabel = info.label;
       finalDl.textContent = info.label;
       finalDl.href = info.url;
       document.querySelectorAll('.os-pick').forEach((el) => {
@@ -1302,56 +1259,34 @@
       setOs('win');
     }
 
-    /* ==================== ACT 6: ORBITAL ECOSYSTEM GRID ==================== */
-    const ACT6_ITEMS = [
-      { id: 'void', label: 'DESKTOP', name: 'Void', desc: 'Electron & Obsidian vault', href: './docs.html', dark: '#B599FF', light: '#7C3AED', ring: ['#7C3AED','#38BDF8','#3CD3C1'], flag: true },
-      { id: 'void-android', label: 'ANDROID', name: 'Void Android', desc: 'YubiKey NFC & StrongBox', href: './android.html', dark: '#4ADE80', light: '#15803D', ring: ['#7C3AED','#38BDF8','#3CD3C1'], flag: true },
-      { id: 'void-core', label: 'CORE', name: 'Void Core', desc: 'Shared Rust age + PGP engine', href: 'https://github.com/duhruh/void/tree/main/core', dark: '#FB923C', light: '#C2410C', ring: ['#EA580C','#FB923C','#B599FF'], flag: false },
-      { id: 'void-pinentry', label: 'PINENTRY', name: 'Void Pinentry', desc: 'Go Assuan bridge for GPG', href: 'https://github.com/duhruh/void/tree/main/pinentry', dark: '#F59E0B', light: '#B45309', ring: ['#D97706','#F59E0B','#B599FF'], flag: false },
-      { id: 'void-drop', label: 'DROP', name: 'Void Drop', desc: 'RAM-only WebRTC transfer', href: './drop.html', dark: '#3CD3C1', light: '#0F766E', ring: ['#0D9488','#3CD3C1','#38BDF8'], flag: false },
-      { id: 'void-cli', label: 'CLI', name: 'Void CLI', desc: 'Terminal & .env.void loader', href: './docs.html', dark: '#4ADE80', light: '#15803D', ring: ['#059669','#4ADE80','#38BDF8'], flag: false },
-      { id: 'void-origin-bridge', label: 'ORIGIN BRIDGE', name: 'Origin Bridge', desc: 'Zero-DOM MV3 firewall link', href: 'https://github.com/duhruh/void/tree/main/extensions/void-origin-bridge', dark: '#FB7185', light: '#E11D48', ring: ['#E11D48','#FB7185','#B599FF'], flag: false },
-      { id: 'void-broker', label: 'BROKER', name: 'Void Broker', desc: 'void-mcp & void-run proxy', href: 'https://github.com/duhruh/void/blob/main/docs/agent-broker.md', dark: '#F472B6', light: '#BE185D', ring: ['#DB2777','#F472B6','#38BDF8'], flag: false },
-      { id: 'void-relay', label: 'RELAY', name: 'Void Relay', desc: 'In-memory Drop signaling', href: 'https://github.com/duhruh/void/tree/main/contrib/signaling', dark: '#38BDF8', light: '#0284C7', ring: ['#0284C7','#38BDF8','#99F6E4'], flag: false },
-    ];
-
-    function act6Orbital(id, color) {
-      const bg = isDark ? '#08070D' : '#FAF9FD';
-      switch (id) {
-        case 'void-core': return `<polygon points="64,10 110.8,37 110.8,91 64,118 17.2,91 17.2,37" fill="none" stroke="${color}" stroke-width="4" opacity="0.9"/><circle cx="64" cy="10" r="5" fill="${color}"/>`;
-        case 'void-pinentry': return `<path d="M22,42 A47,47 0 0,1 106,42" fill="none" stroke="${color}" stroke-width="3" stroke-dasharray="4 5" opacity="0.72"/><circle cx="28.6" cy="28.6" r="6.5" fill="${color}" stroke="${bg}" stroke-width="2" class="idx-orb-pin"/><circle cx="64" cy="14" r="6.5" fill="${color}" stroke="${bg}" stroke-width="2" class="idx-orb-pin" style="animation-delay:0.4s"/><circle cx="99.4" cy="28.6" r="6.5" fill="${color}" stroke="${bg}" stroke-width="2" class="idx-orb-pin" style="animation-delay:0.8s"/>`;
-        case 'void-drop': return `<path d="M64,15 A49,49 0 0,1 113,64" fill="none" stroke="${color}" stroke-width="4.5" stroke-linecap="round" class="idx-orb-drop-1"/><path d="M70,7 A58,58 0 0,1 121,58" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round" opacity="0.65" class="idx-orb-drop-2"/>`;
-        case 'void-cli': return `<path d="M22,44 L10,64 L22,84" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M106,44 L118,64 L106,84" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>`;
-        case 'void-origin-bridge': return `<g transform="rotate(-24 64 64)"><ellipse cx="64" cy="64" rx="56" ry="20" fill="none" stroke="${color}" stroke-width="4"/><circle cx="111" cy="49.5" r="7" fill="${color}" stroke="${bg}" stroke-width="2"/></g>`;
-        case 'void-broker': return `<circle cx="64" cy="64" r="50" fill="none" stroke="${color}" stroke-width="3.2" stroke-dasharray="6 8" opacity="0.8"/><g class="idx-orb-sats"><circle cx="14" cy="64" r="7.5" fill="${bg}" stroke="${color}" stroke-width="4"/><circle cx="114" cy="64" r="7.5" fill="${color}"/></g>`;
-        case 'void-relay': return `<path d="M28,28 A50,50 0 0,0 28,100" fill="none" stroke="${color}" stroke-width="4.5" stroke-linecap="round"/><path d="M100,28 A50,50 0 0,1 100,100" fill="none" stroke="${color}" stroke-width="4.5" stroke-linecap="round"/>`;
-        default: return '';
+    /* ==================== SAME-PAGE SILENT DOWNLOADS ==================== */
+    const RELEASE_DL_PREFIX = 'https://github.com/duhruh/void/releases/latest/download/';
+    const isIosSafari = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    function triggerSamePageDownload(url, linkEl) {
+      const frame = document.createElement('iframe');
+      frame.style.display = 'none';
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      frame.src = url;
+      document.body.appendChild(frame);
+      setTimeout(() => { frame.remove(); }, 60000);
+      if (linkEl && linkEl.classList.contains('magnetic')) {
+        const orig = linkEl.dataset.origLabel || linkEl.textContent.trim();
+        linkEl.dataset.origLabel = orig;
+        linkEl.textContent = 'Starting download...';
+        clearTimeout(Number(linkEl.dataset.dlTimer || 0));
+        linkEl.dataset.dlTimer = String(setTimeout(() => {
+          linkEl.textContent = linkEl.dataset.origLabel || orig;
+        }, 2600));
       }
     }
-
-    function renderAct6Ecosystem() {
-      const grid = document.getElementById('a6-eco-grid');
-      if (!grid) return;
-      grid.innerHTML = ACT6_ITEMS.map((item, idx) => {
-        const accent = isDark ? item.dark : item.light;
-        const r = item.flag ? 44 : 34;
-        const ext = item.href.startsWith('http') ? ' target="_blank" rel="noopener noreferrer"' : '';
-        return `<a href="${item.href}"${ext} class="idx-eco-card rounded-xl px-3.5 py-3 flex items-center gap-3 min-w-0">
-          <svg viewBox="0 0 128 128" width="38" height="38" class="block shrink-0" style="overflow:visible;" aria-hidden="true">
-            <defs><linearGradient id="a6-r-${idx}" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${item.ring[0]}"/><stop offset="50%" stop-color="${item.ring[1]}"/><stop offset="100%" stop-color="${item.ring[2]}"/></linearGradient></defs>
-            <circle cx="64" cy="64" r="${r - 1.5}" fill="#040309" />
-            <circle cx="64" cy="64" r="${item.flag ? 31 : 24}" fill="url(#a4-silver)" />
-            <circle cx="64" cy="64" r="${r}" fill="none" stroke="url(#a6-r-${idx})" stroke-width="${item.flag ? 7 : 6}" />
-            ${item.flag ? '' : act6Orbital(item.id, accent)}
-          </svg>
-          <div class="min-w-0">
-            <div class="font-mono text-xs font-semibold truncate" style="color: var(--text-main);">VOID <span style="opacity:0.35;">/</span> <span style="color:${accent};">${item.label}</span></div>
-            <div class="text-xs truncate" style="color: var(--text-faint);">${item.desc}</div>
-          </div>
-        </a>`;
-      }).join('');
-    }
-    renderAct6Ecosystem();
+    document.addEventListener('click', (e) => {
+      if (isIosSafari || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target.closest('a[href]');
+      if (!a || !a.href.startsWith(RELEASE_DL_PREFIX)) return;
+      e.preventDefault();
+      triggerSamePageDownload(a.href, a);
+    });
 
     /* ==================== 60FPS SHARED LOOP ==================== */
     const a1Stops = [1, 2, 3].map((i) => document.getElementById(`a1-t${i}`));

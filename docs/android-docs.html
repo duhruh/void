@@ -261,6 +261,35 @@ cd ../android && ./gradlew testDebugUnitTest assembleDebug</code></pre>
       document.getElementById('hd-slash').style.color = dark ? 'rgba(226,232,240,0.4)' : 'rgba(23,20,38,0.34)';
       document.getElementById('hd-qual').style.color = dark ? '#4ADE80' : '#15803D';
     });
+
+    /* ==================== SAME-PAGE SILENT DOWNLOADS ==================== */
+    const RELEASE_DL_PREFIX = 'https://github.com/duhruh/void/releases/latest/download/';
+    const isIosSafari = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    function triggerSamePageDownload(url, linkEl) {
+      const frame = document.createElement('iframe');
+      frame.style.display = 'none';
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      frame.src = url;
+      document.body.appendChild(frame);
+      setTimeout(() => { frame.remove(); }, 60000);
+      if (linkEl && linkEl.classList.contains('magnetic')) {
+        const orig = linkEl.dataset.origLabel || linkEl.textContent.trim();
+        linkEl.dataset.origLabel = orig;
+        linkEl.textContent = 'Starting download...';
+        clearTimeout(Number(linkEl.dataset.dlTimer || 0));
+        linkEl.dataset.dlTimer = String(setTimeout(() => {
+          linkEl.textContent = linkEl.dataset.origLabel || orig;
+        }, 2600));
+      }
+    }
+    document.addEventListener('click', (e) => {
+      if (isIosSafari || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target.closest('a[href]');
+      if (!a || !a.href.startsWith(RELEASE_DL_PREFIX)) return;
+      e.preventDefault();
+      triggerSamePageDownload(a.href, a);
+    });
   </script>
 </body>
 </html>
