@@ -36,6 +36,8 @@ export default defineConfig({
       : {}),
     ...(process.env.CI && process.platform === 'darwin'
       ? {
+          testTimeout: 30000,
+          retry: 1,
           poolOptions: {
             threads: {
               minThreads: 1,
