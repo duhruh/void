@@ -530,14 +530,66 @@ jobs:
           ls -la release-assets
 
       - name: Create Release and Upload Assets
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          draft: false
-          prerelease: false
-          generate_release_notes: true
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          retry() {
+            local max_attempts=5
+            local delay=5
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if (( attempt >= max_attempts )); then
+                echo "Command failed after ${max_attempts} attempts: $*" >&2
+                return 1
+              fi
+              echo "Attempt ${attempt}/${max_attempts} failed for: $* - retrying in ${delay}s..." >&2
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Existing release or draft found for ${TAG}; reusing it."
+          else
+            echo "Creating draft release for ${TAG}..."
+            retry gh release create "$TAG" --title "$TAG" --generate-notes --draft
+          fi
+
+          shopt -s nullglob
+          assets=(release-assets/*)
+          expected_count=${#assets[@]}
+          if (( expected_count == 0 )); then
+            echo "No release assets found in release-assets/." >&2
+            exit 1
+          fi
+
+          echo "Uploading ${expected_count} release assets sequentially with retries..."
+          idx=0
+          for asset in "${assets[@]}"; do
+            idx=$((idx + 1))
+            size="$(stat -c%s "$asset" 2>/dev/null || wc -c < "$asset")"
+            echo "[${idx}/${expected_count}] Uploading $(basename "$asset") (${size} bytes)..."
+            retry gh release upload "$TAG" "$asset" --clobber
+          done
+
+          uploaded_count="$(retry gh release view "$TAG" --json assets --jq '.assets | length')"
+          echo "Verified ${uploaded_count}/${expected_count} assets attached to ${TAG}."
+          if (( uploaded_count < expected_count )); then
+            echo "Asset count mismatch: expected at least ${expected_count}, found ${uploaded_count}." >&2
+            exit 1
+          fi
+
+          echo "Publishing release ${TAG}..."
+          retry gh release edit "$TAG" --draft=false --latest
 
   android-build-and-test:
     name: Build & Test Android (void-core + Gradle)

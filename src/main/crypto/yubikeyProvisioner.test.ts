@@ -222,11 +222,15 @@ describe('yubikeyProvisioner', () => {
       `${JSON.stringify({ type: 'output', data: 'Enter PIN for YubiKey (default is 123456): ' })}\n`
     );
 
-    await new Promise((r) => setTimeout(r, 20));
-    expect(events.some((e) => e.type === 'prompt-pin' && e.mentionsDefaultPin)).toBe(true);
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.type === 'prompt-pin' && e.mentionsDefaultPin)).toBe(true);
+    });
 
     expect(session.respond('123456')).toBe(true);
-    await new Promise((r) => setTimeout(r, 50));
+
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.type === 'completed')).toBe(true);
+    });
 
     expect(events.some((e) => e.type === 'prompt-touch')).toBe(true);
     const completed = events.find((e) => e.type === 'completed');
