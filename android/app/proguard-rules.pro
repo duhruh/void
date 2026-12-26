@@ -18,3 +18,9 @@
 -dontwarn java.awt.**
 -dontwarn javax.swing.**
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# CameraX QR scanner
+-keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
+-keep interface androidx.camera.core.CameraXConfig$Provider { *; }
+-keep class androidx.camera.core.impl.MetadataHolderService { *; }
+-keep class androidx.camera.view.PreviewView { *; }

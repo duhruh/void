@@ -2,6 +2,8 @@ package com.voidsecurity.app
 
 import android.app.Application
 import android.content.Intent
+import androidx.camera.camera2.Camera2Config
+import androidx.camera.core.CameraXConfig
 import com.voidsecurity.app.data.VaultRepositoryManager
 import com.voidsecurity.app.system.ACTION_QUICK_CREATE
 import com.voidsecurity.app.system.AutofillAuthActivity
@@ -14,10 +16,12 @@ import com.voidsecurity.feature.autofill.AutofillCandidate
 import com.voidsecurity.feature.autofill.ParsedAutofillRequest
 import java.io.File
 
-class VoidApplication : Application() {
+class VoidApplication : Application(), CameraXConfig.Provider {
 
     lateinit var vaultRepository: VaultRepositoryManager
         private set
+
+    override fun getCameraXConfig(): CameraXConfig = Camera2Config.defaultConfig()
 
     override fun onCreate() {
         super.onCreate()
