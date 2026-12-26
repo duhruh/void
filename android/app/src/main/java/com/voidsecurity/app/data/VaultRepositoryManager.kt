@@ -8,6 +8,10 @@ import com.voidsecurity.core.hardware.BiometricVaultKeystore
 import com.voidsecurity.core.hardware.KeystoreSealResult
 import com.voidsecurity.core.hardware.YubiKeyDiscoveryResult
 import com.voidsecurity.core.hardware.YubiKeyTransportManager
+import com.voidsecurity.app.media.DecryptedVaultPayload
+import com.voidsecurity.app.media.ParsedPasswordEntry
+import com.voidsecurity.app.media.VaultContentKind
+import com.voidsecurity.app.media.VaultPayloadClassifier
 import com.voidsecurity.core.sync.GitSyncOutcome
 import com.voidsecurity.core.sync.VaultGitRepository
 import com.voidsecurity.feature.autofill.AutofillCandidate
@@ -179,11 +183,13 @@ sealed interface VaultWriteResult {
 
 sealed interface VaultDecryptResult {
     data class Success(
-        val password: String,
-        val metadata: Map<String, String>,
-        val notes: String,
-        val totpUri: String?,
-    ) : VaultDecryptResult
+        val payload: DecryptedVaultPayload,
+    ) : VaultDecryptResult {
+        val password: String get() = payload.password
+        val metadata: Map<String, String> get() = payload.metadata
+        val notes: String get() = payload.notes
+        val totpUri: String? get() = payload.totpUri
+    }
 
     data class NeedsYubiKey(val applet: AppletKind, val detail: String) : VaultDecryptResult
     data class Failure(val message: String) : VaultDecryptResult
@@ -739,9 +745,19 @@ class VaultRepositoryManager(
         }
         return@withContext try {
             val pt = decryptAgeSoftware(ctFile.readBytes(), listOf(identity), null)
-            val parsed = decodeAgeEntry(String(pt, Charsets.UTF_8))
-            pt.fill(0)
-            VaultDecryptResult.Success(parsed.secret, parsed.metadata, parsed.body, parsed.totpUri)
+            if (pt.size > VaultPayloadClassifier.MAX_PAYLOAD_BYTES) {
+                pt.fill(0)
+                return@withContext VaultDecryptResult.Failure("File exceeds 50 MiB RAM limit.")
+            }
+            val payload = classifyAgeDecryptedBytes(vault, entry, pt) { blobUuid ->
+                val blobFile = File(File(vault.localPath, "blobs"), "$blobUuid.age")
+                if (!blobFile.exists()) return@classifyAgeDecryptedBytes null
+                decryptAgeSoftware(blobFile.readBytes(), listOf(identity), null)
+            }
+            if (payload.rawBytes !== pt) {
+                pt.fill(0)
+            }
+            VaultDecryptResult.Success(payload)
         } catch (e: Exception) {
             if (vault.useYubiKey) {
                 VaultDecryptResult.NeedsYubiKey(
@@ -780,10 +796,28 @@ class VaultRepositoryManager(
                         "No OpenPGP public key imported for this vault. Open Settings to import your public key (.asc/.gpg) or fetch it from GitHub / keys.openpgp.org.",
                     )
                 }
-                val pt = openpgpDecryptMessageWithCard(ct, publicKeys, transport, pin, false)
-                val parsed = parseSecretText(String(pt, Charsets.UTF_8))
-                pt.fill(0)
-                VaultDecryptResult.Success(parsed.password, parsed.metadata, parsed.rawBody, parsed.totpUri)
+                val pt = openpgpDecryptMessageWithCard(ct, publicKeys, transport, pin.copyOf(), false)
+                if (pt.size > VaultPayloadClassifier.MAX_PAYLOAD_BYTES) {
+                    pt.fill(0)
+                    return VaultDecryptResult.Failure("File exceeds 50 MiB RAM limit.")
+                }
+                val payload = VaultPayloadClassifier.classifyRawBytes(
+                    path = entry.path,
+                    rawBytes = pt,
+                    passwordParser = { text ->
+                        val parsed = parseSecretText(text)
+                        ParsedPasswordEntry(
+                            password = parsed.password,
+                            metadata = parsed.metadata,
+                            notes = parsed.rawBody,
+                            totpUri = parsed.totpUri,
+                        )
+                    },
+                )
+                if (payload.rawBytes !== pt) {
+                    pt.fill(0)
+                }
+                VaultDecryptResult.Success(payload)
             } else {
                 val pivSpecs = if (vault.yubiKeySlot != null && vault.yubiKeyTagB64 != null && vault.yubiKeyPubKeySec1Hex != null) {
                     listOf(
@@ -798,10 +832,20 @@ class VaultRepositoryManager(
                 } else {
                     emptyList()
                 }
-                val pt = decryptAgeHardware(ct, pivSpecs, pin, emptyList(), null, transport)
-                val parsed = decodeAgeEntry(String(pt, Charsets.UTF_8))
-                pt.fill(0)
-                VaultDecryptResult.Success(parsed.secret, parsed.metadata, parsed.body, parsed.totpUri)
+                val pt = decryptAgeHardware(ct, pivSpecs, pin.copyOf(), emptyList(), null, transport)
+                if (pt.size > VaultPayloadClassifier.MAX_PAYLOAD_BYTES) {
+                    pt.fill(0)
+                    return VaultDecryptResult.Failure("File exceeds 50 MiB RAM limit.")
+                }
+                val payload = classifyAgeDecryptedBytes(vault, entry, pt) { blobUuid ->
+                    val blobFile = File(File(vault.localPath, "blobs"), "$blobUuid.age")
+                    if (!blobFile.exists()) return@classifyAgeDecryptedBytes null
+                    decryptAgeHardware(blobFile.readBytes(), pivSpecs, pin.copyOf(), emptyList(), null, transport)
+                }
+                if (payload.rawBytes !== pt) {
+                    pt.fill(0)
+                }
+                VaultDecryptResult.Success(payload)
             }
         } catch (e: Exception) {
             VaultDecryptResult.Failure(cleanHardwareError(e))
@@ -819,6 +863,64 @@ class VaultRepositoryManager(
         pin: ByteArray,
     ): VaultDecryptResult = withContext(Dispatchers.IO) {
         decryptEntryWithYubiKeyBlocking(vault, entry, device, transportManager, pin)
+    }
+
+    private fun classifyAgeDecryptedBytes(
+        vault: PersistedVaultConfig,
+        entry: VaultEntryUi,
+        pt: ByteArray,
+        decryptBlob: (blobUuid: String) -> ByteArray?,
+    ): DecryptedVaultPayload {
+        if (vault.kind == VaultKindUi.VOID_NATIVE && !VaultPayloadClassifier.isLikelyBinary(pt)) {
+            val decoded = runCatching { decodeAgeEntry(String(pt, Charsets.UTF_8)) }.getOrNull()
+            if (decoded != null) {
+                val blobUuid = decoded.blobUuid?.takeIf { it.isNotBlank() }
+                if (blobUuid != null) {
+                    val blobBytes = decryptBlob(blobUuid)
+                    if (blobBytes != null) {
+                        if (blobBytes.size > VaultPayloadClassifier.MAX_PAYLOAD_BYTES) {
+                            blobBytes.fill(0)
+                            error("File exceeds 50 MiB RAM limit.")
+                        }
+                        val payload = VaultPayloadClassifier.classifyRawBytes(
+                            path = decoded.path.ifBlank { entry.path },
+                            rawBytes = blobBytes,
+                            passwordParser = {
+                                ParsedPasswordEntry(decoded.secret, decoded.metadata, decoded.body, decoded.totpUri)
+                            },
+                            voidNativeEntryType = decoded.entryType,
+                            declaredMime = decoded.metadata["mimeType"] ?: decoded.metadata["contentType"],
+                        )
+                        if (payload.rawBytes !== blobBytes) {
+                            blobBytes.fill(0)
+                        }
+                        return payload
+                    }
+                }
+                return VaultPayloadClassifier.classifyRawBytes(
+                    path = decoded.path.ifBlank { entry.path },
+                    rawBytes = pt,
+                    passwordParser = {
+                        ParsedPasswordEntry(decoded.secret, decoded.metadata, decoded.body, decoded.totpUri)
+                    },
+                    voidNativeEntryType = decoded.entryType,
+                    declaredMime = decoded.metadata["mimeType"] ?: decoded.metadata["contentType"],
+                )
+            }
+        }
+        return VaultPayloadClassifier.classifyRawBytes(
+            path = entry.path,
+            rawBytes = pt,
+            passwordParser = { text ->
+                val parsed = decodeAgeEntry(text)
+                ParsedPasswordEntry(
+                    password = parsed.secret,
+                    metadata = parsed.metadata,
+                    notes = parsed.body,
+                    totpUri = parsed.totpUri,
+                )
+            },
+        )
     }
 
     private fun cleanHardwareError(e: Throwable): String {

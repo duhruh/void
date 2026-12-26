@@ -50,6 +50,9 @@ import com.voidsecurity.app.data.VaultWriteResult
 import com.voidsecurity.app.data.VoidSettingsState
 import com.voidsecurity.app.data.resolveInitialScreen
 import com.voidsecurity.app.drop.VoidDropCrypto
+import com.voidsecurity.app.media.DecryptedVaultPayload
+import com.voidsecurity.app.media.VaultContentKind
+import com.voidsecurity.app.media.VaultPayloadClassifier
 import com.voidsecurity.app.security.ScreenLockReceiver
 import com.voidsecurity.app.security.VolatileSecretCache
 import com.voidsecurity.app.security.VoidClipboardManager
@@ -94,6 +97,8 @@ class MainActivity : FragmentActivity() {
     private lateinit var transportManager: YubiKeyTransportManager
     private lateinit var vaultRepo: VaultRepositoryManager
     private val secretCache = VolatileSecretCache(defaultTtlMs = 45_000L)
+    @Volatile
+    private var activePayloadRef: DecryptedVaultPayload? = null
     private lateinit var screenLockReceiver: ScreenLockReceiver
 
     private val demoScreenState = mutableStateOf<String?>(null)
@@ -129,6 +134,8 @@ class MainActivity : FragmentActivity() {
         transportManager = YubiKeyTransportManager(this)
         vaultRepo = (application as VoidApplication).vaultRepository
         screenLockReceiver = ScreenLockReceiver {
+            activePayloadRef?.wipe()
+            activePayloadRef = null
             secretCache.wipeAll()
             keystore.lockNow()
             clipboardManager.clearNow()
@@ -153,6 +160,13 @@ class MainActivity : FragmentActivity() {
                 transportManager = transportManager,
                 clipboardManager = clipboardManager,
                 secretCache = secretCache,
+                onActivePayloadChanged = { next ->
+                    val prev = activePayloadRef
+                    if (prev !== next) {
+                        prev?.wipe()
+                    }
+                    activePayloadRef = next
+                },
                 yubiKeyDiscovery = lastDiscoveryState.value,
                 onClearDiscovery = { lastDiscoveryState.value = null },
                 onStartYubiKeyDiscovery = { onDone ->
@@ -239,6 +253,8 @@ class MainActivity : FragmentActivity() {
         pendingHardwareAction.value = null
         transportManager.stopListening(this)
         screenLockReceiver.unregister(this)
+        activePayloadRef?.wipe()
+        activePayloadRef = null
         secretCache.wipeAll()
         appScope.cancel()
         super.onDestroy()
@@ -265,6 +281,7 @@ private fun VoidRootApp(
     transportManager: YubiKeyTransportManager,
     clipboardManager: VoidClipboardManager,
     secretCache: VolatileSecretCache,
+    onActivePayloadChanged: (DecryptedVaultPayload?) -> Unit,
     yubiKeyDiscovery: YubiKeyDiscoveryResult?,
     onClearDiscovery: () -> Unit,
     onStartYubiKeyDiscovery: ((YubiKeyDiscoveryResult) -> Unit) -> Unit,
@@ -316,6 +333,7 @@ private fun VoidRootApp(
     }
 
     var selectedEntry by remember(demoScreen) { mutableStateOf<VaultEntryUi?>(entries.firstOrNull()) }
+    var decryptedPayload by remember(demoScreen) { mutableStateOf<DecryptedVaultPayload?>(null) }
     var decryptedPassword by remember(demoScreen) {
         mutableStateOf(if (isDemoPreview && demoScreen == "secret-detail") entries.firstOrNull()?.secretPreview else null)
     }
@@ -324,6 +342,53 @@ private fun VoidRootApp(
     var decryptedTotpUri by remember { mutableStateOf<String?>(null) }
     var secretDetailStatus by remember { mutableStateOf<String?>(null) }
     var secretDetailError by remember { mutableStateOf<String?>(null) }
+
+    fun clearDecryptedState() {
+        decryptedPayload?.wipe()
+        decryptedPayload = null
+        onActivePayloadChanged(null)
+        decryptedPassword = null
+        decryptedMetadata = emptyMap()
+        decryptedNotes = ""
+        decryptedTotpUri = null
+    }
+
+    fun applyDecryptedPayload(
+        entry: VaultEntryUi,
+        payload: DecryptedVaultPayload,
+        autoCopyPassword: Boolean,
+    ) {
+        val prev = decryptedPayload
+        if (prev !== payload) {
+            prev?.wipe()
+        }
+        decryptedPayload = payload
+        onActivePayloadChanged(payload)
+        decryptedMetadata = payload.metadata
+        decryptedNotes = payload.notes
+        decryptedTotpUri = payload.totpUri
+        secretDetailError = null
+        val isSafePassword = payload.isPassword &&
+            payload.password.isNotBlank() &&
+            payload.password.length <= VaultPayloadClassifier.MAX_CLIPBOARD_PASSWORD_LEN
+        if (isSafePassword) {
+            secretCache.put(entry.id, payload.password)
+            decryptedPassword = payload.password
+            if (autoCopyPassword) {
+                clipboardManager.copySecret(
+                    "Password (${entry.title})",
+                    payload.password,
+                    settings.clipboardPurgeSeconds,
+                )
+                secretDetailStatus = "Decrypted - Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
+            }
+        } else {
+            decryptedPassword = null
+            if (!payload.isPassword) {
+                secretDetailStatus = "Decrypted ${payload.filename} (${VaultPayloadClassifier.formatByteSize(payload.byteSize)}) in RAM"
+            }
+        }
+    }
 
     var showQuickCreate by remember(demoScreen, launchAction) {
         mutableStateOf((isDemoPreview && demoScreen == "quick-create") || launchAction == ACTION_QUICK_CREATE)
@@ -460,7 +525,12 @@ private fun VoidRootApp(
                 AppScreen.SETTINGS,
                 AppScreen.VOID_DROP,
                 AppScreen.AUTOFILL_PREVIEW,
-            ) -> activeScreen = AppScreen.VAULT_HOME
+            ) -> {
+                if (activeScreen == AppScreen.SECRET_DETAIL) {
+                    clearDecryptedState()
+                }
+                activeScreen = AppScreen.VAULT_HOME
+            }
         }
     }
 
@@ -720,6 +790,7 @@ private fun VoidRootApp(
                         onSearchChange = { searchQuery = it },
                         onSelectVault = { selectedVaultId = it },
                         onOpenEntry = { entry ->
+                            clearDecryptedState()
                             selectedEntry = entry
                             decryptedPassword = secretCache.get(entry.id)
                             decryptedMetadata = entry.metadata
@@ -728,22 +799,29 @@ private fun VoidRootApp(
                             secretDetailStatus = null
                             secretDetailError = null
                             activeScreen = AppScreen.SECRET_DETAIL
+                            val expectedKind = if (entry.entryType == "file") {
+                                VaultContentKind.BINARY
+                            } else {
+                                VaultPayloadClassifier.inferExpectedKindFromPath(entry.path)
+                            }
                             if (!isDemoPreview && decryptedPassword == null) {
                                 val vault = persistedVaults.firstOrNull { it.id == entry.vaultId }
                                 if (vault != null && !vault.useYubiKey) {
                                     scope.launch {
                                         when (val dec = vaultRepo.decryptEntrySoftware(vault, entry)) {
                                             is VaultDecryptResult.Success -> {
-                                                secretCache.put(entry.id, dec.password)
-                                                decryptedPassword = dec.password
-                                                decryptedMetadata = dec.metadata
-                                                decryptedNotes = dec.notes
-                                                decryptedTotpUri = dec.totpUri
+                                                applyDecryptedPayload(
+                                                    entry = entry,
+                                                    payload = dec.payload,
+                                                    autoCopyPassword = false,
+                                                )
                                             }
                                             is VaultDecryptResult.NeedsYubiKey, is VaultDecryptResult.Failure -> Unit
                                         }
                                     }
                                 }
+                            } else if (expectedKind != VaultContentKind.PASSWORD) {
+                                decryptedPassword = null
                             }
                         },
                         onInstantCreate = { domain, username, path ->
@@ -832,9 +910,13 @@ private fun VoidRootApp(
                             SecretDetailScreen(
                                 entry = entry,
                                 decryptedPassword = decryptedPassword,
+                                decryptedPayload = decryptedPayload,
                                 statusMessage = secretDetailStatus,
                                 errorMessage = secretDetailError,
-                                onBack = { activeScreen = AppScreen.VAULT_HOME },
+                                onBack = {
+                                    clearDecryptedState()
+                                    activeScreen = AppScreen.VAULT_HOME
+                                },
                                 onUnlockWithYubiKey = {
                                     secretDetailError = null
                                     secretDetailStatus = null
@@ -847,17 +929,11 @@ private fun VoidRootApp(
                                         scope.launch {
                                             when (val dec = vaultRepo.decryptEntrySoftware(vault, entry)) {
                                                 is VaultDecryptResult.Success -> {
-                                                    secretCache.put(entry.id, dec.password)
-                                                    decryptedPassword = dec.password
-                                                    decryptedMetadata = dec.metadata
-                                                    decryptedNotes = dec.notes
-                                                    decryptedTotpUri = dec.totpUri
-                                                    clipboardManager.copySecret(
-                                                        "Password (${entry.title})",
-                                                        dec.password,
-                                                        settings.clipboardPurgeSeconds,
+                                                    applyDecryptedPayload(
+                                                        entry = entry,
+                                                        payload = dec.payload,
+                                                        autoCopyPassword = dec.payload.isPassword,
                                                     )
-                                                    secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
                                                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                                                 }
                                                 is VaultDecryptResult.Failure -> {
@@ -875,21 +951,24 @@ private fun VoidRootApp(
                                         gatekeeperRequest = gatekeeperRequest?.copy(
                                             isListeningForYubiKey = true,
                                             isDecrypting = false,
-                                            statusText = "NFC & USB-C listening — hold your YubiKey steady against the back of your phone.",
+                                            statusText = "NFC & USB-C listening - hold your YubiKey steady against the back of your phone.",
                                             errorText = retryError,
                                         )
                                         onStartYubiKeyDecryptListening { device ->
                                             if (isDemoPreview || vault == null) {
                                                 scope.launch(Dispatchers.Main.immediate) {
                                                     val pw = entry.secretPreview ?: "decrypted-in-ram"
-                                                    secretCache.put(entry.id, pw)
-                                                    decryptedPassword = pw
-                                                    clipboardManager.copySecret(
-                                                        "Password (${entry.title})",
-                                                        pw,
-                                                        settings.clipboardPurgeSeconds,
+                                                    applyDecryptedPayload(
+                                                        entry = entry,
+                                                        payload = DecryptedVaultPayload(
+                                                            kind = VaultContentKind.PASSWORD,
+                                                            filename = entry.title,
+                                                            mimeType = "text/plain",
+                                                            byteSize = pw.length.toLong(),
+                                                            password = pw,
+                                                        ),
+                                                        autoCopyPassword = true,
                                                     )
-                                                    secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
                                                     gatekeeperRequest = null
                                                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                                                 }
@@ -899,7 +978,7 @@ private fun VoidRootApp(
                                                 gatekeeperRequest = gatekeeperRequest?.copy(
                                                     isListeningForYubiKey = true,
                                                     isDecrypting = true,
-                                                    statusText = "YubiKey detected — decrypting, keep holding steady…",
+                                                    statusText = "YubiKey detected - decrypting, keep holding steady...",
                                                     errorText = null,
                                                 )
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -908,18 +987,11 @@ private fun VoidRootApp(
                                             when (val dec = vaultRepo.decryptEntryWithYubiKeyBlocking(vault, entry, device, transportManager, pinBytes.copyOf())) {
                                                 is VaultDecryptResult.Success -> {
                                                     scope.launch(Dispatchers.Main.immediate) {
-                                                        secretCache.put(entry.id, dec.password)
-                                                        decryptedPassword = dec.password
-                                                        decryptedMetadata = dec.metadata
-                                                        decryptedNotes = dec.notes
-                                                        decryptedTotpUri = dec.totpUri
-                                                        clipboardManager.copySecret(
-                                                            "Password (${entry.title})",
-                                                            dec.password,
-                                                            settings.clipboardPurgeSeconds,
+                                                        applyDecryptedPayload(
+                                                            entry = entry,
+                                                            payload = dec.payload,
+                                                            autoCopyPassword = dec.payload.isPassword,
                                                         )
-                                                        secretDetailStatus = "Decrypted · Password copied (auto-clears in ${settings.clipboardPurgeSeconds}s)"
-                                                        secretDetailError = null
                                                         gatekeeperRequest = null
                                                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                                                     }
@@ -1022,6 +1094,7 @@ private fun VoidRootApp(
                                 onDelete = {
                                     if (isDemoPreview) {
                                         entries.removeAll { it.id == entry.id }
+                                        clearDecryptedState()
                                         secretCache.wipeAll()
                                         activeScreen = AppScreen.VAULT_HOME
                                     } else {
@@ -1031,6 +1104,7 @@ private fun VoidRootApp(
                                                 when (val res = vaultRepo.deleteEntry(vault, entry)) {
                                                     is VaultWriteResult.Success -> {
                                                         statusBanner = res.notice ?: "Deleted ${entry.path}."
+                                                        clearDecryptedState()
                                                         secretCache.wipeAll()
                                                         refreshRealVaults()
                                                         activeScreen = AppScreen.VAULT_HOME

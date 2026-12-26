@@ -896,9 +896,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       // Images
       'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp', 'tiff',
       // Media
-      'mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'mp3', 'wav', 'ogg', 'm4a', 'flac',
+      'mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'flac', 'aac', 'weba',
       // Documents
-      'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'rtf', 'csv', 'md', 'pages', 'numbers', 'key', 'log', 'sql',
+      'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'rtf', 'csv', 'md', 'markdown', 'pages', 'numbers', 'key', 'log', 'sql',
       // Archives
       'zip', 'tar', 'gz', 'tgz', 'rar', '7z', 'dmg', 'iso', 'bz2', 'xz',
       // Executables/Binaries
@@ -3388,6 +3388,22 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                           </Box>
                         ) : fileDetails?.mimeType === 'application/pdf' ? (
                           <PdfViewer base64Data={binaryBase64} />
+                        ) : fileDetails?.mimeType.startsWith('video/') ? (
+                          <BinaryMediaViewer
+                            kind="video"
+                            base64Data={binaryBase64}
+                            mimeType={fileDetails.mimeType}
+                            filename={fileDetails.filename}
+                          />
+                        ) : fileDetails?.mimeType.startsWith('audio/') ? (
+                          <BinaryMediaViewer
+                            kind="audio"
+                            base64Data={binaryBase64}
+                            mimeType={fileDetails.mimeType}
+                            filename={fileDetails.filename}
+                          />
+                        ) : (fileDetails?.mimeType === 'text/markdown' || /\.(md|markdown)$/i.test(fileDetails?.filename || '')) && isTextFile(binaryBase64) ? (
+                          <MarkdownFileViewer base64Data={binaryBase64} />
                         ) : isTextFile(binaryBase64) ? (
                           <FlatTextViewer base64Data={binaryBase64} />
                         ) : (
@@ -4809,6 +4825,216 @@ function PdfViewer({ base64Data }: PdfViewerProps) {
           )}
         </Document>
       </Box>
+    </Box>
+  );
+}
+
+function decodeBase64ToBytes(base64Data: string): Uint8Array {
+  const cleaned = base64Data.replace(/\s+/g, '');
+  const binaryString = atob(cleaned);
+  const bytes = new Uint8Array(binaryString.length);
+  for (let i = 0; i < binaryString.length; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+
+interface BinaryMediaViewerProps {
+  kind: 'audio' | 'video';
+  base64Data: string;
+  mimeType: string;
+  filename: string;
+}
+
+function BinaryMediaViewer({ kind, base64Data, mimeType, filename }: BinaryMediaViewerProps) {
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [decodeError, setDecodeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let revoked = false;
+    let objectUrl: string | null = null;
+    try {
+      const bytes = decodeBase64ToBytes(base64Data);
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([bytes], { type: mimeType || (kind === 'video' ? 'video/mp4' : 'audio/mpeg') });
+        objectUrl = URL.createObjectURL(blob);
+        setMediaUrl(objectUrl);
+      } else {
+        setMediaUrl(`data:${mimeType};base64,${base64Data}`);
+      }
+      setDecodeError(null);
+    } catch (e: any) {
+      if (!revoked) {
+        setMediaUrl(null);
+        setDecodeError(e?.message || 'Failed to decode media payload.');
+      }
+    }
+    return () => {
+      revoked = true;
+      if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [base64Data, mimeType, kind]);
+
+  if (decodeError) {
+    return (
+      <Box sx={{ p: 3, textAlign: 'center' }}>
+        <Typography variant="body2" color="error">
+          {decodeError}
+        </Typography>
+      </Box>
+    );
+  }
+
+  if (!mediaUrl) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+        <CircularProgress size={28} sx={{ color: 'var(--color-primary)' }} />
+      </Box>
+    );
+  }
+
+  return (
+    <Box
+      sx={{
+        flex: 1,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 2,
+        borderRadius: '12px',
+        border: '1px solid var(--color-surface-variant)',
+        p: 3,
+        backgroundColor: kind === 'video' ? 'rgba(8, 7, 13, 0.9)' : 'rgba(103, 80, 164, 0.04)',
+        minHeight: 0,
+        width: '100%',
+      }}
+    >
+      {kind === 'video' ? (
+        <video
+          controls
+          preload="metadata"
+          src={mediaUrl}
+          style={{
+            maxWidth: '100%',
+            maxHeight: '100%',
+            borderRadius: '8px',
+            backgroundColor: '#000',
+          }}
+        />
+      ) : (
+        <Box sx={{ width: '100%', maxWidth: 560, display: 'flex', flexDirection: 'column', gap: 1.5, alignItems: 'center' }}>
+          <Typography variant="subtitle2" sx={{ fontWeight: 600, wordBreak: 'break-word', textAlign: 'center' }}>
+            {filename}
+          </Typography>
+          <audio
+            controls
+            preload="metadata"
+            src={mediaUrl}
+            style={{ width: '100%' }}
+          />
+        </Box>
+      )}
+      <Typography variant="caption" color="text.secondary">
+        {mimeType} (decrypted in RAM)
+      </Typography>
+    </Box>
+  );
+}
+
+function MarkdownFileViewer({ base64Data }: { base64Data: string }) {
+  const [mode, setMode] = useState<'rendered' | 'raw'>('rendered');
+  const textContent = useMemo(() => {
+    try {
+      const bytes = decodeBase64ToBytes(base64Data);
+      return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    } catch {
+      return null;
+    }
+  }, [base64Data]);
+
+  if (textContent === null) {
+    return (
+      <Box sx={{ p: 2, textAlign: 'center' }}>
+        <Typography variant="body2" color="text.secondary">
+          Failed to display Markdown file content.
+        </Typography>
+      </Box>
+    );
+  }
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', border: '1px solid var(--color-surface-variant)', borderRadius: '12px', overflow: 'hidden', minHeight: 0, minWidth: 0, flex: 1 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 1.5, py: 0.75, backgroundColor: 'rgba(103, 80, 164, 0.05)', borderBottom: '1px solid var(--color-surface-variant)' }}>
+        <Typography variant="caption" sx={{ fontWeight: 600, color: 'var(--color-outline)' }}>
+          Markdown Document
+        </Typography>
+        <Box sx={{ display: 'flex', gap: 0.5 }}>
+          <Button
+            size="small"
+            variant={mode === 'rendered' ? 'contained' : 'text'}
+            onClick={() => setMode('rendered')}
+            sx={{ textTransform: 'none', minWidth: 'auto', px: 1.25, py: 0.25, fontSize: '11px' }}
+          >
+            Rendered
+          </Button>
+          <Button
+            size="small"
+            variant={mode === 'raw' ? 'contained' : 'text'}
+            onClick={() => setMode('raw')}
+            sx={{ textTransform: 'none', minWidth: 'auto', px: 1.25, py: 0.25, fontSize: '11px' }}
+          >
+            Raw
+          </Button>
+        </Box>
+      </Box>
+      {mode === 'rendered' ? (
+        <Box
+          className="markdown-body"
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            const anchor = target?.closest?.('a') as HTMLAnchorElement | null;
+            if (!anchor) return;
+            const href = anchor.getAttribute('href');
+            if (!href) return;
+            e.preventDefault();
+            if (isSafeExternalUrl(href)) {
+              window.windowControl?.openExternal(href).catch((err) => {
+                console.error('Failed to open external URL:', err);
+              });
+            }
+          }}
+          sx={{
+            flex: 1,
+            p: 2,
+            overflow: 'auto',
+            fontSize: '14px',
+            lineHeight: '1.6',
+            userSelect: 'text',
+          }}
+          dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(textContent) }}
+        />
+      ) : (
+        <Box
+          component="pre"
+          sx={{
+            flex: 1,
+            m: 0,
+            p: 2,
+            overflow: 'auto',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '13px',
+            lineHeight: '1.5',
+            userSelect: 'text',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        >
+          {textContent}
+        </Box>
+      )}
     </Box>
   );
 }

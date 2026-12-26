@@ -185,16 +185,48 @@ export async function showSecret(secretPath: string): Promise<SecretData> {
                           errMsg.toLowerCase().includes('cat');
     
     const ext = path.extname(secretPath).toLowerCase();
-    const isBinaryExt = ['.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.tar', '.gz', '.dmg', '.exe', '.bin', '.tar.gz'].includes(ext);
-    
+    const mimeByExt: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.avif': 'image/avif',
+      '.bmp': 'image/bmp',
+      '.ico': 'image/x-icon',
+      '.pdf': 'application/pdf',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.oga': 'audio/ogg',
+      '.opus': 'audio/ogg',
+      '.m4a': 'audio/mp4',
+      '.flac': 'audio/flac',
+      '.aac': 'audio/aac',
+      '.weba': 'audio/webm',
+      '.mp4': 'video/mp4',
+      '.m4v': 'video/mp4',
+      '.webm': 'video/webm',
+      '.mov': 'video/quicktime',
+      '.ogv': 'video/ogg',
+      '.mkv': 'video/x-matroska',
+      '.avi': 'video/x-msvideo',
+      '.txt': 'text/plain',
+      '.log': 'text/plain',
+      '.md': 'text/markdown',
+      '.markdown': 'text/markdown',
+    };
+    const isBinaryExt = [
+      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.bmp', '.ico',
+      '.pdf',
+      '.mp3', '.wav', '.ogg', '.oga', '.opus', '.m4a', '.flac', '.aac', '.weba',
+      '.mp4', '.m4v', '.webm', '.mov', '.ogv', '.mkv', '.avi',
+      '.zip', '.tar', '.gz', '.dmg', '.exe', '.bin', '.tar.gz',
+    ].includes(ext);
+
     if (isBinaryError || isBinaryExt) {
       const filename = path.basename(secretPath);
-      let mimeType = 'application/octet-stream';
-      if (ext === '.png') mimeType = 'image/png';
-      else if (ext === '.jpg' || ext === '.jpeg') mimeType = 'image/jpeg';
-      else if (ext === '.gif') mimeType = 'image/gif';
-      else if (ext === '.pdf') mimeType = 'application/pdf';
-      else if (ext === '.txt' || ext === '.log') mimeType = 'text/plain';
+      const mimeType = mimeByExt[ext] || 'application/octet-stream';
 
       return {
         password: '[Void Secure File]',
