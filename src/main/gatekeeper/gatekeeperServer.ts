@@ -72,6 +72,12 @@ export interface GatekeeperServerOptions {
   resolveCaller?: (peer: VerifiedPeer) => Promise<CallerAttribution>;
   callerOptions?: ResolveCallerOptions;
   onPrompt: (req: LegacyPinentryRequest) => Promise<LegacyPinentryResponse>;
+  /**
+   * Fires synchronously as soon as an authenticated prompt frame (`getpin` | `confirm` | `message`)
+   * arrives, BEFORE async caller attribution, intent analysis, or prompt queueing.
+   * May return an idempotent cleanup callback invoked when the prompt finishes or fails.
+   */
+  onPromptReceived?: (action: 'getpin' | 'confirm' | 'message') => (() => void) | void;
   onShutdown?: () => void;
   onAuditDecision?: (event: GatekeeperAuditEvent) => void;
   onBrokerAction?: (
@@ -115,6 +121,7 @@ export class GatekeeperServer {
   private readonly requireVerifiedPeer: boolean;
   private readonly resolveCallerFn: (peer: VerifiedPeer) => Promise<CallerAttribution>;
   private readonly onPrompt: (req: LegacyPinentryRequest) => Promise<LegacyPinentryResponse>;
+  private readonly onPromptReceived?: GatekeeperServerOptions['onPromptReceived'];
   private readonly onShutdown?: () => void;
   private readonly onAuditDecision?: (event: GatekeeperAuditEvent) => void;
   private readonly onBrokerAction?: (
@@ -139,6 +146,7 @@ export class GatekeeperServer {
     this.resolveCallerFn =
       options.resolveCaller ?? ((peer) => resolveCallerAttribution(peer, options.callerOptions));
     this.onPrompt = options.onPrompt;
+    this.onPromptReceived = options.onPromptReceived;
     this.onShutdown = options.onShutdown;
     this.onAuditDecision = options.onAuditDecision;
     this.onBrokerAction = options.onBrokerAction;
@@ -249,106 +257,137 @@ export class GatekeeperServer {
       return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Unknown action' };
     }
 
-    let caller: CallerAttribution | undefined;
-    if (peer) {
+    let released = false;
+    let incomingCleanup: (() => void) | void;
+    const releaseIncomingPrompt = () => {
+      if (released) return;
+      released = true;
       try {
-        caller = await this.resolveCallerFn(peer);
+        incomingCleanup?.();
       } catch {
-        caller = {
-          pid: peer.pid,
-          ...(typeof peer.uid === 'number' ? { uid: peer.uid } : {}),
-          ...(typeof peer.gid === 'number' ? { gid: peer.gid } : {}),
-          ...(peer.sid ? { sid: peer.sid } : {}),
-          verified: peer.verified,
-          transport: peer.transport,
-        };
+        // Lifecycle cleanup must never break prompt responses
       }
-    }
-
-    if (isBrokerAction) {
-      if (!this.onBrokerAction) {
-        return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Broker actions are not enabled' };
-      }
-      try {
-        return await this.onBrokerAction(msg.action as BrokerIpcAction, msg as Record<string, unknown>, caller);
-      } catch (err: unknown) {
-        return {
-          ok: false,
-          errorCode: ERR_CANCELLED,
-          errorMessage: err instanceof Error ? err.message : 'Broker operation failed',
-        };
-      }
-    }
-
-    const req: LegacyPinentryRequest = {
-      action: msg.action as 'getpin' | 'confirm' | 'message',
-      title: typeof msg.title === 'string' ? msg.title : '',
-      desc: typeof msg.desc === 'string' ? msg.desc : '',
-      prompt: typeof msg.prompt === 'string' ? msg.prompt : '',
-      error: typeof msg.error === 'string' ? msg.error : '',
-      okLabel: typeof msg.okLabel === 'string' ? msg.okLabel : '',
-      cancelLabel: typeof msg.cancelLabel === 'string' ? msg.cancelLabel : '',
-      notOkLabel: typeof msg.notOkLabel === 'string' ? msg.notOkLabel : '',
-      repeatPrompt: typeof msg.repeatPrompt === 'string' ? msg.repeatPrompt : '',
-      repeatError: typeof msg.repeatError === 'string' ? msg.repeatError : '',
-      qualityBar: typeof msg.qualityBar === 'string' ? msg.qualityBar : '',
-      keyInfo: typeof msg.keyInfo === 'string' ? msg.keyInfo : '',
-      ...(caller ? { caller } : {}),
     };
 
-    // Attach strictly advisory intent summary; never fail open or bypass human consent.
-    if (this.intentAnalyzer) {
-      const baseline = analyzeIntentDeterministically({
-        action: req.action,
-        title: req.title,
-        desc: req.desc,
-        keyInfo: req.keyInfo,
-        caller: req.caller,
-      });
+    if (!isBrokerAction && this.onPromptReceived) {
       try {
-        const candidate = await this.intentAnalyzer(req);
-        req.intentSummary = candidate
-          ? sanitizeAdvisoryIntentSummary(candidate, baseline)
-          : baseline;
+        incomingCleanup = this.onPromptReceived(msg.action as 'getpin' | 'confirm' | 'message');
       } catch {
-        req.intentSummary = baseline;
+        // Lifecycle hook errors must never block prompt handling
       }
     }
 
-    // Serialize prompts so concurrent gpg calls never clobber each other.
-    return new Promise<Record<string, unknown>>((resolve) => {
-      this.queue = this.queue
-        .then(async () => {
-          let response: LegacyPinentryResponse;
-          try {
-            response = await this.onPrompt(req);
-          } catch (err: unknown) {
-            response = {
-              ok: false,
-              errorCode: ERR_CANCELLED,
-              errorMessage: err instanceof Error ? err.message : 'Operation cancelled',
-            };
-          }
+    let handedOffToQueue = false;
+    try {
+      let caller: CallerAttribution | undefined;
+      if (peer) {
+        try {
+          caller = await this.resolveCallerFn(peer);
+        } catch {
+          caller = {
+            pid: peer.pid,
+            ...(typeof peer.uid === 'number' ? { uid: peer.uid } : {}),
+            ...(typeof peer.gid === 'number' ? { gid: peer.gid } : {}),
+            ...(peer.sid ? { sid: peer.sid } : {}),
+            verified: peer.verified,
+            transport: peer.transport,
+          };
+        }
+      }
 
-          if (this.onAuditDecision) {
-            try {
-              this.onAuditDecision({
-                action: req.action,
-                decision: inferDecision(response),
-                caller: req.caller,
-                keyInfo: req.keyInfo || undefined,
-                timestamp: new Date().toISOString(),
-              });
-            } catch {
-              // Audit hooks must never break prompt responses
-            }
-          }
+      if (isBrokerAction) {
+        if (!this.onBrokerAction) {
+          return { ok: false, errorCode: ERR_UNKNOWN_COMMAND, errorMessage: 'Broker actions are not enabled' };
+        }
+        try {
+          return await this.onBrokerAction(msg.action as BrokerIpcAction, msg as Record<string, unknown>, caller);
+        } catch (err: unknown) {
+          return {
+            ok: false,
+            errorCode: ERR_CANCELLED,
+            errorMessage: err instanceof Error ? err.message : 'Broker operation failed',
+          };
+        }
+      }
 
-          resolve(response as unknown as Record<string, unknown>);
-        })
-        .catch(() => {
-          resolve({ ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Operation cancelled' });
+      const req: LegacyPinentryRequest = {
+        action: msg.action as 'getpin' | 'confirm' | 'message',
+        title: typeof msg.title === 'string' ? msg.title : '',
+        desc: typeof msg.desc === 'string' ? msg.desc : '',
+        prompt: typeof msg.prompt === 'string' ? msg.prompt : '',
+        error: typeof msg.error === 'string' ? msg.error : '',
+        okLabel: typeof msg.okLabel === 'string' ? msg.okLabel : '',
+        cancelLabel: typeof msg.cancelLabel === 'string' ? msg.cancelLabel : '',
+        notOkLabel: typeof msg.notOkLabel === 'string' ? msg.notOkLabel : '',
+        repeatPrompt: typeof msg.repeatPrompt === 'string' ? msg.repeatPrompt : '',
+        repeatError: typeof msg.repeatError === 'string' ? msg.repeatError : '',
+        qualityBar: typeof msg.qualityBar === 'string' ? msg.qualityBar : '',
+        keyInfo: typeof msg.keyInfo === 'string' ? msg.keyInfo : '',
+        ...(caller ? { caller } : {}),
+      };
+
+      // Attach strictly advisory intent summary; never fail open or bypass human consent.
+      if (this.intentAnalyzer) {
+        const baseline = analyzeIntentDeterministically({
+          action: req.action,
+          title: req.title,
+          desc: req.desc,
+          keyInfo: req.keyInfo,
+          caller: req.caller,
         });
-    });
+        try {
+          const candidate = await this.intentAnalyzer(req);
+          req.intentSummary = candidate
+            ? sanitizeAdvisoryIntentSummary(candidate, baseline)
+            : baseline;
+        } catch {
+          req.intentSummary = baseline;
+        }
+      }
+
+      // Serialize prompts so concurrent gpg calls never clobber each other.
+      handedOffToQueue = true;
+      return new Promise<Record<string, unknown>>((resolve) => {
+        this.queue = this.queue
+          .then(async () => {
+            let response: LegacyPinentryResponse;
+            try {
+              response = await this.onPrompt(req);
+            } catch (err: unknown) {
+              response = {
+                ok: false,
+                errorCode: ERR_CANCELLED,
+                errorMessage: err instanceof Error ? err.message : 'Operation cancelled',
+              };
+            }
+
+            if (this.onAuditDecision) {
+              try {
+                this.onAuditDecision({
+                  action: req.action,
+                  decision: inferDecision(response),
+                  caller: req.caller,
+                  keyInfo: req.keyInfo || undefined,
+                  timestamp: new Date().toISOString(),
+                });
+              } catch {
+                // Audit hooks must never break prompt responses
+              }
+            }
+
+            resolve(response as unknown as Record<string, unknown>);
+          })
+          .catch(() => {
+            resolve({ ok: false, errorCode: ERR_CANCELLED, errorMessage: 'Operation cancelled' });
+          })
+          .finally(() => {
+            releaseIncomingPrompt();
+          });
+      });
+    } finally {
+      if (!handedOffToQueue) {
+        releaseIncomingPrompt();
+      }
+    }
   }
 }

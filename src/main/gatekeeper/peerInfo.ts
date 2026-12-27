@@ -166,6 +166,47 @@ async function readDarwinProcess(pid: number, execFn: CommandRunner): Promise<Ra
   }
 }
 
+interface RawWindowsProcessObject {
+  ProcessId?: number;
+  ParentProcessId?: number;
+  Name?: string;
+  ExecutablePath?: string;
+  CommandLine?: string;
+}
+
+function parseWindowsProcessObject(
+  parsed: RawWindowsProcessObject | null | undefined,
+  fallbackPid?: number
+): RawProcessInfo | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const pid =
+    typeof parsed.ProcessId === 'number' && isValidPid(parsed.ProcessId)
+      ? Math.trunc(parsed.ProcessId)
+      : fallbackPid !== undefined && isValidPid(fallbackPid)
+        ? Math.trunc(fallbackPid)
+        : undefined;
+  if (!pid) return null;
+  const ppid = typeof parsed.ParentProcessId === 'number' && isValidPid(parsed.ParentProcessId)
+    ? Math.trunc(parsed.ParentProcessId)
+    : undefined;
+  const executablePath = typeof parsed.ExecutablePath === 'string' && parsed.ExecutablePath.trim()
+    ? parsed.ExecutablePath.trim()
+    : undefined;
+  const processName = typeof parsed.Name === 'string' && parsed.Name.trim()
+    ? parsed.Name.trim()
+    : executablePath
+      ? path.win32.basename(executablePath)
+      : undefined;
+  const commandLine = sanitizeCommandLine(parsed.CommandLine);
+  return {
+    pid,
+    ppid,
+    processName,
+    executablePath,
+    commandLine,
+  };
+}
+
 async function readWindowsProcess(pid: number, execFn: CommandRunner): Promise<RawProcessInfo | null> {
   if (!isValidPid(pid)) return null;
   const safePid = Math.trunc(pid);
@@ -179,34 +220,55 @@ async function readWindowsProcess(pid: number, execFn: CommandRunner): Promise<R
     ]);
     const trimmed = stdout.trim();
     if (!trimmed) return null;
-    const parsed = JSON.parse(trimmed) as {
-      ProcessId?: number;
-      ParentProcessId?: number;
-      Name?: string;
-      ExecutablePath?: string;
-      CommandLine?: string;
-    };
-    const ppid = typeof parsed.ParentProcessId === 'number' && isValidPid(parsed.ParentProcessId)
-      ? parsed.ParentProcessId
-      : undefined;
-    const executablePath = typeof parsed.ExecutablePath === 'string' && parsed.ExecutablePath.trim()
-      ? parsed.ExecutablePath.trim()
-      : undefined;
-    const processName = typeof parsed.Name === 'string' && parsed.Name.trim()
-      ? parsed.Name.trim()
-      : executablePath
-        ? path.win32.basename(executablePath)
-        : undefined;
-    const commandLine = sanitizeCommandLine(parsed.CommandLine);
-    return {
-      pid: safePid,
-      ppid,
-      processName,
-      executablePath,
-      commandLine,
-    };
+    const parsed = JSON.parse(trimmed) as RawWindowsProcessObject;
+    return parseWindowsProcessObject(parsed, safePid);
   } catch {
     return null;
+  }
+}
+
+async function readWindowsProcessChain(
+  pid: number,
+  maxDepth: number,
+  execFn: CommandRunner
+): Promise<{ self: RawProcessInfo | null; parents: RawProcessInfo[] | null }> {
+  if (!isValidPid(pid)) return { self: null, parents: null };
+  const safePid = Math.trunc(pid);
+  const safeMaxDepth = Math.max(0, Math.trunc(maxDepth));
+  const psScript = `$c=@();$seen=@{};$p=Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=${safePid}" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine;for($i=0;$i -le ${safeMaxDepth} -and $p;$i++){$id=[int]$p.ProcessId;if($seen.ContainsKey($id)){break};$seen[$id]=$true;$c+=$p;$cur=[int]$p.ParentProcessId;if($i -ge ${safeMaxDepth} -or $cur -le 0 -or $seen.ContainsKey($cur)){break};$p=Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$cur" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine};@{chain=@($c)} | ConvertTo-Json -Compress -Depth 3`;
+  try {
+    const { stdout } = await execFn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      psScript,
+    ]);
+    const trimmed = stdout.trim();
+    if (!trimmed) return { self: null, parents: null };
+    const parsed = JSON.parse(trimmed) as RawWindowsProcessObject & {
+      chain?: RawWindowsProcessObject | RawWindowsProcessObject[];
+    };
+    if (parsed && typeof parsed === 'object' && 'chain' in parsed) {
+      const items = Array.isArray(parsed.chain)
+        ? parsed.chain
+        : parsed.chain
+          ? [parsed.chain]
+          : [];
+      const self = parseWindowsProcessObject(items[0], safePid);
+      if (!self) return { self: null, parents: [] };
+      const parents: RawProcessInfo[] = [];
+      const visited = new Set<number>([self.pid]);
+      for (let i = 1; i < items.length && parents.length < safeMaxDepth; i += 1) {
+        const entry = parseWindowsProcessObject(items[i]);
+        if (!entry || visited.has(entry.pid)) break;
+        visited.add(entry.pid);
+        parents.push(entry);
+      }
+      return { self, parents };
+    }
+    return { self: parseWindowsProcessObject(parsed, safePid), parents: null };
+  } catch {
+    return { self: null, parents: null };
   }
 }
 
@@ -258,7 +320,17 @@ export async function resolveCallerAttribution(
     readFileSync: (p, enc) => fs.readFileSync(p, enc),
   };
 
-  const self = await readProcessByPlatform(peer.pid, platform, execFn, procFs);
+  let self: RawProcessInfo | null = null;
+  let preloadedParents: RawProcessInfo[] | null = null;
+
+  if (platform === 'win32') {
+    const chainResult = await readWindowsProcessChain(peer.pid, maxDepth, execFn);
+    self = chainResult.self;
+    preloadedParents = chainResult.parents;
+  } else {
+    self = await readProcessByPlatform(peer.pid, platform, execFn, procFs);
+  }
+
   if (!self) {
     return base;
   }
@@ -268,19 +340,30 @@ export async function resolveCallerAttribution(
   if (self.commandLine) base.commandLine = self.commandLine;
 
   const parentChain: CallerParentInfo[] = [];
-  const visited = new Set<number>([peer.pid]);
-  let nextPid = self.ppid;
+  if (preloadedParents !== null) {
+    for (const parent of preloadedParents) {
+      if (parentChain.length >= maxDepth) break;
+      parentChain.push({
+        pid: parent.pid,
+        ...(parent.processName ? { processName: parent.processName } : {}),
+        ...(parent.executablePath ? { executablePath: parent.executablePath } : {}),
+      });
+    }
+  } else {
+    const visited = new Set<number>([peer.pid]);
+    let nextPid = self.ppid;
 
-  while (nextPid && isValidPid(nextPid) && !visited.has(nextPid) && parentChain.length < maxDepth) {
-    visited.add(nextPid);
-    const parent = await readProcessByPlatform(nextPid, platform, execFn, procFs);
-    if (!parent) break;
-    parentChain.push({
-      pid: parent.pid,
-      ...(parent.processName ? { processName: parent.processName } : {}),
-      ...(parent.executablePath ? { executablePath: parent.executablePath } : {}),
-    });
-    nextPid = parent.ppid;
+    while (nextPid && isValidPid(nextPid) && !visited.has(nextPid) && parentChain.length < maxDepth) {
+      visited.add(nextPid);
+      const parent = await readProcessByPlatform(nextPid, platform, execFn, procFs);
+      if (!parent) break;
+      parentChain.push({
+        pid: parent.pid,
+        ...(parent.processName ? { processName: parent.processName } : {}),
+        ...(parent.executablePath ? { executablePath: parent.executablePath } : {}),
+      });
+      nextPid = parent.ppid;
+    }
   }
 
   if (parentChain.length > 0) {
