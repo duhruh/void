@@ -248,4 +248,74 @@ describe('GatekeeperServer', () => {
       await server.stop();
     }
   });
+
+  it('invokes onPromptReceived synchronously before resolveCaller and runs cleanup after onPrompt finishes or throws', async () => {
+    const endpoint = makeTestEndpoint();
+    const events: string[] = [];
+    let shouldThrow = false;
+
+    const server = new GatekeeperServer({
+      endpoint,
+      verifyPeer: () => ({
+        pid: 4242,
+        sid: 'S-1-5-21-USER',
+        verified: true,
+        transport: 'named-pipe',
+      }),
+      expectedIdentity: { checkSid: true, sid: 'S-1-5-21-USER' },
+      onPromptReceived: (action) => {
+        events.push(`received:${action}`);
+        return () => {
+          events.push(`released:${action}`);
+        };
+      },
+      resolveCaller: async (peer) => {
+        events.push('resolveCaller:start');
+        await new Promise((r) => setTimeout(r, 25));
+        events.push('resolveCaller:end');
+        return { ...peer, processName: 'pinentry-void.exe' };
+      },
+      onPrompt: async () => {
+        events.push('onPrompt:start');
+        await new Promise((r) => setTimeout(r, 10));
+        if (shouldThrow) {
+          events.push('onPrompt:throw');
+          throw new Error('boom');
+        }
+        events.push('onPrompt:end');
+        return { ok: true, pin: '123456' };
+      },
+    });
+
+    await server.start();
+    try {
+      const okRes = await sendJson(endpoint, { action: 'getpin', title: 'Unlock' });
+      expect(okRes).toEqual({ ok: true, pin: '123456' });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(events).toEqual([
+        'received:getpin',
+        'resolveCaller:start',
+        'resolveCaller:end',
+        'onPrompt:start',
+        'onPrompt:end',
+        'released:getpin',
+      ]);
+
+      events.length = 0;
+      shouldThrow = true;
+      const errRes = await sendJson(endpoint, { action: 'getpin', title: 'Unlock' });
+      expect(errRes).toMatchObject({ ok: false, errorMessage: 'boom' });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(events).toEqual([
+        'received:getpin',
+        'resolveCaller:start',
+        'resolveCaller:end',
+        'onPrompt:start',
+        'onPrompt:throw',
+        'released:getpin',
+      ]);
+    } finally {
+      await server.stop();
+    }
+  });
 });

@@ -666,4 +666,117 @@ describe('GatekeeperPopup Component', () => {
     expect(hideHint).toHaveBeenCalled();
     expect((window as any).gatekeeper.respond).not.toHaveBeenCalled();
   });
+
+  it('blocks accidental 44-char cc-prefixed Yubico OTP in legacy-pin input and clears the field', async () => {
+    const respond = vi.fn().mockResolvedValue(undefined);
+    let onPromptCb: ((req: any) => void) | null = null;
+    (window as any).gatekeeper = {
+      onPrompt: vi.fn((cb: (req: any) => void) => {
+        onPromptCb = cb;
+        return vi.fn();
+      }),
+      onDismiss: vi.fn(() => vi.fn()),
+      getActivePrompt: vi.fn().mockResolvedValue(null),
+      resize: vi.fn().mockResolvedValue(undefined),
+      respond,
+      hideHint: vi.fn().mockResolvedValue(undefined),
+    };
+
+    render(<GatekeeperPopup config={mockConfig} />);
+
+    await act(async () => {
+      onPromptCb!({
+        id: 'pin-otp-guard-1',
+        mode: 'legacy-pin',
+        payload: {
+          action: 'getpin',
+          title: 'Unlock YubiKey',
+          desc: 'Please enter the PIN',
+          prompt: 'PIN:',
+          error: '',
+          okLabel: 'OK',
+          cancelLabel: 'Cancel',
+          notOkLabel: '',
+          repeatPrompt: '',
+          repeatError: '',
+          qualityBar: '',
+          keyInfo: 's/CARD1',
+        },
+      });
+    });
+
+    const input = screen.getByLabelText('PIN') as HTMLInputElement;
+    const otp = 'ccccccbcdefghijklnrtuvcbdefghijklnrtuvcbdefg';
+    fireEvent.change(input, { target: { value: otp } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(respond).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'YubiKey touch input detected in the PIN field'
+    );
+    expect((screen.getByLabelText('PIN') as HTMLInputElement).value).toBe('');
+  });
+
+  it('blocks rapid HID ModHex burst in legacy-pin input while allowing normal PIN submission', async () => {
+    const respond = vi.fn().mockResolvedValue(undefined);
+    let onPromptCb: ((req: any) => void) | null = null;
+    (window as any).gatekeeper = {
+      onPrompt: vi.fn((cb: (req: any) => void) => {
+        onPromptCb = cb;
+        return vi.fn();
+      }),
+      onDismiss: vi.fn(() => vi.fn()),
+      getActivePrompt: vi.fn().mockResolvedValue(null),
+      resize: vi.fn().mockResolvedValue(undefined),
+      respond,
+      hideHint: vi.fn().mockResolvedValue(undefined),
+    };
+
+    render(<GatekeeperPopup config={mockConfig} />);
+
+    await act(async () => {
+      onPromptCb!({
+        id: 'pin-otp-guard-2',
+        mode: 'legacy-pin',
+        payload: {
+          action: 'getpin',
+          title: 'Unlock YubiKey',
+          desc: 'Please enter the PIN',
+          prompt: 'PIN:',
+          error: '',
+          okLabel: 'OK',
+          cancelLabel: 'Cancel',
+          notOkLabel: '',
+          repeatPrompt: '',
+          repeatError: '',
+          qualityBar: '',
+          keyInfo: 's/CARD1',
+        },
+      });
+    });
+
+    const input = screen.getByLabelText('PIN') as HTMLInputElement;
+    const burst = 'vvbbbbbcdefghijklnrtuvcbdefghijklnrtuvcbdefg';
+    for (const ch of burst) {
+      fireEvent.keyDown(input, { key: ch });
+    }
+    fireEvent.change(input, { target: { value: burst } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(respond).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'YubiKey touch input detected in the PIN field'
+    );
+
+    const retryInput = screen.getByLabelText('PIN') as HTMLInputElement;
+    fireEvent.change(retryInput, { target: { value: '123456' } });
+    fireEvent.submit(retryInput.closest('form')!);
+
+    expect(respond).toHaveBeenCalledWith({
+      id: 'pin-otp-guard-2',
+      ok: true,
+      decision: 'approved',
+      pin: '123456',
+    });
+  });
 });
