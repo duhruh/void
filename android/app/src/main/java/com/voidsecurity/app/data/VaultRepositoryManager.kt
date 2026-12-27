@@ -931,27 +931,77 @@ class VaultRepositoryManager(
 
     suspend fun syncVault(vault: PersistedVaultConfig): GitSyncOutcome = withContext(Dispatchers.IO) {
         val token = if (vault.useHttpsToken) loadSecretString(httpsTokenSlot(vault.id)) else null
-        gitRepo.pullAndPush(File(vault.localPath), token)
+        val outcome = gitRepo.pullAndPush(File(vault.localPath), token)
+        if (outcome is GitSyncOutcome.Synced && outcome.pulledChanges) {
+            cachedIndexJson.remove(vault.id)
+        }
+        outcome
     }
 
-    suspend fun syncAllVaults(): String {
-        val vaults = listVaultConfigs()
-        if (vaults.isEmpty()) return "No vaults configured."
+    suspend fun syncVaults(targetVaultId: String? = null): VaultSyncSummary {
+        val allVaults = listVaultConfigs()
+        if (allVaults.isEmpty()) {
+            return VaultSyncSummary(
+                totalVaults = 0,
+                attemptedRemoteVaults = 0,
+                syncedVaults = 0,
+                pulledChanges = false,
+                pushedChanges = false,
+                upToDateVaults = 0,
+            )
+        }
+        val scopedVaults = if (targetVaultId != null) {
+            allVaults.filter { it.id == targetVaultId }.ifEmpty { allVaults }
+        } else {
+            allVaults
+        }
+        val prefixWithAlias = scopedVaults.size > 1
+        var attemptedRemote = 0
         var synced = 0
-        var errors = 0
-        vaults.forEach { v ->
+        var pulledChanges = false
+        var pushedChanges = false
+        var upToDate = 0
+        val conflicts = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+
+        scopedVaults.forEach { v ->
             if (v.remoteUrl.isNotBlank()) {
-                when (syncVault(v)) {
-                    is GitSyncOutcome.Synced, is GitSyncOutcome.UpToDate -> synced++
-                    is GitSyncOutcome.Conflict, is GitSyncOutcome.Error -> errors++
+                attemptedRemote++
+                val prefix = if (prefixWithAlias) "${v.alias}: " else ""
+                when (val outcome = syncVault(v)) {
+                    is GitSyncOutcome.Synced -> {
+                        synced++
+                        if (outcome.pulledChanges) pulledChanges = true
+                        if (outcome.pushedChanges) pushedChanges = true
+                    }
+                    is GitSyncOutcome.UpToDate -> {
+                        upToDate++
+                    }
+                    is GitSyncOutcome.Conflict -> {
+                        conflicts += "$prefix${outcome.message}"
+                    }
+                    is GitSyncOutcome.Error -> {
+                        errors += "$prefix${outcome.message}"
+                    }
                 }
             }
         }
-        return when {
-            errors > 0 -> "Synced $synced vault(s); $errors failed."
-            synced > 0 -> "Synced $synced vault(s)."
-            else -> "All local vaults are up to date."
-        }
+
+        return VaultSyncSummary(
+            totalVaults = scopedVaults.size,
+            attemptedRemoteVaults = attemptedRemote,
+            syncedVaults = synced,
+            pulledChanges = pulledChanges,
+            pushedChanges = pushedChanges,
+            upToDateVaults = upToDate,
+            conflictMessages = conflicts,
+            errorMessages = errors,
+        )
+    }
+
+    suspend fun syncAllVaults(): String {
+        val banner = VaultSyncFormatter.formatSyncBanner(syncVaults(targetVaultId = null))
+        return if (banner.detail != null) "${banner.message}: ${banner.detail}" else banner.message
     }
 
     fun removeVault(vaultId: String) {

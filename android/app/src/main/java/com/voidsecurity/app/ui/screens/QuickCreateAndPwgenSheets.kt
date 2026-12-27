@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +54,8 @@ fun QuickCreateSheetContent(
     initialDomain: String = "",
     initialUsername: String = "",
     existingPaths: Set<String> = emptySet(),
+    isSaving: Boolean = false,
+    errorMessage: String? = null,
     onSave: (path: String, password: String, metadata: Map<String, String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -88,7 +91,7 @@ fun QuickCreateSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text("Quick Create", style = MaterialTheme.typography.headlineMedium, color = VoidColors.ObsidianTextPrimary)
-            IconButton(onClick = onDismiss) {
+            IconButton(onClick = onDismiss, enabled = !isSaving) {
                 Icon(Icons.Outlined.Close, contentDescription = "Close", tint = tokens.textSoft)
             }
         }
@@ -103,6 +106,7 @@ fun QuickCreateSheetContent(
             listOf("website" to "Website", "pin" to "PIN", "generic" to "Generic").forEach { (id, label) ->
                 FilterChip(
                     selected = mode == id,
+                    enabled = !isSaving,
                     onClick = {
                         mode = id
                         password = when (id) {
@@ -120,6 +124,7 @@ fun QuickCreateSheetContent(
             OutlinedTextField(
                 value = domain,
                 onValueChange = { domain = it },
+                enabled = !isSaving,
                 label = { Text(if (mode == "pin") "Authority" else if (mode == "generic") "Path" else "Domain") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
@@ -128,6 +133,7 @@ fun QuickCreateSheetContent(
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
+                enabled = !isSaving,
                 label = { Text(if (mode == "pin") "Label" else "Username") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
@@ -163,13 +169,16 @@ fun QuickCreateSheetContent(
                 color = VoidColors.ObsidianTextPrimary,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = {
-                password = when {
-                    mode == "pin" -> runCatching { pwgenPin(6u) }.getOrDefault("")
-                    usePassphrase -> runCatching { pwgenPassphrase(4u, "-", true, true) }.getOrDefault("")
-                    else -> runCatching { pwgenPassword(24u, true, true, true, useSymbols, false) }.getOrDefault("")
-                }
-            }) {
+            IconButton(
+                enabled = !isSaving,
+                onClick = {
+                    password = when {
+                        mode == "pin" -> runCatching { pwgenPin(6u) }.getOrDefault("")
+                        usePassphrase -> runCatching { pwgenPassphrase(4u, "-", true, true) }.getOrDefault("")
+                        else -> runCatching { pwgenPassword(24u, true, true, true, useSymbols, false) }.getOrDefault("")
+                    }
+                },
+            ) {
                 Icon(Icons.Outlined.Autorenew, contentDescription = "Regenerate", tint = VoidColors.VioletSoft)
             }
         }
@@ -179,6 +188,7 @@ fun QuickCreateSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = useSymbols,
+                    enabled = !isSaving,
                     onClick = {
                         useSymbols = !useSymbols
                         usePassphrase = false
@@ -188,6 +198,7 @@ fun QuickCreateSheetContent(
                 )
                 FilterChip(
                     selected = usePassphrase,
+                    enabled = !isSaving,
                     onClick = {
                         usePassphrase = !usePassphrase
                         password = if (usePassphrase) {
@@ -201,9 +212,29 @@ fun QuickCreateSheetContent(
             }
         }
 
+        if (!errorMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.labelSmall,
+                color = VoidColors.AlertRose,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(VoidColors.AlertRose.copy(alpha = 0.14f))
+                    .border(1.dp, VoidColors.AlertRose.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+
         Spacer(Modifier.height(16.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !isSaving,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+            ) {
                 Text("Cancel")
             }
             Button(
@@ -212,12 +243,22 @@ fun QuickCreateSheetContent(
                         onSave(previewPath, password, built?.metadata ?: emptyMap())
                     }
                 },
-                enabled = previewPath.isNotEmpty() && password.isNotEmpty(),
+                enabled = !isSaving && previewPath.isNotEmpty() && password.isNotEmpty(),
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = VoidColors.VioletCore, contentColor = Color.White),
             ) {
-                Text("Save & Sync")
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Saving & syncing…")
+                } else {
+                    Text("Save & Sync")
+                }
             }
         }
     }

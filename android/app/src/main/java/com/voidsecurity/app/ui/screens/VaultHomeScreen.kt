@@ -1,5 +1,17 @@
 package com.voidsecurity.app.ui.screens
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,9 +32,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Nfc
@@ -32,8 +48,11 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,22 +62,37 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voidsecurity.app.data.MountedVaultUi
+import com.voidsecurity.app.data.StatusBannerState
+import com.voidsecurity.app.data.StatusBannerTone
 import com.voidsecurity.app.data.VaultEntryUi
 import com.voidsecurity.app.ui.components.StatusPill
 import com.voidsecurity.app.ui.components.VoidAnimatedLogo
+import com.voidsecurity.app.ui.components.VoidSingularityVariant
 import com.voidsecurity.app.ui.theme.LocalVoidTokens
 import com.voidsecurity.app.ui.theme.VoidColors
 import com.voidsecurity.app.ui.theme.VoidFonts
 import uniffi.void_core.parseQuickCommand
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultHomeScreen(
     vaults: List<MountedVaultUi>,
@@ -76,9 +110,39 @@ fun VaultHomeScreen(
     onOpenSettings: () -> Unit,
     onSyncAll: () -> Unit,
     onAddVault: () -> Unit = {},
-    statusBanner: String? = null,
+    isSyncing: Boolean = false,
+    statusBanner: StatusBannerState? = null,
+    onDismissBanner: () -> Unit = {},
+    recentlyAddedEntryIds: Set<String> = emptySet(),
 ) {
     val tokens = LocalVoidTokens.current
+    val view = LocalView.current
+    val pullToRefreshState = rememberPullToRefreshState()
+    var wasPastThreshold by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pullToRefreshState.distanceFraction, isSyncing) {
+        val past = !isSyncing && pullToRefreshState.distanceFraction >= 1f
+        if (past && !wasPastThreshold) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        wasPastThreshold = past
+    }
+
+    val syncRotation = if (isSyncing) {
+        val syncTransition = rememberInfiniteTransition(label = "vault-sync-spin")
+        val angle by syncTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = -360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 950, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "vault-sync-angle",
+        )
+        angle
+    } else {
+        0f
+    }
     val slashCmd = if (searchQuery.trim().startsWith("/")) {
         runCatching { parseQuickCommand(searchQuery) }.getOrNull()
     } else {
@@ -123,7 +187,14 @@ fun VaultHomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    VoidAnimatedLogo(size = 34.dp)
+                    VoidAnimatedLogo(
+                        size = 34.dp,
+                        variant = if (isSyncing) {
+                            VoidSingularityVariant.GRAVITATIONAL_PULL
+                        } else {
+                            VoidSingularityVariant.AURORA_TIDE
+                        },
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text("Void", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
@@ -135,8 +206,16 @@ fun VaultHomeScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onSyncAll) {
-                        Icon(Icons.Outlined.Sync, contentDescription = "Sync", tint = VoidColors.CyanHorizon)
+                    IconButton(
+                        onClick = onSyncAll,
+                        enabled = !isSyncing,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Sync,
+                            contentDescription = if (isSyncing) "Syncing" else "Sync",
+                            tint = VoidColors.CyanHorizon,
+                            modifier = Modifier.graphicsLayer { rotationZ = syncRotation },
+                        )
                     }
                     IconButton(onClick = onOpenPwgen) {
                         Icon(Icons.Outlined.Password, contentDescription = "Password Generator", tint = VoidColors.VioletSoft)
@@ -227,22 +306,16 @@ fun VaultHomeScreen(
                 }
             }
 
-            if (!statusBanner.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(VoidColors.VioletCore.copy(alpha = 0.14f))
-                        .border(1.dp, VoidColors.VioletSoft.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        statusBanner,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VoidColors.ObsidianTextPrimary,
-                    )
+            AnimatedVisibility(
+                visible = statusBanner != null,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                statusBanner?.let { banner ->
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        SyncStatusBanner(banner = banner, onDismiss = onDismissBanner)
+                    }
                 }
             }
 
@@ -277,65 +350,199 @@ fun VaultHomeScreen(
             }
 
             Spacer(Modifier.height(14.dp))
-            // Entries list or clean empty state
-            if (filtered.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(tokens.glassBg)
-                        .border(1.dp, tokens.borderHair, RoundedCornerShape(22.dp))
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    VoidAnimatedLogo(size = 48.dp, pulseActive = true)
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = if (searchQuery.isNotBlank()) "No matching secrets" else "No secrets yet",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+            // Entries list or clean empty state with pull-to-refresh
+            PullToRefreshBox(
+                isRefreshing = isSyncing,
+                onRefresh = onSyncAll,
+                state = pullToRefreshState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullToRefreshState,
+                        isRefreshing = isSyncing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        color = VoidColors.CyanHorizon,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (searchQuery.isNotBlank()) {
-                            "Try another search or use /new domain user."
-                        } else {
-                            "Create your first encrypted entry or sync from your Git remote."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSoft,
-                    )
-                    if (searchQuery.isBlank()) {
-                        Spacer(Modifier.height(16.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { onOpenQuickCreate("", "") },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = VoidColors.VioletCore,
-                                    contentColor = Color.White,
-                                ),
-                            ) {
-                                Text("Create Secret")
-                            }
-                            OutlinedButton(
-                                onClick = onSyncAll,
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Text("Sync Remote")
+                },
+            ) {
+                if (filtered.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(tokens.glassBg)
+                                .border(1.dp, tokens.borderHair, RoundedCornerShape(22.dp))
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            VoidAnimatedLogo(
+                                size = 48.dp,
+                                variant = if (isSyncing) {
+                                    VoidSingularityVariant.GRAVITATIONAL_PULL
+                                } else {
+                                    VoidSingularityVariant.SINGULARITY_PULSE
+                                },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) "No matching secrets" else "No secrets yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Try another search or use /new domain user."
+                                } else {
+                                    "Pull down to sync from your Git remote, or create your first encrypted entry."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSoft,
+                            )
+                            if (searchQuery.isBlank()) {
+                                Spacer(Modifier.height(16.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { onOpenQuickCreate("", "") },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = VoidColors.VioletCore,
+                                            contentColor = Color.White,
+                                        ),
+                                    ) {
+                                        Text("Create Secret")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onSyncAll,
+                                        enabled = !isSyncing,
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        if (isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = VoidColors.CyanHorizon,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Syncing…")
+                                        } else {
+                                            Text("Sync Remote")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
-                ) {
-                    items(filtered, key = { it.id }) { entry ->
-                        VaultEntryRow(entry = entry, onClick = { onOpenEntry(entry) })
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+                    ) {
+                        items(filtered, key = { it.id }) { entry ->
+                            VaultEntryRow(
+                                entry = entry,
+                                isNew = entry.id in recentlyAddedEntryIds,
+                                onClick = { onOpenEntry(entry) },
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncStatusBanner(
+    banner: StatusBannerState,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalVoidTokens.current
+    val accent = when (banner.tone) {
+        StatusBannerTone.SYNCING -> VoidColors.CyanHorizon
+        StatusBannerTone.SUCCESS -> VoidColors.SuccessTeal
+        StatusBannerTone.WARNING -> VoidColors.AlertAmber
+        StatusBannerTone.ERROR -> VoidColors.AlertRose
+        StatusBannerTone.INFO -> VoidColors.VioletSoft
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(accent.copy(alpha = 0.14f))
+            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when (banner.tone) {
+            StatusBannerTone.SYNCING -> CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 2.dp,
+                color = accent,
+            )
+            StatusBannerTone.SUCCESS -> Icon(
+                imageVector = Icons.Outlined.CloudDone,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp),
+            )
+            StatusBannerTone.WARNING -> Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp),
+            )
+            StatusBannerTone.ERROR -> Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp),
+            )
+            StatusBannerTone.INFO -> Icon(
+                imageVector = Icons.Outlined.Sync,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = banner.message,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (!banner.detail.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = banner.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSoft,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (banner.tone != StatusBannerTone.SYNCING) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Dismiss",
+                    tint = tokens.textSoft,
+                    modifier = Modifier.size(15.dp),
+                )
             }
         }
     }
@@ -373,15 +580,17 @@ private fun VaultChip(
 @Composable
 private fun VaultEntryRow(
     entry: VaultEntryUi,
+    isNew: Boolean = false,
     onClick: () -> Unit,
 ) {
     val tokens = LocalVoidTokens.current
+    val cardBorder = if (isNew) VoidColors.CyanHorizon.copy(alpha = 0.6f) else tokens.borderHair
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(tokens.glassBg)
-            .border(1.dp, tokens.borderHair, RoundedCornerShape(18.dp))
+            .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -404,6 +613,9 @@ private fun VaultEntryRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(entry.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                if (isNew) {
+                    StatusPill("NEW", VoidColors.CyanHorizon, VoidColors.CyanHorizon.copy(alpha = 0.16f))
+                }
                 if (entry.hasTotp) {
                     StatusPill("2FA", VoidColors.CyanHorizon, VoidColors.CyanHorizon.copy(alpha = 0.14f))
                 }
