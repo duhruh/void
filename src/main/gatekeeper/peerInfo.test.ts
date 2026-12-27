@@ -136,4 +136,73 @@ describe('peerInfo', () => {
     expect(execCommand).not.toHaveBeenCalled();
     expect(bad.executablePath).toBeUndefined();
   });
+
+  it('batches Windows self and parent chain resolution into a single PowerShell call', async () => {
+    const execCommand = vi.fn(async () => ({
+      stdout: JSON.stringify({
+        chain: [
+          {
+            ProcessId: 900,
+            ParentProcessId: 500,
+            Name: 'pinentry-void.exe',
+            ExecutablePath: 'C:\\Void\\pinentry-void.exe',
+            CommandLine: '"C:\\Void\\pinentry-void.exe" --token=secret',
+          },
+          {
+            ProcessId: 500,
+            ParentProcessId: 200,
+            Name: 'gpg-agent.exe',
+            ExecutablePath: 'C:\\Program Files\\GnuPG\\bin\\gpg-agent.exe',
+          },
+          {
+            ProcessId: 200,
+            ParentProcessId: 500, // cycle must be stopped safely
+            Name: 'gopass.exe',
+            ExecutablePath: 'C:\\Tools\\gopass.exe',
+          },
+          {
+            ProcessId: 500,
+            ParentProcessId: 100,
+            Name: 'gpg-agent.exe',
+            ExecutablePath: 'C:\\Program Files\\GnuPG\\bin\\gpg-agent.exe',
+          },
+        ],
+      }),
+      stderr: '',
+    }));
+
+    const result = await resolveCallerAttribution(
+      { pid: 900, sid: 'S-1-5-21-100', verified: true, transport: 'named-pipe' },
+      { platform: 'win32', execCommand, maxParentDepth: 4 }
+    );
+
+    expect(execCommand).toHaveBeenCalledTimes(1);
+    expect(result.executablePath).toBe('C:\\Void\\pinentry-void.exe');
+    expect(result.processName).toBe('pinentry-void.exe');
+    expect(result.commandLine).toBe('"C:\\Void\\pinentry-void.exe" --token=[REDACTED]');
+    expect(result.parentChain).toEqual([
+      { pid: 500, processName: 'gpg-agent.exe', executablePath: 'C:\\Program Files\\GnuPG\\bin\\gpg-agent.exe' },
+      { pid: 200, processName: 'gopass.exe', executablePath: 'C:\\Tools\\gopass.exe' },
+    ]);
+
+    // Single-element chain (non-array object normalized by PowerShell 5.1)
+    execCommand.mockResolvedValueOnce({
+      stdout: JSON.stringify({
+        chain: {
+          ProcessId: 901,
+          ParentProcessId: 0,
+          Name: 'pinentry-void.exe',
+          ExecutablePath: 'C:\\Void\\pinentry-void.exe',
+        },
+      }),
+      stderr: '',
+    });
+    const single = await resolveCallerAttribution(
+      { pid: 901, verified: true, transport: 'named-pipe' },
+      { platform: 'win32', execCommand }
+    );
+    expect(execCommand).toHaveBeenCalledTimes(2);
+    expect(single.processName).toBe('pinentry-void.exe');
+    expect(single.parentChain).toBeUndefined();
+  });
 });

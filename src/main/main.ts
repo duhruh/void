@@ -40,6 +40,10 @@ import {
 } from './voidDropStore';
 import type { QuickCreateDraft, DashboardAction } from '../renderer/utils/quickCreate';
 import { GatekeeperServer } from './gatekeeper/gatekeeperServer';
+import {
+  HardwareTouchHintController,
+  isHardwareTouchPolicyActive,
+} from './gatekeeper/hardwareTouchController';
 import { getGatekeeperEndpointPath } from './gatekeeper/ipcTransport';
 import type { PinentryRequest, PinentryResponse } from './pinentryServer';
 import {
@@ -699,24 +703,33 @@ function recordAuditEvent(input: AuditLogInput): void {
   }
 }
 
-let cachedYubiKeyDecTouchPolicy: YubiKeyTouchPolicy = 'unknown';
 let lastYubiKeyTouchProbeAt = 0;
 let inFlightYubiKeyTouchProbe: Promise<void> | null = null;
-let activeGpgDecryptCount = 0;
-let activeGpgDecryptLabel = '';
-let hardwareTouchHintVisible = false;
-let hardwareTouchHintTimer: ReturnType<typeof setTimeout> | null = null;
+let activeTouchHintPromptId: string | null = null;
+
+const hardwareTouchController = new HardwareTouchHintController({
+  initialPolicy: 'unknown',
+  onShowHint: (secretLabel, afterPinAccepted) => {
+    showHardwareTouchHint(secretLabel, afterPinAccepted);
+  },
+  onHideHint: () => {
+    hideHardwareTouchHint();
+  },
+  onRefreshUnknownPolicy: (force) => {
+    refreshYubiKeyTouchPolicyIfUnknown(force);
+  },
+});
 
 function refreshYubiKeyTouchPolicyIfUnknown(force = false): void {
   if (process.env.VITEST === 'true' || process.env.E2E_TEST === 'true') return;
-  if (cachedYubiKeyDecTouchPolicy !== 'unknown' || inFlightYubiKeyTouchProbe) return;
+  if (hardwareTouchController.getPolicy() !== 'unknown' || inFlightYubiKeyTouchProbe) return;
   const now = Date.now();
   if (!force && now - lastYubiKeyTouchProbeAt < 30_000) return;
   lastYubiKeyTouchProbeAt = now;
   inFlightYubiKeyTouchProbe = probeYubiKeyTouchPolicies()
     .then((policies) => {
       if (policies.detected) {
-        cachedYubiKeyDecTouchPolicy = policies.dec;
+        hardwareTouchController.setPolicy(policies.dec);
       }
     })
     .catch(() => {})
@@ -725,43 +738,36 @@ function refreshYubiKeyTouchPolicyIfUnknown(force = false): void {
     });
 }
 
-function isHardwareTouchPolicyActive(policy: YubiKeyTouchPolicy): boolean {
-  return (
-    policy === 'on' ||
-    policy === 'fixed' ||
-    policy === 'cached' ||
-    policy === 'cached-fixed'
-  );
-}
-
-function clearHardwareTouchHintTimer(): void {
-  if (hardwareTouchHintTimer) {
-    clearTimeout(hardwareTouchHintTimer);
-    hardwareTouchHintTimer = null;
-  }
-}
-
 function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): void {
   if (process.env.VITEST === 'true' || process.env.E2E_TEST === 'true') return;
-  if (pendingGatekeeperResolve || !pinentryWindow || pinentryWindow.isDestroyed()) return;
-  hardwareTouchHintVisible = true;
+  if (!hardwareTouchController.canShowHint() || pendingGatekeeperResolve || !pinentryWindow || pinentryWindow.isDestroyed()) {
+    return;
+  }
   const win = pinentryWindow;
+  const policy = hardwareTouchController.getPolicy();
+  const promptId = generateGatekeeperPromptId('touch-hint');
+  activeTouchHintPromptId = promptId;
   const req: GatekeeperPromptRequest = {
-    id: generateGatekeeperPromptId('touch-hint'),
+    id: promptId,
     mode: 'hardware-touch',
     payload: {
       title: 'Touch your YubiKey',
       message: 'Tap the metal contact on your YubiKey to confirm decryption.',
       ...(secretLabel ? { secretLabel } : {}),
       mechanism: 'yubikey-openpgp',
-      ...(cachedYubiKeyDecTouchPolicy !== 'unknown'
-        ? { policy: cachedYubiKeyDecTouchPolicy }
-        : {}),
+      ...(policy !== 'unknown' ? { policy } : {}),
       afterPinAccepted,
     },
   };
   const deliver = () => {
-    if (!hardwareTouchHintVisible || pendingGatekeeperResolve || win.isDestroyed()) return;
+    if (
+      !hardwareTouchController.isHintVisible() ||
+      !hardwareTouchController.canShowHint() ||
+      pendingGatekeeperResolve ||
+      win.isDestroyed()
+    ) {
+      return;
+    }
     centerWindowOnCursorDisplay(win);
     win.webContents.send('gatekeeper:prompt', req);
     try {
@@ -786,11 +792,10 @@ function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): 
 }
 
 function hideHardwareTouchHint(): void {
-  clearHardwareTouchHintTimer();
-  if (!hardwareTouchHintVisible) return;
-  hardwareTouchHintVisible = false;
+  const hintId = activeTouchHintPromptId;
+  activeTouchHintPromptId = null;
   if (pinentryWindow && !pinentryWindow.isDestroyed() && !pendingGatekeeperResolve) {
-    pinentryWindow.webContents.send('gatekeeper:dismiss', {});
+    pinentryWindow.webContents.send('gatekeeper:dismiss', hintId ? { id: hintId } : {});
     pinentryWindow.hide();
   }
 }
@@ -799,50 +804,17 @@ async function withGpgDecryptTracking<T>(
   secretPath: string,
   fn: () => Promise<T>
 ): Promise<{ value: T; hardwareTouchVerified: boolean; touchPolicy?: YubiKeyTouchPolicy }> {
-  const sanitizedLabel = String(secretPath || '').slice(0, 120);
-  activeGpgDecryptCount += 1;
-  activeGpgDecryptLabel = sanitizedLabel;
-  clearHardwareTouchHintTimer();
-
-  const knownActive = isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
-  const policyUnknown = cachedYubiKeyDecTouchPolicy === 'unknown';
-  if (policyUnknown) {
-    refreshYubiKeyTouchPolicyIfUnknown(false);
-  }
-
-  // Always show the touch hint unless OpenPGP decrypt touch is explicitly known to be 'off'.
-  if (knownActive || policyUnknown) {
-    const delayMs = knownActive ? 250 : 500;
-    hardwareTouchHintTimer = setTimeout(() => {
-      hardwareTouchHintTimer = null;
-      if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
-        showHardwareTouchHint(activeGpgDecryptLabel, false);
-      }
-    }, delayMs);
-    if (typeof hardwareTouchHintTimer.unref === 'function') {
-      hardwareTouchHintTimer.unref();
-    }
-  }
-
-  let hintShownDuringDecrypt = false;
+  hardwareTouchController.beginDecrypt(secretPath);
   try {
     const value = await fn();
-    hintShownDuringDecrypt = hardwareTouchHintVisible;
-    const verified = isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
-    if (!verified && cachedYubiKeyDecTouchPolicy === 'unknown' && hintShownDuringDecrypt) {
-      refreshYubiKeyTouchPolicyIfUnknown(true);
-    }
+    const result = hardwareTouchController.endDecrypt(true);
     return {
       value,
-      hardwareTouchVerified: verified,
-      ...(verified ? { touchPolicy: cachedYubiKeyDecTouchPolicy } : {}),
+      ...result,
     };
-  } finally {
-    activeGpgDecryptCount = Math.max(0, activeGpgDecryptCount - 1);
-    if (activeGpgDecryptCount === 0) {
-      activeGpgDecryptLabel = '';
-      hideHardwareTouchHint();
-    }
+  } catch (err) {
+    hardwareTouchController.endDecrypt(false);
+    throw err;
   }
 }
 
@@ -853,11 +825,12 @@ function getVaultKindSafe(vaultId?: string): string | undefined {
 
 vaultRegistry.setAuditHook((event) => {
   const vaultKind = getVaultKindSafe(event.vaultId);
+  const touchPolicy = hardwareTouchController.getPolicy();
   const gpgTouchVerified =
     event.eventType === 'vault_read' &&
     event.decision === 'approved' &&
     (vaultKind === 'gopass' || !vaultKind) &&
-    isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
+    isHardwareTouchPolicyActive(touchPolicy);
   recordAuditEvent({
     eventType: event.eventType,
     decision: event.decision,
@@ -872,7 +845,7 @@ vaultRegistry.setAuditHook((event) => {
       operation: event.operation,
       vaultId: event.vaultId,
       ...(gpgTouchVerified
-        ? { touchSource: 'yubikey-openpgp', touchPolicy: cachedYubiKeyDecTouchPolicy }
+        ? { touchSource: 'yubikey-openpgp', touchPolicy }
         : {}),
       ...(event.errorCode ? { errorCode: event.errorCode } : {}),
     },
@@ -1966,38 +1939,13 @@ function resolveActiveGatekeeperPrompt(response: GatekeeperPromptResponse) {
   pendingGatekeeperResolve = null;
   clearActiveGatekeeperState();
   if (pinentryWindow && !pinentryWindow.isDestroyed()) {
-    const shouldTransitionToTouchHint =
-      reqSnapshot?.mode === 'legacy-pin' &&
-      Boolean(response.ok) &&
-      activeGpgDecryptCount > 0 &&
-      isHardwareTouchPolicyActive(cachedYubiKeyDecTouchPolicy);
-    if (shouldTransitionToTouchHint) {
-      setImmediate(() => {
-        if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
-          showHardwareTouchHint(activeGpgDecryptLabel, true);
-        }
-      });
-    } else if (
-      reqSnapshot?.mode === 'legacy-pin' &&
-      Boolean(response.ok) &&
-      activeGpgDecryptCount > 0 &&
-      cachedYubiKeyDecTouchPolicy === 'unknown'
-    ) {
-      pinentryWindow.hide();
-      clearHardwareTouchHintTimer();
-      hardwareTouchHintTimer = setTimeout(() => {
-        hardwareTouchHintTimer = null;
-        if (activeGpgDecryptCount > 0 && !pendingGatekeeperResolve) {
-          showHardwareTouchHint(activeGpgDecryptLabel, true);
-        }
-      }, 350);
-      if (typeof hardwareTouchHintTimer.unref === 'function') {
-        hardwareTouchHintTimer.unref();
-      }
-    } else {
-      pinentryWindow.hide();
-    }
+    pinentryWindow.hide();
   }
+  hardwareTouchController.onInteractivePromptEnd({
+    mode: reqSnapshot?.mode,
+    legacyAction: reqSnapshot?.mode === 'legacy-pin' ? reqSnapshot.payload.action : undefined,
+    ok: Boolean(response.ok),
+  });
   if (reqSnapshot) {
     const decision: AuditDecision =
       response.decision === 'approved_once'
@@ -2187,6 +2135,9 @@ async function showGatekeeperPrompt(
       errorMessage: 'Operation cancelled',
     };
   }
+
+  hardwareTouchController.onInteractivePromptStart();
+  activeTouchHintPromptId = null;
 
   if (pinentryIdleTimer) {
     clearTimeout(pinentryIdleTimer);
@@ -3134,7 +3085,7 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('gatekeeper:hide-hint', async () => {
-    hideHardwareTouchHint();
+    hardwareTouchController.dismissHint();
   });
 
   ipcMain.handle('gatekeeper:status', async () => {
@@ -3211,7 +3162,7 @@ function setupIpcHandlers() {
   ipcMain.handle('security:posture-audit', async () => {
     const report = await runCurrentSecurityPostureAudit();
     if (report?.yubikey?.dec) {
-      cachedYubiKeyDecTouchPolicy = report.yubikey.dec;
+      hardwareTouchController.setPolicy(report.yubikey.dec);
     }
     return report;
   });
@@ -3268,7 +3219,7 @@ function setupIpcHandlers() {
         slot: req.slot,
       });
       if (result.ok && (!req.slot || req.slot === 'dec')) {
-        cachedYubiKeyDecTouchPolicy = result.policy;
+        hardwareTouchController.setPolicy(result.policy);
       }
       return result;
     }
@@ -6694,6 +6645,7 @@ app.whenReady().then(async () => {
     gatekeeperServer = new GatekeeperServer({
       endpoint,
       bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
+      onPromptReceived: (action) => hardwareTouchController.onIncomingPrompt(action),
       onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
       onShutdown: () => {
         const log = auditLog;
@@ -6748,6 +6700,7 @@ app.whenReady().then(async () => {
     gatekeeperServer = new GatekeeperServer({
       endpoint: getGatekeeperEndpointPath(),
       bridgeBinaryPath: getBundledGatekeeperIpcPath(app.isPackaged, process.resourcesPath),
+      onPromptReceived: (action) => hardwareTouchController.onIncomingPrompt(action),
       onPrompt: (req) => showLegacyPinentryPrompt(req, req.caller),
       onOriginReport: (report) => {
         const snap = originBridge.reportOrigin(report);
@@ -6771,7 +6724,7 @@ app.whenReady().then(async () => {
     probeYubiKeyTouchPolicies()
       .then((policies) => {
         if (policies.detected) {
-          cachedYubiKeyDecTouchPolicy = policies.dec;
+          hardwareTouchController.setPolicy(policies.dec);
         }
       })
       .catch(() => {});

@@ -39,6 +39,7 @@ import type {
 import SeasonalOverlay from '../seasonal/SeasonalOverlay';
 import { VoidSingularity } from './motion';
 import { resolveAmbientState } from '../utils/ambientState';
+import { isLikelyYubicoOtpInput } from '../utils/pinentryGuards';
 
 const BIOMETRIC_FALLBACK_MARKER = 'BIOMETRIC_FALLBACK';
 
@@ -533,6 +534,11 @@ export default function GatekeeperPopup({
   const activePromptIdRef = useRef<string | null>(null);
   const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const usedLegacyChannelRef = useRef(false);
+  const pinKeystrokeStatsRef = useRef({ firstKeyAt: 0, lastKeyAt: 0, keyCount: 0, hadPaste: false });
+
+  const resetPinKeystrokeStats = () => {
+    pinKeystrokeStatsRef.current = { firstKeyAt: 0, lastKeyAt: 0, keyCount: 0, hadPaste: false };
+  };
 
   const clearArmTimer = () => {
     if (armTimerRef.current) {
@@ -549,6 +555,7 @@ export default function GatekeeperPopup({
     setReq(nextReq);
     setPin('');
     setRepeatPin('');
+    resetPinKeystrokeStats();
     setShowPin(false);
     setLocalError('');
     setSubmitting(false);
@@ -717,10 +724,34 @@ export default function GatekeeperPopup({
       setShakeKey((k) => k + 1);
       return;
     }
+    if (!req.payload.repeatPrompt) {
+      const stats = pinKeystrokeStatsRef.current;
+      const durationMs =
+        stats.keyCount > 1 ? Math.max(0, stats.lastKeyAt - stats.firstKeyAt) : 0;
+      if (
+        isLikelyYubicoOtpInput(pin, {
+          keyCount: stats.keyCount,
+          durationMs,
+          hadPaste: stats.hadPaste,
+        })
+      ) {
+        setPin('');
+        resetPinKeystrokeStats();
+        setLocalError(
+          'YubiKey touch input detected in the PIN field. Enter your PIN first, then touch your YubiKey when prompted.'
+        );
+        setShakeKey((k) => k + 1);
+        setTimeout(() => {
+          inputRef.current?.focus();
+        }, 20);
+        return;
+      }
+    }
     setSubmitting(true);
     const submittedPin = pin;
     setPin('');
     setRepeatPin('');
+    resetPinKeystrokeStats();
     await sendResponse({
       ok: true,
       ...(usedLegacyChannelRef.current ? {} : { decision: 'approved' as const }),
@@ -1119,11 +1150,27 @@ export default function GatekeeperPopup({
                   type={showPin ? 'text' : 'password'}
                   value={pin}
                   onChange={(e) => {
-                    setPin(e.target.value);
+                    const nextVal = e.target.value;
+                    if (nextVal === '') {
+                      resetPinKeystrokeStats();
+                    }
+                    setPin(nextVal);
                     if (localError) setLocalError('');
+                  }}
+                  onPaste={() => {
+                    pinKeystrokeStatsRef.current.hadPaste = true;
                   }}
                   onKeyDown={(e) => {
                     if (e.getModifierState) setCapsLock(e.getModifierState('CapsLock'));
+                    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                      const now = Date.now();
+                      const stats = pinKeystrokeStatsRef.current;
+                      if (stats.keyCount === 0) {
+                        stats.firstKeyAt = now;
+                      }
+                      stats.lastKeyAt = now;
+                      stats.keyCount += 1;
+                    }
                   }}
                   onKeyUp={(e) => {
                     if (e.getModifierState) setCapsLock(e.getModifierState('CapsLock'));
