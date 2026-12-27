@@ -3,6 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-35P9S11PFM"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+
+    gtag('config', 'G-35P9S11PFM');
+  </script>
   <title>Void Documentation</title>
   <meta name="description" content="Documentation for Void — local-first, post-quantum, AI-native secrets manager and AI agent credential vault." />
   <link rel="icon" href="favicon.ico?v=3" sizes="48x48" />
@@ -964,10 +973,26 @@ Linux:    sudo apt install gopass`)}
       });
     }
 
+    let hasRenderedInitialPage = false;
+    let lastTrackedPageId = null;
+
     function renderPage(pageId, anchorId = null) {
       const idx = PAGES.findIndex((p) => p.id === pageId);
       const page = PAGES[idx >= 0 ? idx : 0];
       currentPageId = page.id;
+
+      if (hasRenderedInitialPage && page.id !== lastTrackedPageId && typeof window.gtag === 'function') {
+        const routeHash = `#${page.id}`;
+        const pagePath = `${window.location.pathname}${routeHash}`;
+        const pageLocation = `${window.location.href.split('#')[0]}${routeHash}`;
+        window.gtag('event', 'page_view', {
+          page_path: pagePath,
+          page_title: `${page.title} — Void Documentation`,
+          page_location: pageLocation,
+        });
+      }
+      hasRenderedInitialPage = true;
+      lastTrackedPageId = page.id;
 
       // Update sidebar active state
       sidebarNav.querySelectorAll('.nav-item').forEach((b) => {
