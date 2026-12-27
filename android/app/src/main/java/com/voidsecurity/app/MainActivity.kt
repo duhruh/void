@@ -2,6 +2,7 @@ package com.voidsecurity.app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -41,11 +43,15 @@ import com.voidsecurity.app.data.ImportedOpenPgpKey
 import com.voidsecurity.app.data.MountedVaultUi
 import com.voidsecurity.app.data.OpenPgpKeyFetcher
 import com.voidsecurity.app.data.PersistedVaultConfig
+import com.voidsecurity.app.data.StatusBannerState
+import com.voidsecurity.app.data.StatusBannerTone
 import com.voidsecurity.app.data.VaultDecryptResult
 import com.voidsecurity.app.data.VaultEntryUi
 import com.voidsecurity.app.data.VaultKindUi
+import com.voidsecurity.app.data.VaultRefreshDiff
 import com.voidsecurity.app.data.VaultRepositoryManager
 import com.voidsecurity.app.data.VaultSetupResult
+import com.voidsecurity.app.data.VaultSyncFormatter
 import com.voidsecurity.app.data.VaultWriteResult
 import com.voidsecurity.app.data.VoidSettingsState
 import com.voidsecurity.app.data.resolveInitialScreen
@@ -86,6 +92,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.void_core.pwgenPassword
 
@@ -299,7 +306,32 @@ private fun VoidRootApp(
     var settings by remember { mutableStateOf(VoidSettingsState()) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedVaultId by remember { mutableStateOf<String?>(null) }
-    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var statusBanner by remember { mutableStateOf<StatusBannerState?>(null) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var quickCreateSaving by remember { mutableStateOf(false) }
+    var quickCreateError by remember { mutableStateOf<String?>(null) }
+    var recentlyAddedEntryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(statusBanner) {
+        val dismissAfter = statusBanner?.autoDismissMs ?: return@LaunchedEffect
+        delay(dismissAfter)
+        statusBanner = null
+    }
+
+    LaunchedEffect(recentlyAddedEntryIds) {
+        if (recentlyAddedEntryIds.isEmpty()) return@LaunchedEffect
+        delay(4500L)
+        recentlyAddedEntryIds = emptySet()
+    }
+
+    fun performErrorHaptic() {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.REJECT
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        view.performHapticFeedback(code)
+    }
 
     val persistedVaults = remember { mutableStateListOf<PersistedVaultConfig>() }
     val vaults = remember { mutableStateListOf<MountedVaultUi>() }
@@ -430,7 +462,11 @@ private fun VoidRootApp(
             }.getOrNull()
             if (rawBytes == null || rawBytes.isEmpty()) {
                 val msg = "Could not read the selected public GPG key file."
-                if (targetVaultId != null) statusBanner = msg else gpgImportMessage = msg
+                if (targetVaultId != null) {
+                    statusBanner = StatusBannerState(message = msg, tone = StatusBannerTone.ERROR)
+                } else {
+                    gpgImportMessage = msg
+                }
                 return@launch
             }
             if (targetVaultId != null) {
@@ -440,15 +476,25 @@ private fun VoidRootApp(
                     expectedDecFingerprintHex = expectedFp,
                     sourceLabel = "Imported file",
                 ).onSuccess { info ->
-                    statusBanner = buildString {
+                    val mismatch = info.matchesCardDecKey == false
+                    val msg = buildString {
                         append("Imported GPG public key (${info.primaryFingerprintHex.takeLast(8)}).")
-                        if (info.matchesCardDecKey == false) {
+                        if (mismatch) {
                             append(" Warning: fingerprint did not match vault GPG ID.")
                         }
                     }
+                    statusBanner = StatusBannerState(
+                        message = msg,
+                        tone = if (mismatch) StatusBannerTone.WARNING else StatusBannerTone.SUCCESS,
+                        autoDismissMs = if (mismatch) null else 4500L,
+                    )
                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 }.onFailure { err ->
-                    statusBanner = err.message ?: "Failed to import GPG public key."
+                    statusBanner = StatusBannerState(
+                        message = err.message ?: "Failed to import GPG public key.",
+                        tone = StatusBannerTone.ERROR,
+                    )
+                    performErrorHaptic()
                 }
             } else {
                 gpgImportBusy = true
@@ -513,7 +559,7 @@ private fun VoidRootApp(
                 onStopYubiKeyListening()
                 gatekeeperRequest = null
             }
-            showQuickCreate -> showQuickCreate = false
+            showQuickCreate -> if (!quickCreateSaving) showQuickCreate = false
             showPwgen -> showPwgen = false
             activeScreen == AppScreen.ONBOARDING && vaults.isNotEmpty() -> {
                 onStopYubiKeyListening()
@@ -534,31 +580,92 @@ private fun VoidRootApp(
         }
     }
 
-    fun refreshRealVaults() {
+    suspend fun refreshRealVaults(emitNotices: Boolean = true): VaultRefreshDiff {
+        if (isDemoPreview) return VaultRefreshDiff(emptySet(), emptySet())
+        val previousIds = entries.map { it.id }.toSet()
+        val configs = vaultRepo.listVaultConfigs()
+        persistedVaults.clear()
+        persistedVaults.addAll(configs)
+        val allEntries = mutableListOf<VaultEntryUi>()
+        val uiVaults = mutableListOf<MountedVaultUi>()
+        val notices = mutableListOf<String>()
+        for (cfg in configs) {
+            val res = vaultRepo.loadEntries(cfg)
+            allEntries.addAll(res.entries)
+            uiVaults.add(cfg.toUi(res.entries.size))
+            if (res.notice != null) notices += res.notice
+        }
+        vaults.clear()
+        vaults.addAll(uiVaults)
+        entries.clear()
+        entries.addAll(allEntries)
+        if (emitNotices && notices.isNotEmpty()) {
+            statusBanner = StatusBannerState(message = notices.last(), tone = StatusBannerTone.INFO)
+        }
+        return VaultSyncFormatter.computeEntryDiff(
+            previousIds = previousIds,
+            currentIds = allEntries.map { it.id }.toSet(),
+        ).copy(notices = notices)
+    }
+
+    fun launchRefreshRealVaults() {
         if (isDemoPreview) return
         scope.launch {
-            val configs = vaultRepo.listVaultConfigs()
-            persistedVaults.clear()
-            persistedVaults.addAll(configs)
-            val allEntries = mutableListOf<VaultEntryUi>()
-            val uiVaults = mutableListOf<MountedVaultUi>()
-            for (cfg in configs) {
-                val res = vaultRepo.loadEntries(cfg)
-                allEntries.addAll(res.entries)
-                uiVaults.add(cfg.toUi(res.entries.size))
-                if (res.notice != null) statusBanner = res.notice
+            refreshRealVaults(emitNotices = true)
+        }
+    }
+
+    fun performSync() {
+        if (isSyncing) return
+        isSyncing = true
+        val targetAlias = selectedVaultId?.let { id -> vaults.firstOrNull { it.id == id }?.alias }
+        statusBanner = StatusBannerState(
+            message = if (targetAlias != null) "Syncing $targetAlias…" else "Syncing vaults…",
+            tone = StatusBannerTone.SYNCING,
+        )
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        scope.launch {
+            try {
+                if (isDemoPreview) {
+                    delay(600L)
+                    statusBanner = StatusBannerState(
+                        message = "Vaults up to date",
+                        tone = StatusBannerTone.SUCCESS,
+                        autoDismissMs = 3000L,
+                    )
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                } else {
+                    val startMs = System.currentTimeMillis()
+                    val summary = vaultRepo.syncVaults(selectedVaultId)
+                    val diff = refreshRealVaults(emitNotices = false)
+                    val remainingFloor = 400L - (System.currentTimeMillis() - startMs)
+                    if (remainingFloor > 0L) delay(remainingFloor)
+                    val banner = VaultSyncFormatter.formatSyncBanner(
+                        summary = summary,
+                        addedCount = diff.addedIds.size,
+                        removedCount = diff.removedIds.size,
+                        loadNotice = diff.notices.firstOrNull(),
+                    )
+                    if (diff.addedIds.isNotEmpty()) {
+                        recentlyAddedEntryIds = diff.addedIds
+                    }
+                    statusBanner = banner
+                    if (banner.tone == StatusBannerTone.ERROR || banner.tone == StatusBannerTone.WARNING) {
+                        performErrorHaptic()
+                    } else {
+                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    }
+                }
+            } finally {
+                isSyncing = false
             }
-            vaults.clear()
-            vaults.addAll(uiVaults)
-            entries.clear()
-            entries.addAll(allEntries)
         }
     }
 
     // Load real entries from disk on first non-demo launch.
     remember(isDemoPreview) {
         if (!isDemoPreview && persistedVaults.isNotEmpty()) {
-            refreshRealVaults()
+            launchRefreshRealVaults()
         }
         Unit
     }
@@ -766,9 +873,19 @@ private fun VoidRootApp(
                                         onClearDiscovery()
                                         importedGpgKey = null
                                         gpgImportMessage = null
-                                        statusBanner = result.notice
+                                        statusBanner = result.notice?.let { notice ->
+                                            StatusBannerState(
+                                                message = notice,
+                                                tone = if (notice.contains("pending", ignoreCase = true) || notice.contains("import", ignoreCase = true)) {
+                                                    StatusBannerTone.WARNING
+                                                } else {
+                                                    StatusBannerTone.SUCCESS
+                                                },
+                                                autoDismissMs = if (notice.contains("pending", ignoreCase = true) || notice.contains("import", ignoreCase = true)) null else 4500L,
+                                            )
+                                        }
                                         selectedVaultId = result.config.id
-                                        refreshRealVaults()
+                                        launchRefreshRealVaults()
                                         activeScreen = AppScreen.VAULT_HOME
                                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                                     }
@@ -786,7 +903,10 @@ private fun VoidRootApp(
                         entries = entries,
                         searchQuery = searchQuery,
                         clipboardRemainingSec = clipboardRemaining,
+                        isSyncing = isSyncing,
                         statusBanner = statusBanner,
+                        onDismissBanner = { statusBanner = null },
+                        recentlyAddedEntryIds = recentlyAddedEntryIds,
                         onSearchChange = { searchQuery = it },
                         onSelectVault = { selectedVaultId = it },
                         onOpenEntry = { entry ->
@@ -853,29 +973,51 @@ private fun VoidRootApp(
                                 activeScreen = AppScreen.ONBOARDING
                                 return@VaultHomeScreen
                             }
+                            if (isSyncing) return@VaultHomeScreen
+                            isSyncing = true
+                            statusBanner = StatusBannerState(
+                                message = "Creating & syncing $domain…",
+                                tone = StatusBannerTone.SYNCING,
+                            )
                             scope.launch {
-                                when (val res = vaultRepo.createEntry(
-                                    vault = targetVault,
-                                    path = path,
-                                    password = generated,
-                                    metadata = mapOf("username" to username, "url" to "https://$domain"),
-                                )) {
-                                    is VaultWriteResult.Success -> {
-                                        clipboardManager.copySecret("Password ($domain)", generated, settings.clipboardPurgeSeconds)
-                                        statusBanner = res.notice ?: "Created $path."
-                                        searchQuery = ""
-                                        refreshRealVaults()
-                                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                try {
+                                    when (val res = vaultRepo.createEntry(
+                                        vault = targetVault,
+                                        path = path,
+                                        password = generated,
+                                        metadata = mapOf("username" to username, "url" to "https://$domain"),
+                                    )) {
+                                        is VaultWriteResult.Success -> {
+                                            clipboardManager.copySecret("Password ($domain)", generated, settings.clipboardPurgeSeconds)
+                                            searchQuery = ""
+                                            val diff = refreshRealVaults(emitNotices = false)
+                                            if (diff.addedIds.isNotEmpty()) {
+                                                recentlyAddedEntryIds = diff.addedIds
+                                            }
+                                            statusBanner = VaultSyncFormatter.formatWriteBanner(res.notice, "Created $path.")
+                                            if (statusBanner?.tone == StatusBannerTone.WARNING) {
+                                                performErrorHaptic()
+                                            } else {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                            }
+                                        }
+                                        is VaultWriteResult.Failure -> {
+                                            statusBanner = StatusBannerState(
+                                                message = res.message,
+                                                tone = StatusBannerTone.ERROR,
+                                            )
+                                            performErrorHaptic()
+                                        }
                                     }
-                                    is VaultWriteResult.Failure -> {
-                                        statusBanner = res.message
-                                    }
+                                } finally {
+                                    isSyncing = false
                                 }
                             }
                         },
                         onOpenQuickCreate = { domain, user ->
                             quickCreateDomain = domain
                             quickCreateUser = user
+                            quickCreateError = null
                             showQuickCreate = true
                         },
                         onOpenPwgen = { showPwgen = true },
@@ -885,17 +1027,7 @@ private fun VoidRootApp(
                             onboardingError = null
                             activeScreen = AppScreen.ONBOARDING
                         },
-                        onSyncAll = {
-                            if (isDemoPreview) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                            } else {
-                                scope.launch {
-                                    statusBanner = vaultRepo.syncAllVaults()
-                                    refreshRealVaults()
-                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                }
-                            }
-                        },
+                        onSyncAll = { performSync() },
                     )
 
                     AppScreen.SECRET_DETAIL -> {
@@ -1089,6 +1221,7 @@ private fun VoidRootApp(
                                 onEdit = {
                                     quickCreateDomain = entry.title
                                     quickCreateUser = entry.username.orEmpty()
+                                    quickCreateError = null
                                     showQuickCreate = true
                                 },
                                 onDelete = {
@@ -1103,14 +1236,18 @@ private fun VoidRootApp(
                                             scope.launch {
                                                 when (val res = vaultRepo.deleteEntry(vault, entry)) {
                                                     is VaultWriteResult.Success -> {
-                                                        statusBanner = res.notice ?: "Deleted ${entry.path}."
+                                                        statusBanner = VaultSyncFormatter.formatWriteBanner(res.notice, "Deleted ${entry.path}.")
                                                         clearDecryptedState()
                                                         secretCache.wipeAll()
-                                                        refreshRealVaults()
+                                                        refreshRealVaults(emitNotices = false)
                                                         activeScreen = AppScreen.VAULT_HOME
                                                     }
                                                     is VaultWriteResult.Failure -> {
-                                                        statusBanner = res.message
+                                                        statusBanner = StatusBannerState(
+                                                            message = res.message,
+                                                            tone = StatusBannerTone.ERROR,
+                                                        )
+                                                        performErrorHaptic()
                                                     }
                                                 }
                                             }
@@ -1118,7 +1255,11 @@ private fun VoidRootApp(
                                     }
                                 },
                                 onOpenAttachment = {
-                                    statusBanner = "No decrypted attachment loaded for this entry."
+                                    statusBanner = StatusBannerState(
+                                        message = "No decrypted attachment loaded for this entry.",
+                                        tone = StatusBannerTone.INFO,
+                                        autoDismissMs = 4000L,
+                                    )
                                     activeScreen = AppScreen.VAULT_HOME
                                 },
                                 fixedTotpUnixSeconds = fixedDemoTotpTs,
@@ -1187,7 +1328,7 @@ private fun VoidRootApp(
                             if (!isDemoPreview) {
                                 vaultRepo.removeVault(id)
                                 if (selectedVaultId == id) selectedVaultId = null
-                                refreshRealVaults()
+                                launchRefreshRealVaults()
                                 if (!vaultRepo.hasConfiguredVaults()) {
                                     activeScreen = AppScreen.ONBOARDING
                                 }
@@ -1233,12 +1374,22 @@ private fun VoidRootApp(
 
                 // Quick Create Overlay
                 if (showQuickCreate) {
-                    ModalScrimOverlay(onDismiss = { showQuickCreate = false }) {
+                    ModalScrimOverlay(
+                        onDismiss = {
+                            if (!quickCreateSaving) {
+                                quickCreateError = null
+                                showQuickCreate = false
+                            }
+                        },
+                    ) {
                         QuickCreateSheetContent(
                             initialDomain = quickCreateDomain,
                             initialUsername = quickCreateUser,
                             existingPaths = entries.map { it.path }.toSet(),
+                            isSaving = quickCreateSaving,
+                            errorMessage = quickCreateError,
                             onSave = { path, pw, meta ->
+                                if (quickCreateSaving) return@QuickCreateSheetContent
                                 if (isDemoPreview) {
                                     val newEntry = VaultEntryUi(
                                         id = "e-${System.currentTimeMillis()}",
@@ -1253,35 +1404,63 @@ private fun VoidRootApp(
                                         metadata = meta,
                                     )
                                     entries.add(0, newEntry)
+                                    recentlyAddedEntryIds = setOf(newEntry.id)
                                     secretCache.put(newEntry.id, pw)
                                     clipboardManager.copySecret("Password", pw, settings.clipboardPurgeSeconds)
+                                    statusBanner = StatusBannerState(
+                                        message = "Saved & synced.",
+                                        tone = StatusBannerTone.SUCCESS,
+                                        autoDismissMs = 4000L,
+                                    )
+                                    quickCreateError = null
                                     showQuickCreate = false
                                     return@QuickCreateSheetContent
                                 }
                                 val targetVault = persistedVaults.firstOrNull { it.id == selectedVaultId }
                                     ?: persistedVaults.firstOrNull()
                                 if (targetVault == null) {
+                                    quickCreateError = null
                                     showQuickCreate = false
                                     activeScreen = AppScreen.ONBOARDING
                                     return@QuickCreateSheetContent
                                 }
+                                quickCreateSaving = true
+                                quickCreateError = null
                                 scope.launch {
-                                    when (val res = vaultRepo.createEntry(targetVault, path, pw, meta)) {
-                                        is VaultWriteResult.Success -> {
-                                            clipboardManager.copySecret("Password", pw, settings.clipboardPurgeSeconds)
-                                            statusBanner = res.notice ?: "Saved $path."
-                                            showQuickCreate = false
-                                            refreshRealVaults()
-                                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                    try {
+                                        when (val res = vaultRepo.createEntry(targetVault, path, pw, meta)) {
+                                            is VaultWriteResult.Success -> {
+                                                clipboardManager.copySecret("Password", pw, settings.clipboardPurgeSeconds)
+                                                val diff = refreshRealVaults(emitNotices = false)
+                                                if (diff.addedIds.isNotEmpty()) {
+                                                    recentlyAddedEntryIds = diff.addedIds
+                                                }
+                                                val banner = VaultSyncFormatter.formatWriteBanner(res.notice, "Saved $path.")
+                                                statusBanner = banner
+                                                quickCreateError = null
+                                                showQuickCreate = false
+                                                if (banner.tone == StatusBannerTone.WARNING) {
+                                                    performErrorHaptic()
+                                                } else {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                                }
+                                            }
+                                            is VaultWriteResult.Failure -> {
+                                                quickCreateError = res.message
+                                                performErrorHaptic()
+                                            }
                                         }
-                                        is VaultWriteResult.Failure -> {
-                                            statusBanner = res.message
-                                            showQuickCreate = false
-                                        }
+                                    } finally {
+                                        quickCreateSaving = false
                                     }
                                 }
                             },
-                            onDismiss = { showQuickCreate = false },
+                            onDismiss = {
+                                if (!quickCreateSaving) {
+                                    quickCreateError = null
+                                    showQuickCreate = false
+                                }
+                            },
                         )
                     }
                 }
