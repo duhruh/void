@@ -65,6 +65,7 @@ vi.mock('./gopass', () => {
     showSecret: vi.fn(),
     insertSecret: vi.fn(),
     deleteSecret: vi.fn(),
+    mergeSecrets: vi.fn(),
     moveSecret: vi.fn(),
     moveSecrets: vi.fn(),
     syncSecrets: vi.fn(),

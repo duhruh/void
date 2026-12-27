@@ -80,6 +80,11 @@ describe('Dashboard Component', () => {
       }),
       insertSecret: vi.fn().mockResolvedValue(undefined),
       deleteSecret: vi.fn().mockResolvedValue(undefined),
+      mergeSecrets: vi.fn().mockResolvedValue({
+        destinationPath: 'personal/banking/chase',
+        sourcePath: 'personal/entertainment/netflix',
+        deletedSource: true,
+      }),
       moveSecret: vi.fn().mockResolvedValue(undefined),
       moveSecrets: vi.fn().mockResolvedValue({ moved: [], failed: [] }),
       syncSecrets: vi.fn().mockResolvedValue(undefined),
@@ -1439,5 +1444,66 @@ describe('Dashboard Component', () => {
       fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     });
     expect(screen.getByTestId('singularity-footer-dock')).toBeInTheDocument();
+  });
+
+  it('opens Merge Secret dialog from selected secret and attaches OTP entry', async () => {
+    const totpUri = 'otpauth://totp/Chase:testuser?secret=JBSWY3DPEHPK3PXP&issuer=Chase';
+    window.gopass.showSecret = vi.fn().mockImplementation(async (p: string) => {
+      if (p === 'personal/entertainment/netflix') {
+        return {
+          password: '',
+          metadata: { username: 'testuser' },
+          rawBody: '',
+          totpUri,
+        };
+      }
+      return {
+        password: 'mypassword123',
+        metadata: { username: 'testuser', url: 'https://test.com' },
+        rawBody: 'secure notes content',
+      };
+    });
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Merge another secret into this entry' }));
+    });
+
+    expect(await screen.findByRole('heading', { name: /Merge Secrets/i })).toBeInTheDocument();
+
+    const sourceInput = screen.getByLabelText(/Merge from \(Source\)/i);
+    fireEvent.mouseDown(sourceInput);
+    const option = await screen.findByRole('option', { name: 'personal/entertainment/netflix' });
+    fireEvent.click(option);
+
+    await screen.findByText(/Attached 2FA \/ TOTP token from source/i);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Merge Secrets/i }));
+    });
+
+    expect(window.gopass.mergeSecrets).toHaveBeenCalledWith({
+      destinationPath: 'personal/banking/chase',
+      sourcePath: 'personal/entertainment/netflix',
+      password: 'mypassword123',
+      metadata: {
+        username: 'testuser',
+        url: 'https://test.com',
+      },
+      rawBody: 'secure notes content',
+      totpUri,
+      deleteSource: true,
+    });
   });
 });

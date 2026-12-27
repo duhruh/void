@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { SecretData } from './gopass';
+import type { SecretData, MergeSecretPayload, MergeSecretResult } from './gopass';
 import type { AppConfig, VoidDropRecord } from './config';
 import type {
   VoidDropConsumeResult,
@@ -241,6 +241,10 @@ contextBridge.exposeInMainWorld('gopass', {
   moveSecrets: (moves: MoveOperation[], force?: boolean): Promise<MoveBatchResult> => {
     warnDeprecated('gopass', 'moveSecrets');
     return ipcRenderer.invoke('gopass:move-batch', moves, force);
+  },
+  mergeSecrets: (payload: MergeSecretPayload): Promise<MergeSecretResult> => {
+    warnDeprecated('gopass', 'mergeSecrets');
+    return ipcRenderer.invoke('gopass:merge', payload);
   },
   syncSecrets: (): Promise<void> => {
     warnDeprecated('gopass', 'syncSecrets');

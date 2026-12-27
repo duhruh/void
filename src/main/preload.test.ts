@@ -241,6 +241,25 @@ describe('Preload Bridge', () => {
     await gopassExposed.moveSecrets(gopassMoves, false);
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:move-batch', gopassMoves, false);
 
+    // Test mergeSecrets
+    const mergePayload = {
+      destinationPath: 'websites/github.com/alice',
+      sourcePath: 'totp/github/alice',
+      password: 'pwd',
+      metadata: { username: 'alice' },
+      rawBody: '',
+      totpUri: 'otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub',
+      deleteSource: true,
+    };
+    vi.mocked(ipcRenderer.invoke).mockResolvedValueOnce({
+      destinationPath: 'websites/github.com/alice',
+      sourcePath: 'totp/github/alice',
+      deletedSource: true,
+    });
+    const mergeResult = await gopassExposed.mergeSecrets(mergePayload);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:merge', mergePayload);
+    expect(mergeResult.deletedSource).toBe(true);
+
     // Test syncSecrets
     await gopassExposed.syncSecrets();
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('gopass:sync');

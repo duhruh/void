@@ -44,6 +44,7 @@ import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
 import HistoryIcon from '@mui/icons-material/HistoryOutlined';
 import GenerateIcon from '@mui/icons-material/AutorenewOutlined';
 import DriveFileMoveIcon from '@mui/icons-material/DriveFileMoveOutlined';
+import CallMergeIcon from '@mui/icons-material/CallMergeOutlined';
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutlineOutlined';
 import CloseIcon from '@mui/icons-material/CloseOutlined';
 import UnfoldLessIcon from '@mui/icons-material/UnfoldLessOutlined';
@@ -53,8 +54,9 @@ import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafetyOutlined';
 import HubIcon from '@mui/icons-material/HubOutlined';
 
 import { AppConfig } from '../../main/config';
-import { SecretData } from '../../main/gopass';
+import { SecretData, type MergeSecretPayload, type MergeSecretResult } from '../../main/gopass';
 import MoveSecretDialog, { MoveDialogMode, MoveDialogConfirmMeta } from './MoveSecretDialog';
+import MergeSecretDialog from './MergeSecretDialog';
 import {
   extractAllDirectories,
   filterVisibleFolders,
@@ -227,8 +229,12 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [editedSecretPath, setEditedSecretPath] = useState('');
   const initialEditSecretRef = React.useRef<SecretData | null>(null);
 
-  // Move / Rename / Multi-select / Drag-and-drop State
+  // Move / Rename / Merge / Multi-select / Drag-and-drop State
   const [moveDialogMode, setMoveDialogMode] = useState<MoveDialogMode | null>(null);
+  const [mergeDialogInitial, setMergeDialogInitial] = useState<{
+    dest: string | null;
+    source?: string | null;
+  } | null>(null);
   const [isMoving, setIsMoving] = useState(false);
   const [selectedSecretPaths, setSelectedSecretPaths] = useState<Set<string>>(new Set());
   const [lastClickedSecret, setLastClickedSecret] = useState<string | null>(null);
@@ -1125,6 +1131,70 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       return matchesFolder && matchesSearch;
     });
   }, [secretsInStore, selectedStore, selectedFolder, secretQuery]);
+
+  const loadSecretForMerge = async (secretPath: string): Promise<SecretData> => {
+    if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
+      const entryId = secretIdByPath[secretPath] || secretPath;
+      const entry = await window.vault.getEntry(dataSourceVault.id, entryId);
+      return {
+        password: entry.secret,
+        metadata: entry.metadata || {},
+        rawBody: entry.body || '',
+        ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
+      };
+    }
+    if (!window.gopass) {
+      throw new Error('Vault backend is not available.');
+    }
+    return window.gopass.showSecret(secretPath);
+  };
+
+  const executeSecretMerge = async (payload: MergeSecretPayload): Promise<MergeSecretResult> => {
+    const destinationPath = payload.destinationPath.trim();
+    const sourcePath = payload.sourcePath.trim();
+
+    if (
+      dataSourceVault &&
+      dataSourceVault.kind !== 'gopass' &&
+      window.vault?.getEntry &&
+      window.vault?.putEntry &&
+      window.vault?.deleteEntry
+    ) {
+      const destId = secretIdByPath[destinationPath] || destinationPath;
+      const sourceId = secretIdByPath[sourcePath] || sourcePath;
+      const existingDest = await window.vault.getEntry(dataSourceVault.id, destId);
+
+      await window.vault.putEntry(dataSourceVault.id, {
+        ...existingDest,
+        secret: payload.password,
+        metadata: payload.metadata,
+        body: payload.rawBody,
+        ...(payload.totpUri ? { totpUri: payload.totpUri } : { totpUri: undefined }),
+        updatedAt: Date.now(),
+      });
+
+      if (!payload.deleteSource) {
+        return { destinationPath, sourcePath, deletedSource: false };
+      }
+
+      try {
+        await window.vault.deleteEntry(dataSourceVault.id, sourceId);
+        return { destinationPath, sourcePath, deletedSource: true };
+      } catch (err: any) {
+        return {
+          destinationPath,
+          sourcePath,
+          deletedSource: false,
+          deleteError: err?.message || String(err),
+        };
+      }
+    }
+
+    if (window.gopass?.mergeSecrets) {
+      return window.gopass.mergeSecrets({ ...payload, destinationPath, sourcePath });
+    }
+    throw new Error('Merge operation is not supported for this vault backend.');
+  };
 
   // Select Secret details
   const selectSecret = async (pathStr: string) => {
@@ -3054,6 +3124,29 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             <Typography variant="caption" sx={{ fontWeight: 600, flex: 1 }}>
               {selectedSecretPaths.size} selected
             </Typography>
+            {selectedSecretPaths.size === 2 && (
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<CallMergeIcon sx={{ fontSize: '15px !important' }} />}
+                onClick={() => {
+                  const [first, second] = Array.from(selectedSecretPaths);
+                  setMergeDialogInitial({ dest: first, source: second });
+                }}
+                sx={{
+                  borderRadius: '100px',
+                  textTransform: 'none',
+                  fontSize: '11px',
+                  py: '2px',
+                  px: 1.5,
+                  minHeight: '24px',
+                  color: 'inherit',
+                  borderColor: 'currentColor',
+                }}
+              >
+                Merge...
+              </Button>
+            )}
             <Button
               size="small"
               variant="contained"
@@ -3268,6 +3361,19 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                       sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
                     >
                       Move
+                    </Button>
+                  </Tooltip>
+                )}
+                {!isReadOnlyVault && !isFileSecret && (
+                  <Tooltip title="Merge another secret into this entry">
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      startIcon={<CallMergeIcon />}
+                      onClick={() => setMergeDialogInitial({ dest: selectedSecretPath })}
+                      sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                    >
+                      Merge
                     </Button>
                   </Tooltip>
                 )}
@@ -3916,6 +4022,18 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           Rename / Move Secret...
         </MenuItem>
         <MenuItem
+          disabled={!selectedSecretPath || isFileSecret || isReadOnlyVault}
+          onClick={() => {
+            setEditMenuAnchor(null);
+            if (selectedSecretPath) {
+              setMergeDialogInitial({ dest: selectedSecretPath });
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          Merge Secret...
+        </MenuItem>
+        <MenuItem
           disabled={!selectedSecretPath}
           onClick={() => { setEditMenuAnchor(null); handleDeleteSecret(); }}
           sx={{ fontSize: '13px', py: 1, px: 2 }}
@@ -4421,6 +4539,40 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         }}
       />
 
+      {/* Merge Secrets Dialog */}
+      <MergeSecretDialog
+        open={Boolean(mergeDialogInitial)}
+        onClose={() => setMergeDialogInitial(null)}
+        secrets={secrets}
+        initialDestinationPath={mergeDialogInitial?.dest ?? null}
+        initialSourcePath={mergeDialogInitial?.source ?? null}
+        loadSecret={loadSecretForMerge}
+        executeMerge={executeSecretMerge}
+        onMerged={async (result, mergedSecret) => {
+          recordKnownTotpPath(result.destinationPath, Boolean(mergedSecret.totpUri));
+          if (result.deletedSource) {
+            recordKnownTotpPath(result.sourcePath, false);
+          }
+          setSelectedSecretPaths(new Set());
+          setLastClickedSecret(null);
+          await loadSecretsList();
+          await selectSecret(result.destinationPath);
+          if (result.deleteError) {
+            showAppAlert(
+              'Merged with Warning',
+              `Saved merged secret to ${result.destinationPath}, but could not delete ${result.sourcePath}: ${result.deleteError}`,
+              'warning'
+            );
+          } else {
+            showToast(
+              result.deletedSource
+                ? `Merged ${result.sourcePath} into ${result.destinationPath}`
+                : `Combined ${result.sourcePath} into ${result.destinationPath}`
+            );
+          }
+        }}
+      />
+
       {/* Opt-in RAM-only Document & Note Q&A Drawer */}
       <DocQaDrawer
         open={docQaOpen}
@@ -4465,6 +4617,19 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           sx={{ fontSize: '13px', py: 1, px: 2 }}
         >
           Rename / Move...
+        </MenuItem>
+        <MenuItem
+          disabled={isReadOnlyVault}
+          onClick={() => {
+            const target = secretContextMenu?.secretPath;
+            setSecretContextMenu(null);
+            if (target) {
+              setMergeDialogInitial({ dest: target });
+            }
+          }}
+          sx={{ fontSize: '13px', py: 1, px: 2 }}
+        >
+          Merge...
         </MenuItem>
         <MenuItem
           onClick={async () => {
