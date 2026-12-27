@@ -981,4 +981,90 @@ describe('QuickAccess Component', () => {
     expect(screen.queryByTestId('quick-access-actions-menu')).not.toBeInTheDocument();
     expect(window.windowControl.hideQuickAccess).not.toHaveBeenCalled();
   });
+
+  it('skips semantic search and keeps ambient state idle when AI is disabled in config', async () => {
+    vi.useFakeTimers();
+    try {
+      const semanticSearchSpy = vi.fn().mockResolvedValue([]);
+      window.ai = {
+        semanticSearch: semanticSearchSpy,
+      } as any;
+
+      const aiDisabledConfig = {
+        ...mockConfig,
+        ai: {
+          enabled: false,
+          tier1Provider: 'disabled',
+          tier2Provider: 'disabled',
+        },
+      };
+
+      const { container } = await act(async () => {
+        return render(<QuickAccess config={aiDisabledConfig} />);
+      });
+
+      const surface = container.querySelector('[data-ambient-state]');
+      expect(surface).toHaveAttribute('data-ambient-state', 'idle');
+
+      const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'ban' } });
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(semanticSearchSpy).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('semantic-search-indicator')).not.toBeInTheDocument();
+      expect(surface).toHaveAttribute('data-ambient-state', 'idle');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not combine animate-fade-in with data-ambient-state across semantic loading transitions', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveSemantic!: (hits: Array<{ entryId: string; score: number }>) => void;
+      window.ai = {
+        semanticSearch: vi.fn().mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              resolveSemantic = resolve;
+            })
+        ),
+      } as any;
+
+      const { container } = await act(async () => {
+        return render(<QuickAccess config={mockConfig} />);
+      });
+
+      const surface = container.querySelector('[data-ambient-state]');
+      expect(surface).not.toBeNull();
+      expect(surface).toHaveAttribute('data-ambient-state', 'idle');
+      expect(surface).not.toHaveClass('animate-fade-in');
+
+      const input = screen.getByPlaceholderText('Search secrets, paths, or commands...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'ban' } });
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+
+      expect(surface).toHaveAttribute('data-ambient-state', 'ai-active');
+      expect(surface).not.toHaveClass('animate-fade-in');
+
+      await act(async () => {
+        resolveSemantic([]);
+      });
+
+      expect(surface).toHaveAttribute('data-ambient-state', 'idle');
+      expect(surface).not.toHaveClass('animate-fade-in');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

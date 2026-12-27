@@ -544,7 +544,13 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     clearSemanticState();
 
     const trimmed = query.trim();
-    if (activeCommand || totpMode.active || directIntentCommand || trimmed.length < 3) {
+    if (
+      activeCommand ||
+      totpMode.active ||
+      directIntentCommand ||
+      trimmed.length < 3 ||
+      config.ai?.enabled === false
+    ) {
       return;
     }
 
@@ -584,7 +590,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         semanticTimerRef.current = null;
       }
     };
-  }, [query, activeCommand, totpMode.active, directIntentCommand]);
+  }, [query, activeCommand, totpMode.active, directIntentCommand, config.ai?.enabled]);
 
   // Countdown tick for inline live TOTP preview
   useEffect(() => {
@@ -1233,6 +1239,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
 
   return (
     <Box
+      className="animate-fade-in"
       sx={{
         width: '100vw',
         height: '100vh',
@@ -1246,7 +1253,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
     >
       <Paper
         data-ambient-state={ambientState}
-        className="glass-panel ambient-surface specular-edge animate-fade-in"
+        className="glass-panel ambient-surface specular-edge"
         elevation={3}
         sx={{
           width: '100%',

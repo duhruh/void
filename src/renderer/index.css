@@ -462,6 +462,7 @@ input, textarea, button {
 .ambient-surface[data-ambient-state="idle"] {
   border-color: var(--specular-edge);
   box-shadow: var(--specular-edge-highlight);
+  animation: none;
 }
 
 [data-ambient-state="ai-active"] .ambient-surface,
@@ -493,12 +494,17 @@ input, textarea, button {
     0 0 0 1px var(--alert-border),
     0 0 36px var(--alert-halo),
     0 0 54px var(--alert-halo-coral);
+  animation: none;
 }
 
 [data-ambient-state="verified-ready"] .ambient-surface,
 .ambient-surface[data-ambient-state="verified-ready"] {
   border-color: var(--spectral-border);
   animation: ambientGravitationalLock 900ms var(--easing-emphasized) 1 both;
+}
+
+.ambient-surface[data-ambient-state].animate-shake {
+  animation: shake 260ms var(--easing-emphasized);
 }
 
 .gravitational-lock-pulse {
