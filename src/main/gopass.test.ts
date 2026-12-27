@@ -9,6 +9,7 @@ import {
   showSecret,
   insertSecret,
   deleteSecret,
+  mergeSecrets,
   moveSecret,
   moveSecrets,
   syncSecrets,
@@ -242,6 +243,169 @@ describe('gopass CLI wrapper', () => {
       expect(result.failed).toHaveLength(1);
       expect(result.failed[0].from).toBe('a/two');
       expect(result.failed[0].error).toContain('permission denied');
+    });
+
+    describe('mergeSecrets', () => {
+      it('writes destination with totpUri first and deletes source when deleteSource is true', async () => {
+        const calls: Array<{ args: string[]; stdin?: string }> = [];
+        vi.mocked(spawn).mockImplementation((_cmd: any, args: any) => {
+          const entry: { args: string[]; stdin?: string } = { args };
+          calls.push(entry);
+          return {
+            stdout: { on: vi.fn() },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event, cb) => {
+              if (event === 'close') cb(0);
+            }),
+            stdin: {
+              write: vi.fn((data: string) => { entry.stdin = data; }),
+              end: vi.fn(),
+            },
+          } as any;
+        });
+
+        const totpUri = 'otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub';
+        const result = await mergeSecrets({
+          destinationPath: 'websites/github.com/alice',
+          sourcePath: 'totp/github/alice',
+          password: 'real-password',
+          metadata: { username: 'alice' },
+          rawBody: 'notes',
+          totpUri,
+          deleteSource: true,
+        });
+
+        expect(result).toEqual({
+          destinationPath: 'websites/github.com/alice',
+          sourcePath: 'totp/github/alice',
+          deletedSource: true,
+        });
+        expect(calls.map((c) => c.args)).toEqual([
+          ['insert', '--force', 'websites/github.com/alice'],
+          ['rm', '--force', 'totp/github/alice'],
+        ]);
+        expect(calls[0].stdin).toBe(`real-password\nusername: alice\n${totpUri}\nnotes`);
+      });
+
+      it('skips deleting source when deleteSource is false', async () => {
+        const calls: string[][] = [];
+        vi.mocked(spawn).mockImplementation((_cmd: any, args: any) => {
+          calls.push(args);
+          return {
+            stdout: { on: vi.fn() },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event, cb) => {
+              if (event === 'close') cb(0);
+            }),
+            stdin: { write: vi.fn(), end: vi.fn() },
+          } as any;
+        });
+
+        const result = await mergeSecrets({
+          destinationPath: 'websites/github.com/alice',
+          sourcePath: 'totp/github/alice',
+          password: 'real-password',
+          metadata: {},
+          rawBody: '',
+          deleteSource: false,
+        });
+
+        expect(result).toEqual({
+          destinationPath: 'websites/github.com/alice',
+          sourcePath: 'totp/github/alice',
+          deletedSource: false,
+        });
+        expect(calls).toEqual([['insert', '--force', 'websites/github.com/alice']]);
+      });
+
+      it('does not delete source when saving destination fails', async () => {
+        const calls: string[][] = [];
+        vi.mocked(spawn).mockImplementation((_cmd: any, args: any) => {
+          calls.push(args);
+          return {
+            stdout: { on: vi.fn() },
+            stderr: {
+              on: vi.fn((event, cb) => {
+                if (event === 'data') cb(Buffer.from('write failed'));
+              }),
+            },
+            on: vi.fn((event, cb) => {
+              if (event === 'close') cb(1);
+            }),
+            stdin: { write: vi.fn(), end: vi.fn() },
+          } as any;
+        });
+
+        await expect(
+          mergeSecrets({
+            destinationPath: 'websites/github.com/alice',
+            sourcePath: 'totp/github/alice',
+            password: 'real-password',
+            metadata: {},
+            rawBody: '',
+            deleteSource: true,
+          })
+        ).rejects.toThrow('write failed');
+
+        expect(calls).toEqual([['insert', '--force', 'websites/github.com/alice']]);
+      });
+
+      it('returns deletedSource false with deleteError when delete fails after save', async () => {
+        let callIndex = 0;
+        vi.mocked(spawn).mockImplementation(() => {
+          const isDelete = callIndex++ === 1;
+          return {
+            stdout: { on: vi.fn() },
+            stderr: {
+              on: vi.fn((event, cb) => {
+                if (isDelete && event === 'data') cb(Buffer.from('rm denied'));
+              }),
+            },
+            on: vi.fn((event, cb) => {
+              if (event === 'close') cb(isDelete ? 1 : 0);
+            }),
+            stdin: { write: vi.fn(), end: vi.fn() },
+          } as any;
+        });
+
+        const result = await mergeSecrets({
+          destinationPath: 'websites/github.com/alice',
+          sourcePath: 'totp/github/alice',
+          password: 'real-password',
+          metadata: {},
+          rawBody: '',
+          deleteSource: true,
+        });
+
+        expect(result.destinationPath).toBe('websites/github.com/alice');
+        expect(result.sourcePath).toBe('totp/github/alice');
+        expect(result.deletedSource).toBe(false);
+        expect(result.deleteError).toContain('rm denied');
+      });
+
+      it('rejects empty or identical paths', async () => {
+        await expect(
+          mergeSecrets({
+            destinationPath: '',
+            sourcePath: 'totp/github/alice',
+            password: 'pwd',
+            metadata: {},
+            rawBody: '',
+            deleteSource: true,
+          })
+        ).rejects.toThrow('required');
+
+        await expect(
+          mergeSecrets({
+            destinationPath: 'websites/github.com/alice',
+            sourcePath: 'websites/github.com/alice',
+            password: 'pwd',
+            metadata: {},
+            rawBody: '',
+            deleteSource: true,
+          })
+        ).rejects.toThrow('different');
+      });
     });
 
     it('syncSecrets should run sync command', async () => {

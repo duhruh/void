@@ -98,6 +98,8 @@ import {
   showSecret,
   insertSecret,
   deleteSecret,
+  mergeSecrets,
+  type MergeSecretPayload,
   moveSecret,
   moveSecrets,
   type MoveOperation,
@@ -2630,6 +2632,54 @@ function setupIpcHandlers() {
       }
     }
     return result;
+  });
+
+  ipcMain.handle('gopass:merge', async (event, payload: MergeSecretPayload) => {
+    const ctx = buildRendererAccessContext(event);
+    assertNonEmptyString(payload?.destinationPath, 'destinationPath');
+    assertNonEmptyString(payload?.sourcePath, 'sourcePath');
+    const destinationPath = payload.destinationPath.trim();
+    const sourcePath = payload.sourcePath.trim();
+
+    try {
+      assertGopassStoreWritable(destinationPath);
+      if (payload.deleteSource) {
+        assertGopassStoreWritable(sourcePath);
+      }
+      const result = await mergeSecrets({
+        ...payload,
+        destinationPath,
+        sourcePath,
+      });
+      recordAuditEvent({
+        eventType: 'vault_write',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://gopass/${destinationPath}`,
+        decision: 'approved',
+        touchVerified: false,
+        metadata: { operation: 'legacy_merge', vaultId: 'gopass', sourcePath, deletedSource: result.deletedSource },
+      });
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('gopass:secrets-changed', result.destinationPath);
+      }
+      if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+        quickAccessWindow.webContents.send('gopass:secrets-changed', result.destinationPath);
+      }
+      if (currentConfig.gopass_core.auto_sync_on_write) {
+        syncSecrets().catch(err => console.error('Sync after merge failed:', err));
+      }
+      return result;
+    } catch (err) {
+      recordAuditEvent({
+        eventType: err instanceof PolicyViolationError ? 'policy_deny' : 'vault_write',
+        caller: { id: ctx.caller || 'void-ui', verified: Boolean(ctx.userInitiated) },
+        targetHandle: `void://gopass/${destinationPath}`,
+        decision: err instanceof PolicyViolationError ? 'denied' : 'error',
+        touchVerified: false,
+        metadata: { operation: 'legacy_merge', vaultId: 'gopass', sourcePath },
+      });
+      throw err;
+    }
   });
 
   ipcMain.handle('gopass:sync', async () => {

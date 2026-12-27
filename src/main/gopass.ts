@@ -280,6 +280,71 @@ export async function deleteSecret(secretPath: string): Promise<void> {
   await executeGopass(['rm', '--force', secretPath]);
 }
 
+export interface MergeSecretPayload {
+  destinationPath: string;
+  sourcePath: string;
+  password: string;
+  metadata: Record<string, string>;
+  rawBody: string;
+  totpUri?: string;
+  deleteSource: boolean;
+}
+
+export interface MergeSecretResult {
+  destinationPath: string;
+  sourcePath: string;
+  deletedSource: boolean;
+  deleteError?: string;
+}
+
+/**
+ * Merges two secrets by saving the resolved result to destinationPath first,
+ * and optionally deleting sourcePath only after destination save succeeds.
+ */
+export async function mergeSecrets(payload: MergeSecretPayload): Promise<MergeSecretResult> {
+  const destinationPath = (payload.destinationPath || '').trim();
+  const sourcePath = (payload.sourcePath || '').trim();
+
+  if (!destinationPath || !sourcePath) {
+    throw new Error('Both destination and source secret paths are required.');
+  }
+  if (destinationPath === sourcePath) {
+    throw new Error('Destination and source secret paths must be different.');
+  }
+
+  await insertSecret(
+    destinationPath,
+    payload.password,
+    payload.metadata,
+    payload.rawBody,
+    payload.totpUri
+  );
+
+  if (!payload.deleteSource) {
+    return {
+      destinationPath,
+      sourcePath,
+      deletedSource: false,
+    };
+  }
+
+  try {
+    await deleteSecret(sourcePath);
+    return {
+      destinationPath,
+      sourcePath,
+      deletedSource: true,
+    };
+  } catch (err: any) {
+    return {
+      destinationPath,
+      sourcePath,
+      deletedSource: false,
+      deleteError: err?.message || String(err),
+    };
+  }
+}
+
 /**
  * Moves or renames a secret (or directory) using gopass mv
  */

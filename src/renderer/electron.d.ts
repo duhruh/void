@@ -1,4 +1,4 @@
-import type { SecretData } from '../main/gopass';
+import type { SecretData, MergeSecretPayload, MergeSecretResult } from '../main/gopass';
 import type { AppConfig, VoidDropRecord } from '../main/config';
 import type {
   VoidDropConsumeResult,
@@ -173,6 +173,7 @@ declare global {
       deleteSecret(path: string): Promise<void>;
       moveSecret?(fromPath: string, toPath: string, force?: boolean): Promise<void>;
       moveSecrets?(moves: MoveOperation[], force?: boolean): Promise<MoveBatchResult>;
+      mergeSecrets?(payload: MergeSecretPayload): Promise<MergeSecretResult>;
       syncSecrets(): Promise<void>;
       pwgen(argsStr: string): Promise<string>;
       listMounts(): Promise<Array<{ alias: string; path: string; isRoot: boolean }>>;
