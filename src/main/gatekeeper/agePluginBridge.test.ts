@@ -62,6 +62,7 @@ describe('AgePluginGatekeeperBridge', () => {
   it('notifies onTouchCancelled when user cancels an active touch prompt', async () => {
     let resolvePrompt!: (res: GatekeeperPromptResponse) => void;
     const onTouchCancelled = vi.fn();
+    const reqOnTouchCancelled = vi.fn();
 
     const bridge = new AgePluginGatekeeperBridge({
       idGenerator: () => 'touch-cancel',
@@ -76,6 +77,7 @@ describe('AgePluginGatekeeperBridge', () => {
       kind: 'touch',
       plugin: 'fido2-hmac',
       message: 'Tap your security key',
+      onTouchCancelled: reqOnTouchCancelled,
     });
     expect(result).toEqual({ accepted: true });
 
@@ -89,6 +91,56 @@ describe('AgePluginGatekeeperBridge', () => {
       ok: false,
       decision: 'cancelled',
     });
+    expect(reqOnTouchCancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards afterPinAccepted and skips request.onTouchCancelled on caller abort', async () => {
+    let capturedReq: GatekeeperPromptRequest | undefined;
+    let resolvePrompt!: (res: GatekeeperPromptResponse) => void;
+    const onTouchCancelled = vi.fn();
+    const reqOnTouchCancelled = vi.fn();
+    const controller = new AbortController();
+
+    const bridge = new AgePluginGatekeeperBridge({
+      idGenerator: () => 'touch-after-pin',
+      onTouchCancelled,
+      requestPrompt: (req) => {
+        capturedReq = req;
+        return new Promise<GatekeeperPromptResponse>((resolve) => {
+          resolvePrompt = resolve;
+        });
+      },
+    });
+
+    await bridge.handlePrompt(
+      {
+        kind: 'touch',
+        plugin: 'yubikey',
+        message: 'Touch your YubiKey to confirm decryption…',
+        afterPinAccepted: true,
+        onTouchCancelled: reqOnTouchCancelled,
+      },
+      controller.signal
+    );
+
+    await Promise.resolve();
+    expect(capturedReq).toMatchObject({
+      id: 'touch-after-pin',
+      mode: 'age-plugin',
+      payload: {
+        kind: 'touch',
+        plugin: 'yubikey',
+        afterPinAccepted: true,
+      },
+    });
+
+    controller.abort();
+    resolvePrompt({ id: 'touch-after-pin', ok: false, decision: 'cancelled' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onTouchCancelled).not.toHaveBeenCalled();
+    expect(reqOnTouchCancelled).not.toHaveBeenCalled();
   });
 
   it('handles request-secret approval and scrubs secret from response object', async () => {

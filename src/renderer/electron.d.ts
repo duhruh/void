@@ -228,6 +228,7 @@ declare global {
       listVaults?(): Promise<VaultDescriptor[]>;
       listEntries?(vaultId?: string): Promise<VaultEntrySummary[]>;
       getEntry?(vaultId: string, id: string): Promise<VaultEntry>;
+      cancelPendingGet?(): Promise<boolean>;
       putEntry?(vaultId: string, entry: VaultEntry): Promise<void>;
       deleteEntry?(vaultId: string, id: string): Promise<void>;
       moveEntry?(vaultId: string, fromId: string, toPath: string, force?: boolean): Promise<void>;

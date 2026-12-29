@@ -41,6 +41,8 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
 import ComputerIcon from '@mui/icons-material/ComputerOutlined';
 import TerminalIcon from '@mui/icons-material/TerminalOutlined';
 import SpeedIcon from '@mui/icons-material/SpeedOutlined';
+import { useTheme } from '@mui/material/styles';
+import { VoidSingularity } from './motion';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
@@ -176,6 +178,8 @@ export default function MigrationWizardModal({
 }: MigrationWizardModalProps) {
   const gopassVaults = vaults.filter((v) => v.kind === 'gopass');
 
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
   const [step, setStep] = useState(0);
   const [setupMode, setSetupMode] = useState<SetupMode>('yubikey');
   const [capabilities, setCapabilities] = useState<VcsCapabilities | null>(null);
@@ -1611,8 +1615,33 @@ export default function MigrationWizardModal({
 
                     {provisionEvent.type === 'prompt-touch' && (
                       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <TouchAppIcon color="primary" />
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+                          <Box
+                            sx={{
+                              position: 'relative',
+                              width: 44,
+                              height: 44,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <VoidSingularity
+                              variant="singularity-pulse"
+                              size={44}
+                              isDarkMode={isDarkMode}
+                              label="Waiting for YubiKey touch"
+                            />
+                            <TouchAppIcon
+                              sx={{
+                                position: 'absolute',
+                                fontSize: 20,
+                                color: '#f59e0b',
+                                pointerEvents: 'none',
+                              }}
+                            />
+                          </Box>
                           <Typography variant="body2" sx={{ fontWeight: 600 }}>
                             {provisionEvent.message}
                           </Typography>
@@ -2181,13 +2210,32 @@ export default function MigrationWizardModal({
                   animation: 'voidTapPulse 1.4s ease-out infinite',
                 }}
               >
-                <TouchAppIcon
+                <Box
                   sx={{
-                    fontSize: 32,
-                    color: '#f59e0b',
+                    position: 'relative',
+                    width: 52,
+                    height: 52,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                     flexShrink: 0,
                   }}
-                />
+                >
+                  <VoidSingularity
+                    variant="singularity-pulse"
+                    size={52}
+                    isDarkMode={isDarkMode}
+                    label="Waiting for YubiKey touch"
+                  />
+                  <TouchAppIcon
+                    sx={{
+                      position: 'absolute',
+                      fontSize: 22,
+                      color: '#f59e0b',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                </Box>
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#f59e0b' }}>
                     {progress.retryAttempt && progress.retryAttempt > 1
@@ -2371,7 +2419,18 @@ export default function MigrationWizardModal({
                     size="small"
                     variant={unlockTestResult?.ok ? 'outlined' : 'contained'}
                     disabled={unlockTestBusy}
-                    startIcon={unlockTestBusy ? <CircularProgress size={14} color="inherit" /> : <TouchAppIcon fontSize="small" />}
+                    startIcon={
+                      unlockTestBusy ? (
+                        <VoidSingularity
+                          variant="singularity-pulse"
+                          size={18}
+                          isDarkMode={isDarkMode}
+                          label="Waiting for YubiKey touch"
+                        />
+                      ) : (
+                        <TouchAppIcon fontSize="small" />
+                      )
+                    }
                     onClick={() => void handleTestYubiKeyUnlock()}
                     sx={{ textTransform: 'none', borderRadius: '8px' }}
                   >

@@ -656,7 +656,12 @@ describe('GatekeeperPopup Component', () => {
       });
     });
 
-    expect(screen.getByTestId('gatekeeper-hardware-touch')).toBeInTheDocument();
+    const hwTouchCard = screen.getByTestId('gatekeeper-hardware-touch');
+    expect(hwTouchCard).toBeInTheDocument();
+    expect(hwTouchCard.querySelector('[data-testid="void-singularity"]')).toHaveAttribute(
+      'data-variant',
+      'singularity-pulse'
+    );
     expect(screen.getByTestId('hardware-touch-pin-accepted')).toHaveTextContent(
       'PIN accepted — waiting for physical touch'
     );
@@ -777,6 +782,66 @@ describe('GatekeeperPopup Component', () => {
       ok: true,
       decision: 'approved',
       pin: '123456',
+    });
+  });
+
+  it('renders age-plugin touch PIN accepted pill when afterPinAccepted is true', async () => {
+    render(<GatekeeperPopup config={mockConfig} />);
+    await emit({
+      id: 'age-touch-after-pin',
+      mode: 'age-plugin',
+      payload: {
+        kind: 'touch',
+        plugin: 'yubikey',
+        message: 'Touch your YubiKey to confirm decryption…',
+        title: 'Touch your YubiKey…',
+        allowDismiss: true,
+        afterPinAccepted: true,
+      },
+    });
+
+    expect(screen.getByTestId('age-touch-indicator')).toBeInTheDocument();
+    expect(screen.getByTestId('age-touch-pin-accepted')).toHaveTextContent(
+      'PIN accepted — waiting for physical touch'
+    );
+    expect(
+      screen.getByText('Tap the metal contact on your hardware key to confirm decryption.')
+    ).toBeInTheDocument();
+  });
+
+  it('blocks accidental 44-char cc-prefixed Yubico OTP in age-plugin request-secret input and allows retry', async () => {
+    render(<GatekeeperPopup config={mockConfig} />);
+    await emit({
+      id: 'age-sec-otp-guard',
+      mode: 'age-plugin',
+      payload: {
+        kind: 'request-secret',
+        plugin: 'yubikey',
+        message: 'Enter PIN for YubiKey',
+        secretLabel: 'YubiKey PIN',
+      },
+    });
+
+    const input = screen.getByLabelText('YubiKey PIN') as HTMLInputElement;
+    const otp = 'ccccccbcdefghijklnrtuvcbdefghijklnrtuvcbdefg';
+    fireEvent.change(input, { target: { value: otp } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(respondMock).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'YubiKey touch input detected in the PIN field'
+    );
+    expect((screen.getByLabelText('YubiKey PIN') as HTMLInputElement).value).toBe('');
+
+    const retryInput = screen.getByLabelText('YubiKey PIN') as HTMLInputElement;
+    fireEvent.change(retryInput, { target: { value: '654321' } });
+    fireEvent.submit(retryInput.closest('form')!);
+
+    expect(respondMock).toHaveBeenCalledWith({
+      id: 'age-sec-otp-guard',
+      ok: true,
+      decision: 'approved',
+      secret: '654321',
     });
   });
 });

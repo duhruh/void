@@ -108,6 +108,8 @@ export interface AgePromptRequest {
   rejectLabel?: string;
   secretLabel?: string;
   rawLine?: string;
+  afterPinAccepted?: boolean;
+  onTouchCancelled?: () => void;
 }
 
 export interface AgePromptResponse {
@@ -264,7 +266,7 @@ export async function detectAgePlugins(deps: DetectAgePluginsDeps = {}): Promise
 }
 
 const TOUCH_PROMPT_PATTERN =
-  /\b(touch your|please touch|tap your|waiting for touch|press the button|touch id|authenticate with touch|insert your yubikey|touch (the )?(yubikey|authenticator|security key|device|token))\b/i;
+  /\b(touch your|please touch|tap your|please tap|waiting for touch|waiting (?:for|on) (?:your |the )?(?:yubikey|security key|hardware key|authenticator|device|token)|press the button|touch id|authenticate with touch|insert your yubikey|(?:touch|tap) (?:the |your )?(?:yubikey|authenticator|security key|hardware key|device|token))\b/i;
 
 const SECRET_PROMPT_PATTERN =
   /\b(enter|input|provide|request)\b.*\b(pin|passphrase|password|secret)\b|\b(pin|passphrase)\s*:/i;

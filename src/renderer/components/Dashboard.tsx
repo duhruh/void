@@ -53,6 +53,7 @@ import UnfoldMoreIcon from '@mui/icons-material/UnfoldMoreOutlined';
 import CleaningServicesIcon from '@mui/icons-material/CleaningServicesOutlined';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafetyOutlined';
 import HubIcon from '@mui/icons-material/HubOutlined';
+import TouchAppIcon from '@mui/icons-material/TouchAppOutlined';
 
 import { AppConfig } from '../../main/config';
 import { SecretData, type MergeSecretPayload, type MergeSecretResult } from '../../main/gopass';
@@ -226,12 +227,43 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     metadata: {},
     rawBody: '',
   });
+  const [secretLoadState, setSecretLoadState] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [secretLoadError, setSecretLoadError] = useState<string | null>(null);
+  const [secretWaitingForTouch, setSecretWaitingForTouch] = useState(false);
+  const selectSecretSeqRef = React.useRef(0);
+  const secretTouchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [newSecretPath, setNewSecretPath] = useState('');
   const [editedSecretPath, setEditedSecretPath] = useState('');
   const initialEditSecretRef = React.useRef<SecretData | null>(null);
+
+  const cancelPendingSecretLoad = React.useCallback((options?: { clearSelection?: boolean }) => {
+    selectSecretSeqRef.current += 1;
+    if (secretTouchTimerRef.current) {
+      clearTimeout(secretTouchTimerRef.current);
+      secretTouchTimerRef.current = null;
+    }
+    setSecretWaitingForTouch(false);
+    setSecretLoadError(null);
+    setSecretLoadState('idle');
+    if (options?.clearSelection) {
+      setSelectedSecretPath(null);
+      setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
+      setBinaryBase64(null);
+    }
+    void window.vault?.cancelPendingGet?.();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (secretTouchTimerRef.current) {
+        clearTimeout(secretTouchTimerRef.current);
+        secretTouchTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Move / Rename / Merge / Multi-select / Drag-and-drop State
   const [moveDialogMode, setMoveDialogMode] = useState<MoveDialogMode | null>(null);
@@ -738,6 +770,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           setDocQaOpen(true);
         } else if (action.action === 'create') {
           const draft = action.draft;
+          cancelPendingSecretLoad();
           setIsCreatingNew(true);
           setIsEditing(true);
           setSelectedSecretPath(null);
@@ -764,8 +797,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         setDocQaEntryId(null);
         setDocQaVaultIdOverride(null);
         if (!isEditingRef.current && !isCreatingNewRef.current) {
-          setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
-          setSelectedSecretPath(null);
+          cancelPendingSecretLoad({ clearSelection: true });
           setNewSecretPath('');
         }
       });
@@ -1202,14 +1234,39 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
 
   // Select Secret details
   const selectSecret = async (pathStr: string) => {
+    const requestId = ++selectSecretSeqRef.current;
+    if (secretTouchTimerRef.current) {
+      clearTimeout(secretTouchTimerRef.current);
+      secretTouchTimerRef.current = null;
+    }
+    setIsCreatingNew(false);
+    setIsEditing(false);
+    setPendingImportFile(null);
+    setSelectedSecretPath(pathStr);
+    // Immediately clear the previous secret so a stale password can never be shown or copied
+    // while waiting for hardware decryption or if the new decrypt fails/cancels.
+    setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
+    setShowPassword(false);
+    setBinaryBase64(null);
+    setSecretLoadError(null);
+    setSecretWaitingForTouch(false);
+    setSecretLoadState('loading');
+
+    secretTouchTimerRef.current = setTimeout(() => {
+      if (selectSecretSeqRef.current === requestId) {
+        setSecretWaitingForTouch(true);
+      }
+    }, 450);
+
     try {
-      setIsCreatingNew(false);
-      setIsEditing(false);
-      setPendingImportFile(null);
-      setSelectedSecretPath(pathStr);
       if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
         const entryId = secretIdByPath[pathStr] || pathStr;
         const entry = await window.vault.getEntry(dataSourceVault.id, entryId);
+        if (selectSecretSeqRef.current !== requestId) return;
+        if (secretTouchTimerRef.current) {
+          clearTimeout(secretTouchTimerRef.current);
+          secretTouchTimerRef.current = null;
+        }
         recordKnownTotpPath(pathStr, Boolean(entry.totpUri));
         setActiveSecret({
           password: entry.secret,
@@ -1218,19 +1275,49 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           ...(entry.totpUri ? { totpUri: entry.totpUri } : {}),
         });
         setShowPassword(false);
+        setSecretWaitingForTouch(false);
+        setSecretLoadError(null);
+        setSecretLoadState('loaded');
       } else if (window.gopass) {
         const details = await window.gopass.showSecret(pathStr);
+        if (selectSecretSeqRef.current !== requestId) return;
+        if (secretTouchTimerRef.current) {
+          clearTimeout(secretTouchTimerRef.current);
+          secretTouchTimerRef.current = null;
+        }
         recordKnownTotpPath(pathStr, Boolean(details.totpUri));
         setActiveSecret(details);
         setShowPassword(false);
+        setSecretWaitingForTouch(false);
+        setSecretLoadError(null);
+        setSecretLoadState('loaded');
+      } else {
+        if (secretTouchTimerRef.current) {
+          clearTimeout(secretTouchTimerRef.current);
+          secretTouchTimerRef.current = null;
+        }
+        setSecretWaitingForTouch(false);
+        setSecretLoadState('idle');
       }
     } catch (err) {
+      if (selectSecretSeqRef.current !== requestId) return;
+      if (secretTouchTimerRef.current) {
+        clearTimeout(secretTouchTimerRef.current);
+        secretTouchTimerRef.current = null;
+      }
       console.error('Failed to load secret details:', err);
+      setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
+      setSecretWaitingForTouch(false);
+      setSecretLoadError(
+        err instanceof Error ? err.message : String(err || 'Failed to decrypt secret.')
+      );
+      setSecretLoadState('error');
     }
   };
 
   // Setup empty editor for creating new secret
   const handleAddNewSecret = (overrideFullFolder?: string) => {
+    cancelPendingSecretLoad();
     setIsCreatingNew(true);
     setIsEditing(true);
     setSelectedSecretPath(null);
@@ -1666,6 +1753,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       setIsEditing(false);
       setIsCreatingNew(false);
       setSelectedSecretPath(finalPath);
+      setSecretWaitingForTouch(false);
+      setSecretLoadError(null);
+      setSecretLoadState('loaded');
       await loadSecretsList();
       setSyncStatus('clean');
     } catch (err: any) {
@@ -1888,8 +1978,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             return;
           }
           if (selectedSecretPath === pathToDelete) {
-            setSelectedSecretPath(null);
-            setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
+            cancelPendingSecretLoad({ clearSelection: true });
           }
           setSelectedSecretPaths((prev) => {
             if (!prev.has(pathToDelete)) return prev;
@@ -2216,13 +2305,12 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       
       {/* Window custom title bar */}
       <Box
-        className="window-titlebar"
+        className={`window-titlebar${(fileMenuAnchor || editMenuAnchor || helpMenuAnchor) ? ' window-titlebar--menu-open' : ''}`}
         sx={{
           position: 'relative',
-          WebkitAppRegion: (fileMenuAnchor || editMenuAnchor || helpMenuAnchor) ? 'no-drag' : 'drag'
         }}
       >
-        <Box className="window-titlebar-left" sx={{ WebkitAppRegion: 'no-drag' }}>
+        <Box className="window-titlebar-left">
           <VoidLockup
             variant="horizontal"
             adaptive
@@ -2339,8 +2427,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               )}
           </Box>
         </Box>
+
+        {/* Explicit flex drag region spanning empty titlebar space (including above Pane 2) */}
+        <Box className="window-titlebar-drag-region" data-testid="window-titlebar-drag-region" />
         
-        <Box sx={{ display: 'flex', alignItems: 'center', height: '100%', WebkitAppRegion: 'no-drag', gap: 0.75 }}>
+        <Box className="window-titlebar-right">
           <Button
             size="small"
             data-testid="topbar-quick-access-btn"
@@ -2755,14 +2846,8 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           backgroundColor: 'var(--color-pane-folders)',
         }}
       >
-        <Box sx={{ padding: '16px 16px 8px 16px', display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography variant="h6" sx={{ fontWeight: 600, flex: 1 }}>
-            gopass
-          </Typography>
-        </Box>
-
         {/* Store Selector */}
-        <Box sx={{ display: 'flex', gap: 1, px: 2, pb: 1.5, alignItems: 'center' }}>
+        <Box sx={{ display: 'flex', gap: 1, px: 2, pt: 2, pb: 1.5, alignItems: 'center' }}>
           <TextField
             select
             fullWidth
@@ -2771,6 +2856,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             value={selectedStore}
             onChange={(e) => {
               const nextStore = e.target.value;
+              cancelPendingSecretLoad({ clearSelection: true });
               setSelectedStore(nextStore);
               setSelectedFolder(null);
               loadSecretsList(nextStore);
@@ -3330,8 +3416,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                     setSelectedSecretPaths(new Set());
                     setLastClickedSecret(s);
                     if (selectedSecretPath === s) {
-                      setSelectedSecretPath(null);
-                      setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
+                      cancelPendingSecretLoad({ clearSelection: true });
                     } else {
                       selectSecret(s);
                     }
@@ -3390,91 +3475,218 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', backgroundColor: 'var(--color-pane-detail)', minWidth: 0 }}>
         
         {/* Editor Header */}
-        <Box sx={{ padding: '16px 24px', display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--color-surface-variant)' }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
+        <Box sx={{ padding: '14px 24px', display: 'flex', flexDirection: 'column', gap: 1.25, borderBottom: '1px solid var(--color-surface-variant)' }}>
+          <Typography variant="subtitle1" sx={{ fontWeight: 600, wordBreak: 'break-word', lineHeight: 1.35 }}>
             {isCreatingNew ? 'Create New Secret' : selectedSecretPath || 'Select a secret to view'}
           </Typography>
           
-          <Box sx={{ display: 'flex', gap: 1 }}>
-            {!isEditing && selectedSecretPath && (
-              <>
-                {((isFileSecret && fileDetails?.mimeType === 'application/pdf') ||
-                  (!isFileSecret && Boolean(activeSecret.rawBody?.trim()))) && (
-                  <Tooltip title="Ask local AI in RAM about this note or PDF (Tier-1 local only)">
+          {((!isEditing && selectedSecretPath && secretLoadState !== 'loading' && secretLoadState !== 'error') || isEditing) && (
+            <Box
+              data-testid="secret-header-actions"
+              sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}
+            >
+              {!isEditing && selectedSecretPath && secretLoadState !== 'loading' && secretLoadState !== 'error' && (
+                <>
+                  {((isFileSecret && fileDetails?.mimeType === 'application/pdf') ||
+                    (!isFileSecret && Boolean(activeSecret.rawBody?.trim()))) && (
+                    <Tooltip title="Ask local AI in RAM about this note or PDF (Tier-1 local only)">
+                      <Button
+                        variant="outlined"
+                        size="small"
+                        startIcon={<AutoAwesomeIcon />}
+                        onClick={() => {
+                          setDocQaEntryId(activeDocQaEntryId);
+                          setDocQaOpen(true);
+                        }}
+                        data-testid="ask-ai-doc-qa-btn"
+                        sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                      >
+                        Ask AI (Local RAM)
+                      </Button>
+                    </Tooltip>
+                  )}
+                  <Tooltip title="Share via Void Drop (one-time encrypted link & QR)">
                     <Button
                       variant="outlined"
                       size="small"
-                      startIcon={<AutoAwesomeIcon />}
-                      onClick={() => {
-                        setDocQaEntryId(activeDocQaEntryId);
-                        setDocQaOpen(true);
-                      }}
-                      data-testid="ask-ai-doc-qa-btn"
-                      sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                      startIcon={<AttachFileIcon />}
+                      onClick={handleVoidDropSecret}
+                      sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap', minWidth: 'max-content' }}
                     >
-                      Ask AI (Local RAM)
+                      Void Drop
                     </Button>
                   </Tooltip>
-                )}
-                <Tooltip title="Share via Void Drop (one-time encrypted link & QR)">
+                  {!isReadOnlyVault && (
+                    <Tooltip title="Rename or move secret (F2)">
+                      <Button
+                        variant="outlined"
+                        size="small"
+                        startIcon={<DriveFileMoveIcon />}
+                        onClick={() => setMoveDialogMode({ kind: 'secret', secretPath: selectedSecretPath })}
+                        sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                      >
+                        Move
+                      </Button>
+                    </Tooltip>
+                  )}
+                  {!isReadOnlyVault && !isFileSecret && (
+                    <Tooltip title="Merge another secret into this entry">
+                      <Button
+                        variant="outlined"
+                        size="small"
+                        startIcon={<CallMergeIcon />}
+                        onClick={() => setMergeDialogInitial({ dest: selectedSecretPath })}
+                        sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                      >
+                        Merge
+                      </Button>
+                    </Tooltip>
+                  )}
                   <Button
                     variant="outlined"
                     size="small"
-                    startIcon={<AttachFileIcon />}
-                    onClick={handleVoidDropSecret}
-                    sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
+                    onClick={handleStartEdit}
+                    sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap' }}
                   >
-                    Void Drop
+                    Edit
                   </Button>
-                </Tooltip>
-                {!isReadOnlyVault && (
-                  <Tooltip title="Rename or move secret (F2)">
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      startIcon={<DriveFileMoveIcon />}
-                      onClick={() => setMoveDialogMode({ kind: 'secret', secretPath: selectedSecretPath })}
-                      sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
-                    >
-                      Move
-                    </Button>
-                  </Tooltip>
-                )}
-                {!isReadOnlyVault && !isFileSecret && (
-                  <Tooltip title="Merge another secret into this entry">
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      startIcon={<CallMergeIcon />}
-                      onClick={() => setMergeDialogInitial({ dest: selectedSecretPath })}
-                      sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }}
-                    >
-                      Merge
-                    </Button>
-                  </Tooltip>
-                )}
-                <Button variant="outlined" size="small" onClick={handleStartEdit}>
-                  Edit
-                </Button>
-                <IconButton color="error" size="small" onClick={() => handleDeleteSecret()}>
-                  <DeleteIcon />
-                </IconButton>
-              </>
-            )}
-            {isEditing && (
-              <>
-                <Button size="small" onClick={() => { setIsEditing(false); setIsCreatingNew(false); if (selectedSecretPath) selectSecret(selectedSecretPath); }}>
-                  Cancel
-                </Button>
-                <Button variant="contained" size="small" color="primary" onClick={handleSaveSecret}>
-                  Save
-                </Button>
-              </>
-            )}
-          </Box>
+                  <IconButton color="error" size="small" aria-label="Delete secret" onClick={() => handleDeleteSecret()}>
+                    <DeleteIcon />
+                  </IconButton>
+                </>
+              )}
+              {isEditing && (
+                <>
+                  <Button
+                    size="small"
+                    onClick={() => { setIsEditing(false); setIsCreatingNew(false); if (selectedSecretPath) selectSecret(selectedSecretPath); }}
+                    sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap' }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="contained"
+                    size="small"
+                    color="primary"
+                    onClick={handleSaveSecret}
+                    sx={{ px: 1.5, py: 0.5, minHeight: 30, whiteSpace: 'nowrap' }}
+                  >
+                    Save
+                  </Button>
+                </>
+              )}
+            </Box>
+          )}
         </Box>
 
-        {(selectedSecretPath || isCreatingNew) ? (
+        {selectedSecretPath && !isCreatingNew && secretLoadState === 'loading' ? (
+          <Box
+            data-testid="secret-decrypting-state"
+            sx={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: 2,
+              padding: '32px',
+            }}
+          >
+            <Box
+              sx={{
+                position: 'relative',
+                width: 64,
+                height: 64,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {secretWaitingForTouch ? (
+                <>
+                  <VoidSingularity
+                    variant="singularity-pulse"
+                    size={64}
+                    isDarkMode={isDarkMode}
+                    label="Waiting for YubiKey touch"
+                  />
+                  <TouchAppIcon
+                    sx={{
+                      position: 'absolute',
+                      fontSize: 26,
+                      color: '#f59e0b',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                </>
+              ) : (
+                <CircularProgress
+                  size={44}
+                  thickness={3}
+                  sx={{ color: 'var(--color-primary)' }}
+                />
+              )}
+            </Box>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 400 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                {secretWaitingForTouch ? 'Touch your YubiKey to unlock' : 'Decrypting secret…'}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {secretWaitingForTouch
+                  ? 'Tap the metal contact on your YubiKey (or enter your PIN in Gatekeeper) to unlock this entry.'
+                  : 'Unlocking encrypted entry in RAM…'}
+              </Typography>
+            </Box>
+            <Button
+              variant="outlined"
+              size="small"
+              data-testid="cancel-secret-decrypt-btn"
+              onClick={() => cancelPendingSecretLoad({ clearSelection: true })}
+              sx={{ textTransform: 'none', borderRadius: '8px', px: 2.5 }}
+            >
+              Cancel
+            </Button>
+          </Box>
+        ) : selectedSecretPath && !isCreatingNew && secretLoadState === 'error' ? (
+          <Box
+            data-testid="secret-decrypt-error-state"
+            sx={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              alignItems: 'center',
+              gap: 2,
+              padding: '32px',
+            }}
+          >
+            <Alert
+              severity="warning"
+              sx={{ maxWidth: 480, width: '100%', borderRadius: '12px' }}
+            >
+              <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 0.25 }}>
+                Could not unlock entry
+              </Typography>
+              <Typography variant="caption" sx={{ wordBreak: 'break-word', display: 'block' }}>
+                {secretLoadError || 'Decryption failed or was cancelled.'}
+              </Typography>
+            </Alert>
+            <Button
+              variant="contained"
+              size="small"
+              data-testid="retry-secret-decrypt-btn"
+              onClick={() => {
+                if (selectedSecretPath) {
+                  void selectSecret(selectedSecretPath);
+                }
+              }}
+              sx={{ textTransform: 'none', borderRadius: '8px', px: 2.5 }}
+            >
+              Retry Unlock
+            </Button>
+          </Box>
+        ) : (selectedSecretPath || isCreatingNew) ? (
           <Box
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}

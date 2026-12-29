@@ -433,6 +433,8 @@ contextBridge.exposeInMainWorld('vault', {
       : ipcRenderer.invoke('vault:list'),
   getEntry: (vaultId: string, id: string): Promise<VaultEntry> =>
     ipcRenderer.invoke('vault:get', vaultId, id),
+  cancelPendingGet: (): Promise<boolean> =>
+    ipcRenderer.invoke('vault:cancel-pending-get'),
   putEntry: (vaultId: string, entry: VaultEntry): Promise<void> =>
     ipcRenderer.invoke('vault:put', vaultId, entry),
   deleteEntry: (vaultId: string, id: string): Promise<void> =>

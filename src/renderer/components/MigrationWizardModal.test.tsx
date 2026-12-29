@@ -788,6 +788,10 @@ describe('MigrationWizardModal', () => {
     const tapBanner = await screen.findByTestId('migration-tap-now-banner');
     expect(tapBanner).toHaveTextContent(/TAP YOUR YUBIKEY NOW/i);
     expect(tapBanner).toHaveTextContent(/4s/);
+    expect(tapBanner.querySelector('[data-testid="void-singularity"]')).toHaveAttribute(
+      'data-variant',
+      'singularity-pulse'
+    );
 
     act(() => {
       progressCb?.({

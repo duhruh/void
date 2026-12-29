@@ -777,6 +777,7 @@ describe('Main Process Entry', () => {
       expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
         caller: 'dashboard',
         userInitiated: true,
+        signal: expect.any(AbortSignal),
       });
 
       // Dev server localhost URL is trusted when not packaged
@@ -789,6 +790,7 @@ describe('Main Process Entry', () => {
       expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
         caller: 'dashboard',
         userInitiated: true,
+        signal: expect.any(AbortSignal),
       });
 
       // Untrusted frame URL marks userInitiated: false
@@ -801,6 +803,7 @@ describe('Main Process Entry', () => {
       expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
         caller: 'dashboard',
         userInitiated: false,
+        signal: expect.any(AbortSignal),
       });
 
       // Missing event sender marks caller: 'unknown', userInitiated: false
@@ -808,6 +811,7 @@ describe('Main Process Entry', () => {
       expect(getEntrySpy).toHaveBeenLastCalledWith('default', 'e1', {
         caller: 'unknown',
         userInitiated: false,
+        signal: expect.any(AbortSignal),
       });
 
       // will-quit also purges VaultRegistry volatile state

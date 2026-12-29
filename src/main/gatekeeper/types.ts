@@ -59,6 +59,7 @@ export interface AgePluginPromptPayload {
   rejectLabel?: string;
   secretLabel?: string;
   allowDismiss?: boolean;
+  afterPinAccepted?: boolean;
 }
 
 export interface BiometricPromptPayload {

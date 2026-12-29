@@ -521,9 +521,8 @@ describe('Dashboard Component', () => {
       render(<StatefulDashboard initialConfig={mockConfig} />);
     });
 
-    // Vault header "gopass" should no longer have a Settings cog button next to it
-    const gopassHeading = screen.getByText('gopass');
-    expect(gopassHeading.parentElement?.querySelector('button')).toBeNull();
+    // Legacy "gopass" heading should be removed above Store / Mount selector
+    expect(screen.queryByText('gopass')).not.toBeInTheDocument();
 
     // Settings button should be in the left nav rail
     const settingsButtons = screen.getAllByRole('button', { name: 'Settings' });
@@ -1539,5 +1538,189 @@ describe('Dashboard Component', () => {
     });
 
     expect(restoreFn).toHaveBeenCalledWith({ adminPin: '87654321' });
+  });
+
+  it('clears stale secret immediately, shows inline touch prompt, cancels pending get, and handles decrypt errors', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveB!: (v: any) => void;
+      let rejectRetry!: (e: Error) => void;
+      const cancelPendingGet = vi.fn().mockResolvedValue(true);
+
+      window.gopass.listSecrets = vi.fn().mockResolvedValue([
+        'personal/banking/chase',
+        'personal/banking/amex',
+      ]);
+      window.gopass.showSecret = vi.fn().mockImplementation((p: string) => {
+        if (p === 'personal/banking/chase') {
+          return Promise.resolve({ password: 'chase-password', metadata: {}, rawBody: '' });
+        }
+        return new Promise((resolve, reject) => {
+          resolveB = resolve;
+          rejectRetry = reject;
+        });
+      });
+      (window as any).vault = {
+        ...(window as any).vault,
+        cancelPendingGet,
+      };
+
+      await act(async () => {
+        render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Navigate into personal/banking and load Secret A
+      await act(async () => {
+        fireEvent.click(screen.getByText('personal'));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('banking'));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('chase'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByDisplayValue('chase-password')).toBeInTheDocument();
+
+      // Click Secret B (stays pending) — stale password MUST vanish immediately
+      await act(async () => {
+        fireEvent.click(screen.getByText('amex'));
+      });
+      expect(screen.queryByDisplayValue('chase-password')).not.toBeInTheDocument();
+      expect(screen.getByTestId('secret-decrypting-state')).toBeInTheDocument();
+      expect(screen.getByText('Decrypting secret…')).toBeInTheDocument();
+      expect(screen.queryByTestId('secret-header-actions')).not.toBeInTheDocument();
+
+      // After 450ms stall, inline YubiKey touch prompt appears with singularity-pulse
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByText('Touch your YubiKey to unlock')).toBeInTheDocument();
+      const decryptCard = screen.getByTestId('secret-decrypting-state');
+      const touchPulse = decryptCard.querySelector('[data-testid="void-singularity"]');
+      expect(touchPulse).toHaveAttribute('data-variant', 'singularity-pulse');
+
+      // Clicking Cancel invokes cancelPendingGet and clears selection
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('cancel-secret-decrypt-btn'));
+      });
+      expect(cancelPendingGet).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('secret-decrypting-state')).not.toBeInTheDocument();
+      expect(screen.getByText('Select a secret to view')).toBeInTheDocument();
+
+      // Re-click Secret B and reject it -> error card with Retry Unlock & no stale password
+      await act(async () => {
+        fireEvent.click(screen.getByText('amex'));
+      });
+      await act(async () => {
+        rejectRetry(new Error('Hardware touch timed out'));
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('secret-decrypt-error-state')).toBeInTheDocument();
+      expect(screen.getByText('Hardware touch timed out')).toBeInTheDocument();
+      expect(screen.queryByDisplayValue('chase-password')).not.toBeInTheDocument();
+
+      // Retry Unlock re-requests Secret B and resolves cleanly
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('retry-secret-decrypt-btn'));
+      });
+      expect(screen.getByTestId('secret-decrypting-state')).toBeInTheDocument();
+      await act(async () => {
+        resolveB({ password: 'amex-password', metadata: {}, rawBody: '' });
+        await Promise.resolve();
+      });
+      expect(screen.getByDisplayValue('amex-password')).toBeInTheDocument();
+      expect(screen.getByTestId('secret-header-actions')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards out-of-order stale secret responses when switching secrets quickly', async () => {
+    let resolveSlow!: (v: any) => void;
+    let resolveFast!: (v: any) => void;
+
+    window.gopass.listSecrets = vi.fn().mockResolvedValue([
+      'personal/banking/slow',
+      'personal/banking/fast',
+    ]);
+    window.gopass.showSecret = vi.fn().mockImplementation((p: string) => {
+      if (p === 'personal/banking/slow') {
+        return new Promise((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveFast = resolve;
+      });
+    });
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('personal'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('slow'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('fast'));
+    });
+    await act(async () => {
+      resolveFast({ password: 'fast-password', metadata: {}, rawBody: '' });
+      await Promise.resolve();
+    });
+    expect(screen.getByDisplayValue('fast-password')).toBeInTheDocument();
+
+    // Late arrival from slow request must NOT overwrite fast-password
+    await act(async () => {
+      resolveSlow({ password: 'stale-slow-password', metadata: {}, rawBody: '' });
+      await Promise.resolve();
+    });
+    expect(screen.getByDisplayValue('fast-password')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('stale-slow-password')).not.toBeInTheDocument();
+  });
+
+  it('renders wrapping secret header actions row and dedicated titlebar drag region', async () => {
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    // Titlebar drag region exists between left and right titlebar controls
+    const titlebar = document.querySelector('.window-titlebar');
+    const dragRegion = screen.getByTestId('window-titlebar-drag-region');
+    expect(titlebar).toContainElement(dragRegion);
+    const left = titlebar?.querySelector('.window-titlebar-left');
+    const right = titlebar?.querySelector('.window-titlebar-right');
+    expect(left?.nextElementSibling).toBe(dragRegion);
+    expect(dragRegion.nextElementSibling).toBe(right);
+
+    // Load a secret and confirm action toolbar wraps below path
+    await act(async () => {
+      fireEvent.click(screen.getByText('personal'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('banking'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('chase'));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const actions = screen.getByTestId('secret-header-actions');
+    expect(actions).toBeInTheDocument();
+    expect(window.getComputedStyle(actions).flexWrap).toBe('wrap');
   });
 });
