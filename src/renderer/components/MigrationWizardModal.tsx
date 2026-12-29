@@ -41,13 +41,17 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
 import ComputerIcon from '@mui/icons-material/ComputerOutlined';
 import TerminalIcon from '@mui/icons-material/TerminalOutlined';
 import SpeedIcon from '@mui/icons-material/SpeedOutlined';
+import CloudSyncIcon from '@mui/icons-material/CloudSyncOutlined';
 import { useTheme } from '@mui/material/styles';
 import { VoidSingularity } from './motion';
+import RemoteRepoSetupPanel from './RemoteRepoSetupPanel';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
   MigrationResult,
   MigrationTouchStrategy,
+  SshAuthMode,
+  SshKeyInfo,
   VaultDescriptor,
   VcsCapabilities,
   VcsKind,
@@ -236,6 +240,12 @@ export default function MigrationWizardModal({
   const [partialFinalizing, setPartialFinalizing] = useState(false);
   const [discardingSession, setDiscardingSession] = useState(false);
   const [partialFinalizedNotice, setPartialFinalizedNotice] = useState<string>('');
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [sshAuthMode, setSshAuthMode] = useState<SshAuthMode>('void-managed');
+  const [sshKey, setSshKey] = useState<SshKeyInfo | null>(null);
+  const [pushAfterMigration, setPushAfterMigration] = useState(true);
+  const [remoteSaveBusy, setRemoteSaveBusy] = useState(false);
+  const [remoteSaveMsg, setRemoteSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const releaseToken = useCallback((token: string | undefined) => {
     if (token && window.fileTokens?.release) {
@@ -270,6 +280,12 @@ export default function MigrationWizardModal({
     setPartialFinalizing(false);
     setDiscardingSession(false);
     setPartialFinalizedNotice('');
+    setRemoteUrl('');
+    setSshAuthMode('void-managed');
+    setSshKey(null);
+    setPushAfterMigration(true);
+    setRemoteSaveBusy(false);
+    setRemoteSaveMsg(null);
     setProvisionActive(false);
     setProvisionEvent(null);
     setProvisionInput('');
@@ -346,6 +362,12 @@ export default function MigrationWizardModal({
     setPartialFinalizing(false);
     setDiscardingSession(false);
     setPartialFinalizedNotice('');
+    setRemoteUrl('');
+    setSshAuthMode('void-managed');
+    setSshKey(null);
+    setPushAfterMigration(true);
+    setRemoteSaveBusy(false);
+    setRemoteSaveMsg(null);
 
     const defaultSource =
       (initialSourceVaultId && gopassVaults.some((v) => v.id === initialSourceVaultId)
@@ -794,6 +816,16 @@ export default function MigrationWizardModal({
           ? { backupGpgKeyToken: backupGpgKey.token }
           : {}),
         ...(selectedFolders.length > 0 ? { folderPrefixes: selectedFolders } : {}),
+        ...(remoteUrl.trim()
+          ? {
+              remoteUrl: remoteUrl.trim(),
+              sshAuthMode,
+              ...(sshAuthMode === 'void-managed' && sshKey?.keyPath
+                ? { sshKeyPath: sshKey.keyPath }
+                : {}),
+              pushAfterMigration,
+            }
+          : {}),
       });
       if (response.result.ok && !response.result.cancelled) {
         setIdentityFile(null);
@@ -956,6 +988,33 @@ export default function MigrationWizardModal({
       });
     } finally {
       setUnlockTestBusy(false);
+    }
+  };
+
+  const handleSaveMigrationRemoteNow = async () => {
+    if (!createdVault || !window.vault?.setRemote || !remoteUrl.trim()) return;
+    setRemoteSaveBusy(true);
+    setRemoteSaveMsg(null);
+    try {
+      const res = await window.vault.setRemote({
+        vaultId: createdVault.id,
+        remoteUrl: remoteUrl.trim(),
+        sshAuthMode,
+        ...(sshAuthMode === 'void-managed' && sshKey?.keyPath
+          ? { sshKeyPath: sshKey.keyPath }
+          : {}),
+        pushNow: true,
+      });
+      setCreatedVault(res.vault);
+      if (res.syncError) {
+        setRemoteSaveMsg({ ok: false, text: `Remote saved, but push failed: ${res.syncError}` });
+      } else {
+        setRemoteSaveMsg({ ok: true, text: 'Remote connected and pushed successfully.' });
+      }
+    } catch (err: any) {
+      setRemoteSaveMsg({ ok: false, text: err?.message || 'Failed to connect remote repository.' });
+    } finally {
+      setRemoteSaveBusy(false);
     }
   };
 
@@ -1332,6 +1391,55 @@ export default function MigrationWizardModal({
                 ),
               }}
             />
+
+            {window.vault?.testRemote && (
+              <Accordion
+                disableGutters
+                elevation={0}
+                sx={{
+                  border: '1px solid var(--color-surface-variant)',
+                  borderRadius: '10px !important',
+                  '&:before': { display: 'none' },
+                }}
+              >
+                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <CloudSyncIcon fontSize="small" color="primary" />
+                    <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                      Remote Sync Repository (Optional)
+                    </Typography>
+                    {remoteUrl.trim() && (
+                      <Chip size="small" color="success" variant="outlined" label="Configured" sx={{ height: 18, fontSize: '0.64rem' }} />
+                    )}
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: 0 }}>
+                  <RemoteRepoSetupPanel
+                    remoteUrl={remoteUrl}
+                    onRemoteUrlChange={setRemoteUrl}
+                    sshAuthMode={sshAuthMode}
+                    onSshAuthModeChange={setSshAuthMode}
+                    sshKey={sshKey}
+                    onSshKeyChange={setSshKey}
+                    keyId={targetAlias.trim() || 'migrated-vault'}
+                    keyLabel={`Void Vault (${targetAlias.trim() || 'migrated-vault'})`}
+                    testIdPrefix="migration-remote"
+                  />
+                  {remoteUrl.trim() && (
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={pushAfterMigration}
+                          onChange={(e) => setPushAfterMigration(e.target.checked)}
+                        />
+                      }
+                      label={<Typography variant="body2">Push migrated vault to remote after parity passes</Typography>}
+                    />
+                  )}
+                </AccordionDetails>
+              </Accordion>
+            )}
           </Box>
         )}
 
@@ -2491,6 +2599,63 @@ export default function MigrationWizardModal({
               <Alert severity="info">
                 Your legacy GPG vault has been preserved as <strong>read-only</strong> and untouched. You can safely inspect both vaults before switching your default.
               </Alert>
+            )}
+
+            {createdVault && window.vault?.setRemote && (
+              <Accordion
+                disableGutters
+                elevation={0}
+                defaultExpanded={!createdVault.remoteUrl}
+                sx={{
+                  border: '1px solid var(--color-surface-variant)',
+                  borderRadius: '10px !important',
+                  '&:before': { display: 'none' },
+                }}
+              >
+                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <CloudSyncIcon fontSize="small" color="primary" />
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      {createdVault.remoteUrl ? 'Remote Sync Configured' : 'Connect Remote & Push Now'}
+                    </Typography>
+                    {createdVault.remoteUrl && (
+                      <Chip size="small" color="success" variant="outlined" label="Connected" sx={{ height: 18, fontSize: '0.64rem' }} />
+                    )}
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: 0 }}>
+                  <RemoteRepoSetupPanel
+                    remoteUrl={remoteUrl || createdVault.remoteUrl || ''}
+                    onRemoteUrlChange={setRemoteUrl}
+                    sshAuthMode={sshAuthMode}
+                    onSshAuthModeChange={setSshAuthMode}
+                    sshKey={sshKey}
+                    onSshKeyChange={setSshKey}
+                    keyId={createdVault.id}
+                    keyLabel={`Void Vault (${createdVault.alias})`}
+                    disabled={remoteSaveBusy}
+                    testIdPrefix="migration-finish-remote"
+                  />
+                  {remoteSaveMsg && (
+                    <Alert severity={remoteSaveMsg.ok ? 'success' : 'warning'} sx={{ py: 0.25 }}>
+                      <Typography variant="caption">{remoteSaveMsg.text}</Typography>
+                    </Alert>
+                  )}
+                  <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      disabled={remoteSaveBusy || !(remoteUrl.trim() || createdVault.remoteUrl)}
+                      startIcon={remoteSaveBusy ? <CircularProgress size={14} /> : <CloudSyncIcon fontSize="small" />}
+                      onClick={() => void handleSaveMigrationRemoteNow()}
+                      sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      data-testid="migration-connect-remote-btn"
+                    >
+                      {remoteSaveBusy ? 'Pushing…' : createdVault.remoteUrl ? 'Update Remote & Sync Now' : 'Connect Remote & Push Now'}
+                    </Button>
+                  </Box>
+                </AccordionDetails>
+              </Accordion>
             )}
 
             {result.errors.length > 0 && (

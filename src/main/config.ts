@@ -6,7 +6,7 @@ import {
   stripDropSecrets,
   type VoidDropMetadata,
 } from './voidDropStore';
-import type { VaultConfig, VaultKind, VcsKind } from './core/types';
+import type { SshAuthMode, VaultConfig, VaultKind, VcsKind } from './core/types';
 import type {
   VoidDropRecipientEncryptionMode,
   VoidDropSenderSignatureLayer,
@@ -139,8 +139,28 @@ export function sanitizeAiConfig(raw: unknown): AiConfig {
 
 const VALID_VAULT_KINDS = new Set<VaultKind>(['gopass', 'age-git', 'void-native']);
 const VALID_VCS_KINDS = new Set<VcsKind>(['jj', 'git']);
+const VALID_SSH_AUTH_MODES = new Set<SshAuthMode>(['void-managed', 'system']);
 const AGE_SECRET_KEY_PATTERN = /^AGE-SECRET-KEY-/i;
 const CONTROL_LINE_BREAK_PATTERN = /[\r\n\0]/;
+
+function sanitizeRemoteUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (CONTROL_LINE_BREAK_PATTERN.test(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512) return undefined;
+  if (AGE_SECRET_KEY_PATTERN.test(trimmed)) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return trimmed;
+}
 
 function sanitizeIdentityList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -183,6 +203,20 @@ export function sanitizeVaultConfigs(vaults: unknown): VaultConfig[] {
       clean.vcs = raw.vcs as VcsKind;
     }
     if (typeof raw.autoSyncOnWrite === 'boolean') clean.autoSyncOnWrite = raw.autoSyncOnWrite;
+    const remoteUrl = sanitizeRemoteUrl(raw.remoteUrl);
+    if (remoteUrl) {
+      clean.remoteUrl = remoteUrl;
+    }
+    if (
+      typeof raw.sshAuthMode === 'string' &&
+      VALID_SSH_AUTH_MODES.has(raw.sshAuthMode as SshAuthMode)
+    ) {
+      clean.sshAuthMode = raw.sshAuthMode as SshAuthMode;
+    }
+    const sshKeyPath = sanitizeNonSecretString(raw.sshKeyPath, 512);
+    if (sshKeyPath) {
+      clean.sshKeyPath = sshKeyPath;
+    }
     if (typeof raw.legacyExecutablePath === 'string') {
       clean.legacyExecutablePath = raw.legacyExecutablePath;
     }

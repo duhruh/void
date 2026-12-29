@@ -1089,8 +1089,18 @@ export class VoidNativeBackend implements VaultBackend {
       }
     }
 
-    // Snapshot pre-sync local entry ciphertexts so concurrent_edit conflict copies
-    // can recover the true local secret even if vcs.sync() overwrites files on disk.
+    // Snapshot pre-sync local index ciphertext and entry ciphertexts so we can:
+    // (a) skip redundant YubiKey index decrypts when index.age is byte-identical, and
+    // (b) recover the true local secret for concurrent_edit conflict copies.
+    let preSyncLocalIndexBytes: Uint8Array | null = null;
+    try {
+      preSyncLocalIndexBytes = await fs.readFile(this.indexPath());
+    } catch (err) {
+      if (!isEnoent(err)) {
+        throw err;
+      }
+    }
+
     const preSyncLocalCiphertexts = new Map<string, Uint8Array>();
     if (preSyncLocalIndex) {
       for (const uuid of Object.keys(preSyncLocalIndex.entries)) {
@@ -1109,27 +1119,136 @@ export class VoidNativeBackend implements VaultBackend {
     try {
       const syncResult = await this.vcsAdapter.sync(this.repoPath);
       const hasVcsConflicts = Boolean(syncResult?.conflicts && syncResult.conflicts.length > 0);
-      const hasRevisionReader = Boolean(this.readRevisionIndex || this.vcsAdapter.readFileAtRevision);
+      if (syncResult && !syncResult.ok && !hasVcsConflicts) {
+        throw new VcsSyncError(
+          syncResult.message || `VCS sync failed (${syncResult.kind}).`
+        );
+      }
+
+      const hasExplicitReadRevisionIndex = Boolean(this.readRevisionIndex);
+      const hasVcsRevisionReader = Boolean(this.vcsAdapter.readFileAtRevision);
+      const hasRevisionReader = hasExplicitReadRevisionIndex || hasVcsRevisionReader;
 
       let baseIndex: VoidNativeIndex | null = null;
       let localIndex: VoidNativeIndex | null = preSyncLocalIndex;
       let remoteIndex: VoidNativeIndex | null = null;
 
-      if (hasRevisionReader) {
+      if (hasExplicitReadRevisionIndex) {
         baseIndex = await this.loadRevisionIndex('base');
         const revLocal = await this.loadRevisionIndex('local');
         if (revLocal) {
           localIndex = revLocal;
         }
         remoteIndex = await this.loadRevisionIndex('remote');
+      } else if (hasVcsRevisionReader) {
+        // Fast path: inspect raw ciphertext bytes before triggering YubiKey decrypts.
+        const remoteBytes = await this.vcsAdapter.readFileAtRevision!(
+          this.repoPath,
+          'remote',
+          INDEX_FILE
+        );
+        const localBytes = await this.vcsAdapter.readFileAtRevision!(
+          this.repoPath,
+          'local',
+          INDEX_FILE
+        );
+        const bytesEqual = (a: Uint8Array | null, b: Uint8Array | null): boolean =>
+          Boolean(a && b && Buffer.compare(a, b) === 0);
+
+        if (!hasVcsConflicts && !remoteBytes) {
+          // Empty remote / no tracking branch yet -> keep local cache (0 extra YubiKey touches).
+          this.cachedIndex = localIndex;
+          return;
+        }
+
+        let postSyncDiskBytes: Uint8Array | null = null;
+        try {
+          postSyncDiskBytes = await fs.readFile(this.indexPath());
+        } catch (err) {
+          if (!isEnoent(err)) throw err;
+        }
+
+        if (
+          !hasVcsConflicts &&
+          bytesEqual(localBytes, remoteBytes) &&
+          bytesEqual(preSyncLocalIndexBytes, remoteBytes) &&
+          bytesEqual(preSyncLocalIndexBytes, postSyncDiskBytes)
+        ) {
+          // Already up to date (nothing changed locally or remotely) -> 0 extra YubiKey touches!
+          this.cachedIndex = localIndex;
+          return;
+        }
+
+        if (
+          !hasVcsConflicts &&
+          bytesEqual(localBytes, remoteBytes) &&
+          !bytesEqual(preSyncLocalIndexBytes, postSyncDiskBytes)
+        ) {
+          // Fast-forward already updated disk and HEAD to match origin -> reload once from disk!
+          this.cachedIndex = postSyncDiskBytes
+            ? await this.decryptIndexBytes(postSyncDiskBytes, {})
+            : null;
+          return;
+        }
+
+        const baseBytes = await this.vcsAdapter.readFileAtRevision!(
+          this.repoPath,
+          'base',
+          INDEX_FILE
+        );
+
+        if (!hasVcsConflicts && remoteBytes && bytesEqual(baseBytes, localBytes)) {
+          // Pure fast-forward from remote: refresh from disk only if disk bytes differ from pre-sync.
+          if (bytesEqual(preSyncLocalIndexBytes, postSyncDiskBytes)) {
+            this.cachedIndex = localIndex;
+            return;
+          }
+          this.cachedIndex = postSyncDiskBytes
+            ? await this.decryptIndexBytes(postSyncDiskBytes, {})
+            : null;
+          return;
+        }
+
+        if (baseBytes) {
+          baseIndex = await this.decryptIndexBytes(baseBytes, {});
+        }
+        if (localBytes) {
+          localIndex =
+            preSyncLocalIndex && bytesEqual(preSyncLocalIndexBytes, localBytes)
+              ? preSyncLocalIndex
+              : await this.decryptIndexBytes(localBytes, {});
+        }
+        if (remoteBytes) {
+          remoteIndex =
+            localIndex && bytesEqual(localBytes, remoteBytes)
+              ? localIndex
+              : await this.decryptIndexBytes(remoteBytes, {});
+        }
       } else {
         if (hasVcsConflicts) {
           throw new VcsSyncError(
             `VCS sync reported conflicts (${syncResult.conflicts!.join(', ')}) and no revision reader is available to resolve index.age.`
           );
         }
+        let postSyncDiskBytes: Uint8Array | null = null;
+        try {
+          postSyncDiskBytes = await fs.readFile(this.indexPath());
+        } catch (err) {
+          if (!isEnoent(err)) throw err;
+        }
+        if (
+          preSyncLocalIndex &&
+          preSyncLocalIndexBytes &&
+          postSyncDiskBytes &&
+          Buffer.compare(preSyncLocalIndexBytes, postSyncDiskBytes) === 0
+        ) {
+          this.cachedIndex = preSyncLocalIndex;
+          return;
+        }
         this.cachedIndex = null;
-        remoteIndex = await this.readIndexFromDisk({});
+        remoteIndex = postSyncDiskBytes
+          ? await this.decryptIndexBytes(postSyncDiskBytes, {})
+          : await this.readIndexFromDisk({});
       }
 
       if (!remoteIndex) {
@@ -1184,6 +1303,26 @@ export class VoidNativeBackend implements VaultBackend {
         await this.writeEncryptedIndex(mergeResult.merged, recipients);
         this.cachedIndex = mergeResult.merged;
         await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.sync);
+        if (this.vcsAdapter.push) {
+          const pushRes = await this.vcsAdapter.push(this.repoPath);
+          if (!pushRes.ok) {
+            throw new VcsSyncError(
+              pushRes.message || `VCS push failed after merge (${pushRes.kind}).`
+            );
+          }
+        }
+      } else if (hasVcsConflicts) {
+        // Conflict was resolved cleanly without index changes: still finalize & push.
+        this.cachedIndex = mergeResult.merged;
+        await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.sync);
+        if (this.vcsAdapter.push) {
+          const pushRes = await this.vcsAdapter.push(this.repoPath);
+          if (!pushRes.ok) {
+            throw new VcsSyncError(
+              pushRes.message || `VCS push failed after conflict resolution (${pushRes.kind}).`
+            );
+          }
+        }
       } else {
         this.cachedIndex = mergeResult.merged;
       }

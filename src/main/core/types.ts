@@ -4,6 +4,8 @@ export type VaultKind = 'gopass' | 'age-git' | 'void-native';
 
 export type VcsKind = 'jj' | 'git';
 
+export type SshAuthMode = 'void-managed' | 'system';
+
 export type CryptoProviderKind = 'age' | 'openpgp';
 
 export type SigningProviderKind = 'ed25519-ssh' | 'ml-dsa' | 'openpgp';
@@ -112,6 +114,9 @@ export interface VaultConfig {
   readOnly?: boolean;
   vcs?: VcsKind;
   autoSyncOnWrite?: boolean;
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
   legacyExecutablePath?: string;
   legacyStoreAlias?: string;
   identityPaths?: string[];
@@ -132,6 +137,8 @@ export interface VaultDescriptor {
   needsRotation?: boolean;
   identityFileNames?: string[];
   indexLocked?: boolean;
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
 }
 
 export interface VaultEntrySummary {
@@ -201,6 +208,96 @@ export interface SigningProvider {
   verifyDetached(payload: Uint8Array, sig: DetachedSignature, pubKey: string): Promise<boolean>;
 }
 
+export interface VcsRemoteInfo {
+  name: string;
+  url: string;
+}
+
+export interface SshKeyInfo {
+  keyId: string;
+  keyPath: string;
+  publicKeyPath: string;
+  publicKey: string;
+  fingerprint: string;
+  algorithm: 'ed25519';
+  created: boolean;
+}
+
+export interface GhCliStatus {
+  available: boolean;
+  authenticated: boolean;
+  username?: string;
+}
+
+export interface GitHubRepoRef {
+  owner: string;
+  repo: string;
+  sshUrl: string;
+  deployKeysUrl: string;
+}
+
+export interface AddGitHubDeployKeyResult {
+  ok: boolean;
+  alreadyExists?: boolean;
+  message?: string;
+  deployKeysUrl?: string;
+}
+
+export interface VaultRemoteInfo {
+  remoteUrl: string | null;
+  remoteName?: string;
+  sshAuthMode: SshAuthMode;
+  sshKeyPath?: string;
+  vcs?: VcsKind;
+  githubRepo?: GitHubRepoRef | null;
+}
+
+export interface SetVaultRemoteOptions {
+  vaultId: string;
+  remoteUrl: string | null;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
+  pushNow?: boolean;
+}
+
+export interface SetVaultRemoteResult {
+  vault: VaultDescriptor;
+  remote: VaultRemoteInfo;
+  pushed?: boolean;
+  syncError?: string;
+}
+
+export interface TestRemoteOptions {
+  url: string;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
+}
+
+export interface TestRemoteResult {
+  ok: boolean;
+  reachable: boolean;
+  empty?: boolean;
+  refs?: string[];
+  message?: string;
+}
+
+export interface CloneVaultOptions {
+  remoteUrl: string;
+  alias?: string;
+  targetPath: string;
+  vcs?: VcsKind;
+  readOnly?: boolean;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
+}
+
+export interface CloneVaultResult {
+  vault: VaultDescriptor;
+  detectedKind: VaultKind;
+  needsIdentityAttachment: boolean;
+  remoteUrl: string;
+}
+
 export interface VcsSyncAdapter {
   readonly kind: VcsKind;
   detect(repoPath: string): Promise<boolean>;
@@ -208,6 +305,12 @@ export interface VcsSyncAdapter {
   commit(repoPath: string, message: string): Promise<void>;
   sync(repoPath: string): Promise<SyncResult>;
   status(repoPath: string): Promise<VcsStatus>;
+  push?(repoPath: string): Promise<SyncResult>;
+  getRemote?(repoPath: string, remoteName?: string): Promise<string | null>;
+  setRemote?(repoPath: string, url: string, remoteName?: string): Promise<void>;
+  removeRemote?(repoPath: string, remoteName?: string): Promise<void>;
+  testRemote?(url: string): Promise<TestRemoteResult>;
+  clone?(url: string, targetPath: string): Promise<void>;
   readFileAtRevision?(
     repoPath: string,
     revision: 'base' | 'local' | 'remote',
@@ -251,6 +354,10 @@ export interface CreateVaultOptions {
   path: string;
   vcs?: VcsKind;
   recipients?: string[];
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
+  pushOnCreate?: boolean;
 }
 
 export interface MountVaultOptions {
@@ -476,6 +583,11 @@ export interface MigrationRunIpcRequest {
   backupGpgKeyToken?: string;
   /** Optional top-level folder prefixes to migrate incrementally. */
   folderPrefixes?: string[];
+  /** Optional remote repository URL to attach to the migrated vault. */
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
+  pushAfterMigration?: boolean;
 }
 
 export interface MigrationRunIpcResponse {

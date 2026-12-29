@@ -123,11 +123,15 @@ import type {
   MicroModelStatus,
 } from './core/ai/modelDownloader';
 import type {
+  AddGitHubDeployKeyResult,
   BrokerPolicy,
+  CloneVaultOptions,
+  CloneVaultResult,
   CreateVaultOptions,
   DetachedSignature,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
+  GhCliStatus,
   IdentityFileInspectionResult,
   IdentityInventory,
   MigrationFinalizePartialIpcResponse,
@@ -144,9 +148,15 @@ import type {
   PolicyEscalationSummary,
   RecipientInfo,
   RotateRecipientsResult,
+  SetVaultRemoteOptions,
+  SetVaultRemoteResult,
+  SshKeyInfo,
+  TestRemoteOptions,
+  TestRemoteResult,
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultRemoteInfo,
   VaultTestUnlockResult,
   VcsCapabilities,
   YubiKeyListResult,
@@ -470,6 +480,26 @@ contextBridge.exposeInMainWorld('vault', {
     alias !== undefined
       ? ipcRenderer.invoke('vault:get-default-path', alias)
       : ipcRenderer.invoke('vault:get-default-path'),
+  ensureSshKey: (req: {
+    keyId: string;
+    label?: string;
+    forceRegenerate?: boolean;
+  }): Promise<SshKeyInfo> => ipcRenderer.invoke('vault:ssh-ensure-key', req),
+  getGhCliStatus: (): Promise<GhCliStatus> => ipcRenderer.invoke('vault:ssh-gh-status'),
+  addGitHubDeployKey: (req: {
+    remoteUrl: string;
+    publicKeyPath: string;
+    title?: string;
+  }): Promise<AddGitHubDeployKeyResult> =>
+    ipcRenderer.invoke('vault:ssh-add-github-deploy-key', req),
+  getRemote: (vaultId: string): Promise<VaultRemoteInfo> =>
+    ipcRenderer.invoke('vault:get-remote', vaultId),
+  setRemote: (options: SetVaultRemoteOptions): Promise<SetVaultRemoteResult> =>
+    ipcRenderer.invoke('vault:set-remote', options),
+  testRemote: (options: TestRemoteOptions): Promise<TestRemoteResult> =>
+    ipcRenderer.invoke('vault:test-remote', options),
+  cloneVault: (options: CloneVaultOptions): Promise<CloneVaultResult> =>
+    ipcRenderer.invoke('vault:clone', options),
   createVault: (options: CreateVaultOptions): Promise<VaultDescriptor> =>
     ipcRenderer.invoke('vault:create', options),
   mountVault: (options: MountVaultOptions): Promise<VaultDescriptor> =>

@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Alert,
   Box,
   Button,
@@ -30,7 +33,12 @@ import UpgradeIcon from '@mui/icons-material/UpgradeOutlined';
 import DownloadIcon from '@mui/icons-material/DownloadOutlined';
 import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
 import RefreshIcon from '@mui/icons-material/RefreshOutlined';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
+import CloudSyncIcon from '@mui/icons-material/CloudSyncOutlined';
 import type {
+  CloneVaultResult,
+  SshAuthMode,
+  SshKeyInfo,
   VaultDescriptor,
   VaultKind,
   VcsCapabilities,
@@ -38,6 +46,18 @@ import type {
 } from '../../main/core/types';
 import type { InstallableToolId } from '../../main/toolInstaller';
 import IdentityManagerPanel from './IdentityManagerPanel';
+import RemoteRepoSetupPanel from './RemoteRepoSetupPanel';
+
+function deriveAliasClient(remoteUrl: string): string {
+  const trimmed = (remoteUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  const last = trimmed.split(/[/:]/).filter(Boolean).pop() || '';
+  return last
+    .replace(/\.git$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
 
 const AGE_RELEASES_URL = 'https://github.com/FiloSottile/age/releases/latest';
 const JJ_RELEASES_URL = 'https://github.com/jj-vcs/jj/releases/latest';
@@ -90,6 +110,10 @@ export default function VaultManagerDialog({
   const [createPathCustomized, setCreatePathCustomized] = useState(false);
   const [createVcs, setCreateVcs] = useState<VcsKind>('jj');
   const [createRecipients, setCreateRecipients] = useState('');
+  const [createRemoteUrl, setCreateRemoteUrl] = useState('');
+  const [createSshAuthMode, setCreateSshAuthMode] = useState<SshAuthMode>('void-managed');
+  const [createSshKey, setCreateSshKey] = useState<SshKeyInfo | null>(null);
+  const [createPushOnCreate, setCreatePushOnCreate] = useState(true);
 
   // Mount Existing Vault form state
   const [mountKind, setMountKind] = useState<VaultKind>('void-native');
@@ -97,6 +121,27 @@ export default function VaultManagerDialog({
   const [mountPath, setMountPath] = useState('');
   const [mountVcs, setMountVcs] = useState<VcsKind>('jj');
   const [mountReadOnly, setMountReadOnly] = useState(false);
+
+  // Configure Remote sub-dialog state (for existing vaults)
+  const [remoteTargetVault, setRemoteTargetVault] = useState<VaultDescriptor | null>(null);
+  const [editRemoteUrl, setEditRemoteUrl] = useState('');
+  const [editSshAuthMode, setEditSshAuthMode] = useState<SshAuthMode>('void-managed');
+  const [editSshKey, setEditSshKey] = useState<SshKeyInfo | null>(null);
+  const [editRemoteBusy, setEditRemoteBusy] = useState(false);
+  const [editRemoteError, setEditRemoteError] = useState('');
+
+  // Clone from Remote tab state (Tab 4)
+  const [cloneRemoteUrl, setCloneRemoteUrl] = useState('');
+  const [cloneSshAuthMode, setCloneSshAuthMode] = useState<SshAuthMode>('void-managed');
+  const [cloneSshKey, setCloneSshKey] = useState<SshKeyInfo | null>(null);
+  const [cloneAlias, setCloneAlias] = useState('');
+  const [cloneAliasCustomized, setCloneAliasCustomized] = useState(false);
+  const [clonePath, setClonePath] = useState('');
+  const [clonePathCustomized, setClonePathCustomized] = useState(false);
+  const [cloneVcs, setCloneVcs] = useState<VcsKind>('jj');
+  const [cloneReadOnly, setCloneReadOnly] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
+  const [cloneResult, setCloneResult] = useState<CloneVaultResult | null>(null);
 
   const loadCapabilities = useCallback(async () => {
     if (!window.vault?.getVcsCapabilities) {
@@ -108,10 +153,12 @@ export default function VaultManagerDialog({
       setCapabilities(caps);
       setCreateVcs(caps.jjInstalled ? 'jj' : 'git');
       setMountVcs(caps.jjInstalled ? 'jj' : 'git');
+      setCloneVcs(caps.jjInstalled ? 'jj' : 'git');
     } catch {
       setCapabilities(null);
       setCreateVcs('git');
       setMountVcs('git');
+      setCloneVcs('git');
     } finally {
       setRefreshingCapabilities(false);
     }
@@ -145,6 +192,32 @@ export default function VaultManagerDialog({
       cancelled = true;
     };
   }, [open, tab, createAlias, createPathCustomized]);
+
+  useEffect(() => {
+    if (!open || tab !== 4 || cloneAliasCustomized) return;
+    const derived = deriveAliasClient(cloneRemoteUrl);
+    if (derived) {
+      setCloneAlias(derived);
+    }
+  }, [open, tab, cloneRemoteUrl, cloneAliasCustomized]);
+
+  useEffect(() => {
+    if (!open || tab !== 4 || clonePathCustomized || !window.vault?.getDefaultVaultPath) {
+      return;
+    }
+    let cancelled = false;
+    window.vault
+      .getDefaultVaultPath(cloneAlias.trim() || 'vault')
+      .then((res) => {
+        if (!cancelled && res?.path) {
+          setClonePath(res.path);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, cloneAlias, clonePathCustomized]);
 
   useEffect(() => {
     if (
@@ -243,6 +316,16 @@ export default function VaultManagerDialog({
           kind: createKind,
           path: createPath.trim(),
           ...(createKind !== 'gopass' ? { vcs: createVcs, recipients: parsedCreateRecipients } : {}),
+          ...(createRemoteUrl.trim()
+            ? {
+                remoteUrl: createRemoteUrl.trim(),
+                sshAuthMode: createSshAuthMode,
+                ...(createSshAuthMode === 'void-managed' && createSshKey?.keyPath
+                  ? { sshKeyPath: createSshKey.keyPath }
+                  : {}),
+                pushOnCreate: createPushOnCreate,
+              }
+            : {}),
         });
       } else if (createKind === 'gopass' && window.gopass?.addMount) {
         await window.gopass.addMount(createAlias.trim(), createPath.trim());
@@ -253,6 +336,8 @@ export default function VaultManagerDialog({
       setCreatePath('');
       setCreatePathCustomized(false);
       setCreateRecipients('');
+      setCreateRemoteUrl('');
+      setCreateSshKey(null);
       await onRefresh();
       onNotify?.('Vault created successfully.', 'success');
       setTab(0);
@@ -332,6 +417,93 @@ export default function VaultManagerDialog({
     }
   };
 
+  const handleOpenConfigureRemote = async (vault: VaultDescriptor) => {
+    setRemoteTargetVault(vault);
+    setEditRemoteUrl(vault.remoteUrl || '');
+    setEditSshAuthMode(vault.sshAuthMode || 'void-managed');
+    setEditSshKey(null);
+    setEditRemoteError('');
+    if (window.vault?.getRemote) {
+      try {
+        const info = await window.vault.getRemote(vault.id);
+        setEditRemoteUrl(info.remoteUrl || '');
+        setEditSshAuthMode(info.sshAuthMode || 'void-managed');
+      } catch (err: any) {
+        setEditRemoteError(err?.message || 'Could not inspect existing remote configuration.');
+      }
+    }
+  };
+
+  const handleSaveRemote = async (pushNow: boolean, remove = false) => {
+    if (!remoteTargetVault || !window.vault?.setRemote) return;
+    setEditRemoteBusy(true);
+    setEditRemoteError('');
+    try {
+      const res = await window.vault.setRemote({
+        vaultId: remoteTargetVault.id,
+        remoteUrl: remove ? null : editRemoteUrl.trim() || null,
+        sshAuthMode: editSshAuthMode,
+        ...(editSshAuthMode === 'void-managed' && editSshKey?.keyPath
+          ? { sshKeyPath: editSshKey.keyPath }
+          : {}),
+        pushNow: !remove && pushNow,
+      });
+      await onRefresh();
+      if (res.syncError) {
+        setEditRemoteError(`Remote saved, but sync failed: ${res.syncError}`);
+        onNotify?.(`Remote saved for "${remoteTargetVault.alias}", but sync failed.`, 'warning');
+        return;
+      }
+      onNotify?.(
+        remove
+          ? `Removed remote from "${remoteTargetVault.alias}".`
+          : pushNow
+            ? `Saved remote and synced "${remoteTargetVault.alias}".`
+            : `Updated remote for "${remoteTargetVault.alias}".`,
+        'success'
+      );
+      setRemoteTargetVault(null);
+    } catch (err: any) {
+      setEditRemoteError(err?.message || 'Failed to update remote repository.');
+    } finally {
+      setEditRemoteBusy(false);
+    }
+  };
+
+  const handleCloneVault = async () => {
+    if (!window.vault?.cloneVault) {
+      setError('Clone API is unavailable.');
+      return;
+    }
+    if (!cloneRemoteUrl.trim() || !clonePath.trim()) {
+      setError('Please provide both a remote repository URL and a destination directory.');
+      return;
+    }
+    setCloneBusy(true);
+    setError('');
+    setCloneResult(null);
+    try {
+      const res = await window.vault.cloneVault({
+        remoteUrl: cloneRemoteUrl.trim(),
+        alias: cloneAlias.trim() || undefined,
+        targetPath: clonePath.trim(),
+        vcs: cloneVcs,
+        readOnly: cloneReadOnly,
+        sshAuthMode: cloneSshAuthMode,
+        ...(cloneSshAuthMode === 'void-managed' && cloneSshKey?.keyPath
+          ? { sshKeyPath: cloneSshKey.keyPath }
+          : {}),
+      });
+      setCloneResult(res);
+      await onRefresh();
+      onNotify?.(`Cloned "${res.vault.alias}" (${getVaultKindBadge(res.detectedKind).label}).`, 'success');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to clone remote vault.');
+    } finally {
+      setCloneBusy(false);
+    }
+  };
+
   return (
     <Dialog
       open={open}
@@ -350,6 +522,7 @@ export default function VaultManagerDialog({
           <Tab label="Create New Vault" sx={{ textTransform: 'none' }} />
           <Tab label="Mount Existing Vault" sx={{ textTransform: 'none' }} />
           <Tab label="Identities & Keys" sx={{ textTransform: 'none' }} />
+          <Tab label="Clone from Remote" sx={{ textTransform: 'none' }} data-testid="clone-vault-tab" />
         </Tabs>
       </Box>
 
@@ -467,11 +640,25 @@ export default function VaultManagerDialog({
                                 Attach Identity File
                               </Button>
                             )}
+                            {window.vault?.setRemote && (
+                              <Button
+                                size="small"
+                                variant="text"
+                                disabled={busy}
+                                startIcon={<CloudSyncIcon sx={{ fontSize: 13 }} />}
+                                onClick={() => void handleOpenConfigureRemote(v)}
+                                sx={{ textTransform: 'none', fontSize: '0.68rem', py: 0, px: 0.5, minWidth: 'auto' }}
+                                data-testid={`configure-remote-btn-${v.id}`}
+                              >
+                                Configure Remote
+                              </Button>
+                            )}
                           </Box>
                         }
                         secondary={
                           <>
                             {v.path || 'Default system store'}
+                            {` · Remote: ${v.remoteUrl || 'Local only'}`}
                             {v.identityFileNames && v.identityFileNames.length > 0
                               ? ` · Identities: ${v.identityFileNames.join(', ')}`
                               : ''}
@@ -685,6 +872,57 @@ export default function VaultManagerDialog({
               />
             )}
 
+            {window.vault?.testRemote && (
+              <Accordion
+                disableGutters
+                elevation={0}
+                sx={{
+                  border: '1px solid var(--color-surface-variant)',
+                  borderRadius: '10px !important',
+                  '&:before': { display: 'none' },
+                }}
+              >
+                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <CloudSyncIcon fontSize="small" color="primary" />
+                    <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                      Remote Sync Repository (Optional)
+                    </Typography>
+                    {createRemoteUrl.trim() && (
+                      <Chip size="small" color="success" variant="outlined" label="Configured" sx={{ height: 18, fontSize: '0.64rem' }} />
+                    )}
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: 0 }}>
+                  <RemoteRepoSetupPanel
+                    remoteUrl={createRemoteUrl}
+                    onRemoteUrlChange={setCreateRemoteUrl}
+                    sshAuthMode={createSshAuthMode}
+                    onSshAuthModeChange={setCreateSshAuthMode}
+                    sshKey={createSshKey}
+                    onSshKeyChange={setCreateSshKey}
+                    keyId={createAlias.trim() || 'new-vault'}
+                    keyLabel={`Void Vault (${createAlias.trim() || 'new-vault'})`}
+                    disabled={busy}
+                    onNotify={onNotify}
+                    testIdPrefix="create-remote"
+                  />
+                  {createRemoteUrl.trim() && (
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={createPushOnCreate}
+                          onChange={(e) => setCreatePushOnCreate(e.target.checked)}
+                        />
+                      }
+                      label={<Typography variant="body2">Push initial vault to remote now</Typography>}
+                    />
+                  )}
+                </AccordionDetails>
+              </Accordion>
+            )}
+
             <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
               <Button
                 variant="contained"
@@ -797,6 +1035,151 @@ export default function VaultManagerDialog({
             }}
           />
         )}
+
+        {/* TAB 4: Clone from Remote */}
+        {tab === 4 && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
+              Paste an existing Git/SSH repository URL. Void clones it and automatically detects whether it is a <strong>Void Native (Age PQ)</strong>, <strong>Age Git</strong>, or <strong>gopass (GPG)</strong> vault.
+            </Typography>
+
+            <RemoteRepoSetupPanel
+              remoteUrl={cloneRemoteUrl}
+              onRemoteUrlChange={setCloneRemoteUrl}
+              sshAuthMode={cloneSshAuthMode}
+              onSshAuthModeChange={setCloneSshAuthMode}
+              sshKey={cloneSshKey}
+              onSshKeyChange={setCloneSshKey}
+              keyId={cloneAlias.trim() || deriveAliasClient(cloneRemoteUrl) || 'cloned-vault'}
+              keyLabel={`Void Vault (${cloneAlias.trim() || deriveAliasClient(cloneRemoteUrl) || 'clone'})`}
+              disabled={cloneBusy}
+              onNotify={onNotify}
+              testIdPrefix="clone-remote"
+            />
+
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+              <TextField
+                size="small"
+                label="Vault Alias"
+                placeholder="e.g. personal"
+                value={cloneAlias}
+                onChange={(e) => {
+                  setCloneAliasCustomized(true);
+                  setCloneAlias(e.target.value);
+                }}
+                sx={{ flex: 2, minWidth: 200 }}
+                inputProps={{ 'data-testid': 'clone-vault-alias' }}
+              />
+              <TextField
+                select
+                size="small"
+                label="Version Control"
+                value={cloneVcs}
+                onChange={(e) => setCloneVcs(e.target.value as VcsKind)}
+                sx={{ flex: 1, minWidth: 160 }}
+              >
+                <MenuItem value="jj" disabled={!jjInstalled}>
+                  jj (Jujutsu)
+                </MenuItem>
+                <MenuItem value="git">git</MenuItem>
+              </TextField>
+            </Box>
+
+            <TextField
+              size="small"
+              label="Destination Directory Path"
+              placeholder="Choose a new or empty directory"
+              value={clonePath}
+              onChange={(e) => {
+                setClonePathCustomized(true);
+                setClonePath(e.target.value);
+              }}
+              inputProps={{ 'data-testid': 'clone-vault-path' }}
+              InputProps={{
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        handleBrowse((dir) => {
+                          setClonePathCustomized(true);
+                          setClonePath(dir);
+                        })
+                      }
+                      sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
+                    >
+                      Browse...
+                    </Button>
+                  </InputAdornment>
+                ),
+              }}
+            />
+
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={cloneReadOnly}
+                  onChange={(e) => setCloneReadOnly(e.target.checked)}
+                />
+              }
+              label={<Typography variant="body2">Mount as Read-Only</Typography>}
+            />
+
+            {cloneResult && (
+              <Alert
+                severity="success"
+                data-testid="clone-vault-result"
+                action={
+                  cloneResult.needsIdentityAttachment &&
+                  window.fileTokens?.selectFile &&
+                  window.vault?.setIdentityFile ? (
+                    <Button
+                      size="small"
+                      color="inherit"
+                      variant="outlined"
+                      onClick={() => void handleAttachIdentityFile(cloneResult.vault)}
+                      sx={{ textTransform: 'none', borderRadius: '8px' }}
+                    >
+                      Attach Identity File
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  Cloned &ldquo;{cloneResult.vault.alias}&rdquo; as {getVaultKindBadge(cloneResult.detectedKind).label}
+                </Typography>
+                {cloneResult.needsIdentityAttachment && (
+                  <Typography variant="caption" sx={{ display: 'block' }}>
+                    Attach your YubiKey identity stub or Age key file to unlock this vault.
+                  </Typography>
+                )}
+              </Alert>
+            )}
+
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
+              {cloneResult && (
+                <Button
+                  variant="outlined"
+                  onClick={() => setTab(0)}
+                  sx={{ textTransform: 'none', borderRadius: '8px' }}
+                >
+                  View Mounted Vaults
+                </Button>
+              )}
+              <Button
+                variant="contained"
+                disabled={cloneBusy || !cloneRemoteUrl.trim() || !clonePath.trim()}
+                startIcon={cloneBusy ? <CircularProgress size={16} /> : <CloudSyncIcon fontSize="small" />}
+                onClick={() => void handleCloneVault()}
+                sx={{ textTransform: 'none', borderRadius: '8px' }}
+                data-testid="clone-vault-submit-btn"
+              >
+                {cloneBusy ? 'Cloning & Detecting…' : 'Clone & Auto-Detect Vault'}
+              </Button>
+            </Box>
+          </Box>
+        )}
       </DialogContent>
 
       <DialogActions sx={{ px: 3, pb: 2 }}>
@@ -804,6 +1187,79 @@ export default function VaultManagerDialog({
           Close
         </Button>
       </DialogActions>
+
+      {/* Configure Remote Sub-Dialog */}
+      <Dialog
+        open={Boolean(remoteTargetVault)}
+        onClose={() => !editRemoteBusy && setRemoteTargetVault(null)}
+        maxWidth="sm"
+        fullWidth
+        data-testid="configure-remote-dialog"
+      >
+        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
+          Configure Remote — {remoteTargetVault?.alias}
+        </DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
+          {editRemoteError && (
+            <Alert severity="error" onClose={() => setEditRemoteError('')}>
+              {editRemoteError}
+            </Alert>
+          )}
+          {remoteTargetVault && (
+            <RemoteRepoSetupPanel
+              remoteUrl={editRemoteUrl}
+              onRemoteUrlChange={setEditRemoteUrl}
+              sshAuthMode={editSshAuthMode}
+              onSshAuthModeChange={setEditSshAuthMode}
+              sshKey={editSshKey}
+              onSshKeyChange={setEditSshKey}
+              keyId={remoteTargetVault.id}
+              keyLabel={`Void Vault (${remoteTargetVault.alias})`}
+              disabled={editRemoteBusy}
+              onNotify={onNotify}
+              testIdPrefix="edit-remote"
+            />
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+          <Button
+            color="error"
+            variant="text"
+            disabled={editRemoteBusy || !remoteTargetVault?.remoteUrl}
+            onClick={() => void handleSaveRemote(false, true)}
+            sx={{ textTransform: 'none' }}
+          >
+            Remove Remote
+          </Button>
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <Button
+              variant="outlined"
+              disabled={editRemoteBusy}
+              onClick={() => setRemoteTargetVault(null)}
+              sx={{ textTransform: 'none' }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="outlined"
+              disabled={editRemoteBusy || !editRemoteUrl.trim()}
+              onClick={() => void handleSaveRemote(false, false)}
+              sx={{ textTransform: 'none' }}
+            >
+              Save
+            </Button>
+            <Button
+              variant="contained"
+              disabled={editRemoteBusy || !editRemoteUrl.trim()}
+              onClick={() => void handleSaveRemote(true, false)}
+              sx={{ textTransform: 'none' }}
+              data-testid="save-and-sync-remote-btn"
+            >
+              {editRemoteBusy ? 'Saving…' : 'Save & Sync Now'}
+            </Button>
+          </Box>
+        </DialogActions>
+      </Dialog>
     </Dialog>
   );
 }

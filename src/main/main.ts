@@ -104,6 +104,7 @@ import {
   moveSecrets,
   type MoveOperation,
   syncSecrets,
+  getGopassPath,
   setGopassPath,
   executeGopassBinary,
   listMounts,
@@ -293,6 +294,14 @@ import {
   JjSyncAdapter,
 } from './sync/vcsSyncAdapter';
 import {
+  addGitHubDeployKeyViaGh,
+  checkGhCliStatus,
+  deriveAliasFromRemoteUrl,
+  ensureVaultSshKey,
+  parseGitHubRemote,
+  validateRemoteUrl,
+} from './sync/sshKeyManager';
+import {
   computeAggregateDigest,
   runMigrationPreflight,
   runVaultMigration,
@@ -313,10 +322,14 @@ import {
 } from './broker/httpProxy';
 import type {
   AccessContext,
+  AddGitHubDeployKeyResult,
   BrokerPolicy,
+  CloneVaultOptions,
+  CloneVaultResult,
   CreateVaultOptions,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
+  GhCliStatus,
   IdentityFileInspectionResult,
   IdentityInventory,
   IdentityRef,
@@ -332,10 +345,18 @@ import type {
   MountVaultOptions,
   RecipientInfo,
   RotateRecipientsResult,
+  SetVaultRemoteOptions,
+  SetVaultRemoteResult,
+  SshAuthMode,
+  SshKeyInfo,
+  TestRemoteOptions,
+  TestRemoteResult,
   VaultConfig,
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultKind,
+  VaultRemoteInfo,
   VaultTestUnlockResult,
   VcsCapabilities,
   VcsKind,
@@ -969,6 +990,10 @@ interface PendingMigrationSession {
   targetEntryDigests: Array<{ path: string; hash: string }>;
   usedStrategy: MigrationTouchStrategy;
   expectHardwareTouch: boolean;
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
+  sshKeyPath?: string;
+  pushAfterMigration?: boolean;
 }
 
 let activeMigrationController: AbortController | null = null;
@@ -1016,7 +1041,24 @@ async function promoteStagedMigration(
     isDefault: false,
     vcs: session.resolvedVcs,
     identityPaths: finalIdentityPaths,
+    ...(session.remoteUrl ? { remoteUrl: session.remoteUrl } : {}),
+    ...(session.sshAuthMode ? { sshAuthMode: session.sshAuthMode } : {}),
+    ...(session.sshKeyPath ? { sshKeyPath: session.sshKeyPath } : {}),
   };
+
+  if (session.remoteUrl) {
+    try {
+      const sshKeyPath = session.sshAuthMode === 'void-managed' ? session.sshKeyPath : undefined;
+      const adapter = await createVcsSyncAdapter({
+        repoPath: session.targetPath,
+        preferredVcs: session.resolvedVcs,
+        sshKeyPath,
+      });
+      await adapter.setRemote?.(session.targetPath, session.remoteUrl);
+    } catch (err) {
+      console.warn(`Failed to attach remote URL to migrated vault '${session.targetVaultId}':`, err);
+    }
+  }
 
   // Mark original source vault read-only without modifying its contents or switching default yet.
   const updatedConfigs = existingConfigs.map((vc) =>
@@ -1034,6 +1076,8 @@ async function promoteStagedMigration(
       path: session.sourceDesc.path,
       needsRotation: session.sourceDesc.needsRotation,
       identityFileNames: session.sourceDesc.identityFileNames,
+      remoteUrl: session.sourceDesc.remoteUrl,
+      sshAuthMode: session.sourceDesc.sshAuthMode,
     });
   }
 
@@ -1044,8 +1088,16 @@ async function promoteStagedMigration(
     vcs: session.resolvedVcs,
     path: session.targetPath,
     identityFileNames: getIdentityFileNames(newTargetConfig),
+    remoteUrl: newTargetConfig.remoteUrl,
+    sshAuthMode: newTargetConfig.sshAuthMode,
   });
   persistVaultConfigs(updatedConfigs);
+
+  if (session.remoteUrl && session.pushAfterMigration) {
+    finalBackend.sync().catch((err) => {
+      console.error(`Post-migration remote push failed for '${session.targetVaultId}':`, err);
+    });
+  }
 
   if (session.identityFileToken) {
     fileTokenStore.release(session.identityFileToken);
@@ -1345,7 +1397,12 @@ function assertGopassStoreWritable(secretPath?: string): void {
 
 function updateVaultConfigAndRegistryMeta(
   vaultId: string,
-  patch: Partial<Pick<VaultConfig, 'needsRotation' | 'identityPaths' | 'readOnly'>>,
+  patch: Partial<
+    Pick<
+      VaultConfig,
+      'needsRotation' | 'identityPaths' | 'readOnly' | 'remoteUrl' | 'sshAuthMode' | 'sshKeyPath' | 'vcs'
+    >
+  >,
   options: { reregisterBackend?: boolean } = {}
 ): VaultConfig | undefined {
   const existingConfigs = getEffectiveVaultConfigs(currentConfig);
@@ -1353,6 +1410,12 @@ function updateVaultConfigAndRegistryMeta(
   const nextConfigs = existingConfigs.map((vc) => {
     if (vc.id !== vaultId) return vc;
     updatedTarget = { ...vc, ...patch };
+    if ('remoteUrl' in patch && !patch.remoteUrl) {
+      delete updatedTarget.remoteUrl;
+    }
+    if ('sshKeyPath' in patch && !patch.sshKeyPath) {
+      delete updatedTarget.sshKeyPath;
+    }
     return updatedTarget;
   });
   if (!updatedTarget) {
@@ -1373,6 +1436,8 @@ function updateVaultConfigAndRegistryMeta(
       path: updatedTarget.path || undefined,
       needsRotation: updatedTarget.needsRotation,
       identityFileNames: getIdentityFileNames(updatedTarget),
+      remoteUrl: updatedTarget.remoteUrl,
+      sshAuthMode: updatedTarget.sshAuthMode,
     });
   }
   return updatedTarget;
@@ -1461,7 +1526,16 @@ function persistVaultConfigs(nextVaults: VaultConfig[]) {
   broadcastConfigChanged();
 }
 
+function getVaultSshKeyPath(vc?: Pick<VaultConfig, 'sshAuthMode' | 'sshKeyPath'>): string | undefined {
+  if (!vc || vc.sshAuthMode !== 'void-managed' || !vc.sshKeyPath) {
+    return undefined;
+  }
+  return vc.sshKeyPath;
+}
+
 function createVaultBackendFromConfig(vc: VaultConfig) {
+  const sshKeyPath = getVaultSshKeyPath(vc);
+  const vcsOpts = sshKeyPath ? { sshKeyPath } : undefined;
   if (vc.kind === 'gopass') {
     const storePrefix =
       vc.legacyStoreAlias && vc.legacyStoreAlias !== 'root' && vc.legacyStoreAlias !== 'all'
@@ -1474,7 +1548,8 @@ function createVaultBackendFromConfig(vc: VaultConfig) {
     });
   }
   if (vc.kind === 'age-git') {
-    const vcsAdapter = vc.vcs === 'git' ? new GitSyncAdapter() : new JjSyncAdapter();
+    const vcsAdapter =
+      vc.vcs === 'git' ? new GitSyncAdapter(undefined, vcsOpts) : new JjSyncAdapter(undefined, vcsOpts);
     const ageProvider = createVaultAgeProvider(vc, {
       recipientsFilePath: vc.path ? path.join(vc.path, AGE_RECIPIENTS_FILENAME) : undefined,
     });
@@ -1483,21 +1558,99 @@ function createVaultBackendFromConfig(vc: VaultConfig) {
       repoPath: vc.path,
       cryptoProvider: ageProvider,
       vcsAdapter,
-      fallbackVcsAdapter: new GitSyncAdapter(),
+      fallbackVcsAdapter: new GitSyncAdapter(undefined, vcsOpts),
       preferredVcs: vc.vcs,
     });
   }
-  const vcsAdapter = vc.vcs === 'git' ? new GitSyncAdapter() : new JjSyncAdapter();
+  const vcsAdapter =
+    vc.vcs === 'git' ? new GitSyncAdapter(undefined, vcsOpts) : new JjSyncAdapter(undefined, vcsOpts);
   return new VoidNativeBackend({
     id: vc.id,
     repoPath: vc.path,
     cryptoProvider: createVaultAgeProvider(vc),
     vcsAdapter,
-    fallbackVcsAdapter: new GitSyncAdapter(),
+    fallbackVcsAdapter: new GitSyncAdapter(undefined, vcsOpts),
     preferredVcs: vc.vcs,
     loadTrustedPolicies: () => loadTrustedPoliciesForVault(vc.id),
     saveTrustedPolicies: (policies) => saveTrustedPoliciesForVault(vc.id, policies),
   });
+}
+
+async function resolveVaultRepoPath(desc: VaultDescriptor): Promise<string> {
+  if (desc.path && desc.path.trim()) {
+    return desc.path.trim();
+  }
+  if (desc.kind === 'gopass') {
+    const configured = await execReadOnlyText(getGopassPath(), ['config', 'path']);
+    const cleaned = (configured || '').trim();
+    if (cleaned && (await pathExists(cleaned))) {
+      return cleaned;
+    }
+    const candidates = [
+      path.join(os.homedir(), '.local', 'share', 'gopass', 'stores', 'root'),
+      path.join(os.homedir(), '.password-store'),
+    ];
+    for (const candidate of candidates) {
+      if (await pathExists(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  throw new Error(`Vault '${desc.alias}' does not have a filesystem repository path.`);
+}
+
+async function detectVaultKindFromDirectory(
+  dirPath: string
+): Promise<{ kind: VaultKind; empty: boolean }> {
+  const [hasVaultJson, hasIndexAge, hasAgeRecipients, hasGpgId] = await Promise.all([
+    pathExists(path.join(dirPath, 'vault.json')),
+    pathExists(path.join(dirPath, 'index.age')),
+    pathExists(path.join(dirPath, AGE_RECIPIENTS_FILENAME)),
+    pathExists(path.join(dirPath, '.gpg-id')),
+  ]);
+  if (hasVaultJson && hasIndexAge) {
+    return { kind: 'void-native', empty: false };
+  }
+  if (hasAgeRecipients) {
+    return { kind: 'age-git', empty: false };
+  }
+  if (hasGpgId) {
+    return { kind: 'gopass', empty: false };
+  }
+
+  let hasAgeFile = false;
+  let hasGpgFile = false;
+  let hasNonVcsEntry = false;
+
+  const scan = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4 || (hasAgeFile && hasGpgFile)) return;
+    let entries;
+    try {
+      entries = await fsPromises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const name = entry.name;
+      if (name === '.git' || name === '.jj') continue;
+      hasNonVcsEntry = true;
+      if (entry.isDirectory()) {
+        await scan(path.join(dir, name), depth + 1);
+      } else if (entry.isFile()) {
+        if (name.endsWith('.age')) hasAgeFile = true;
+        if (name.endsWith('.gpg')) hasGpgFile = true;
+      }
+    }
+  };
+  await scan(dirPath, 0);
+
+  if (hasAgeFile) {
+    return { kind: 'age-git', empty: false };
+  }
+  if (hasGpgFile) {
+    return { kind: 'gopass', empty: false };
+  }
+  return { kind: 'void-native', empty: !hasNonVcsEntry };
 }
 
 function registerConfiguredVaults(config: AppConfig, options: { reset?: boolean } = {}) {
@@ -1526,6 +1679,8 @@ function registerConfiguredVaults(config: AppConfig, options: { reset?: boolean 
         path: vc.path || undefined,
         needsRotation: vc.needsRotation,
         identityFileNames: getIdentityFileNames(vc),
+        remoteUrl: vc.remoteUrl,
+        sshAuthMode: vc.sshAuthMode,
       });
     } catch (err) {
       console.error(`Failed to register vault '${vc.id}' (${vc.kind}):`, err);
@@ -4180,6 +4335,16 @@ function setupIpcHandlers() {
     assertValidVaultEntry(entry);
     const ctx = buildRendererAccessContext(event);
     await vaultRegistry.putEntry(vaultId, entry, ctx);
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+      dashboardWindow.webContents.send('gopass:secrets-changed', entry.path || entry.id);
+    }
+    if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+      quickAccessWindow.webContents.send('gopass:secrets-changed', entry.path || entry.id);
+    }
+    const vc = getEffectiveVaultConfigs(currentConfig).find((v) => v.id === vaultId);
+    if (vc?.autoSyncOnWrite || currentConfig.gopass_core.auto_sync_on_write) {
+      vaultRegistry.sync(vaultId).catch((err) => console.error('Vault auto-sync failed:', err));
+    }
   });
 
   ipcMain.handle('vault:delete', async (event, vaultId: string, id: string) => {
@@ -4187,6 +4352,16 @@ function setupIpcHandlers() {
     assertNonEmptyString(id, 'entry id');
     const ctx = buildRendererAccessContext(event);
     await vaultRegistry.deleteEntry(vaultId, id, ctx);
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+      dashboardWindow.webContents.send('gopass:secrets-changed', id);
+    }
+    if (quickAccessWindow && !quickAccessWindow.isDestroyed()) {
+      quickAccessWindow.webContents.send('gopass:secrets-changed', id);
+    }
+    const vc = getEffectiveVaultConfigs(currentConfig).find((v) => v.id === vaultId);
+    if (vc?.autoSyncOnWrite || currentConfig.gopass_core.auto_sync_on_write) {
+      vaultRegistry.sync(vaultId).catch((err) => console.error('Vault auto-sync failed:', err));
+    }
   });
 
   ipcMain.handle(
@@ -4262,6 +4437,270 @@ function setupIpcHandlers() {
     return { path: resolved };
   });
 
+  ipcMain.handle(
+    'vault:ssh-ensure-key',
+    async (
+      _,
+      req: { keyId: string; label?: string; forceRegenerate?: boolean }
+    ): Promise<SshKeyInfo> => {
+      assertNonEmptyString(req?.keyId, 'keyId');
+      return ensureVaultSshKey({
+        userDataDir: app.getPath('userData'),
+        keyId: req.keyId,
+        label: req.label,
+        forceRegenerate: Boolean(req.forceRegenerate),
+      });
+    }
+  );
+
+  ipcMain.handle('vault:ssh-gh-status', async (): Promise<GhCliStatus> => {
+    return checkGhCliStatus();
+  });
+
+  ipcMain.handle(
+    'vault:ssh-add-github-deploy-key',
+    async (
+      _,
+      req: { remoteUrl: string; publicKeyPath: string; title?: string }
+    ): Promise<AddGitHubDeployKeyResult> => {
+      assertNonEmptyString(req?.remoteUrl, 'remoteUrl');
+      assertNonEmptyString(req?.publicKeyPath, 'publicKeyPath');
+      return addGitHubDeployKeyViaGh({
+        remoteUrl: req.remoteUrl,
+        publicKeyPath: req.publicKeyPath,
+        title: req.title,
+      });
+    }
+  );
+
+  ipcMain.handle('vault:test-remote', async (_, options: TestRemoteOptions): Promise<TestRemoteResult> => {
+    try {
+      const cleanUrl = validateRemoteUrl(options?.url || '');
+      const sshKeyPath = options?.sshAuthMode === 'void-managed' ? options?.sshKeyPath : undefined;
+      const adapter = new GitSyncAdapter(undefined, sshKeyPath ? { sshKeyPath } : undefined);
+      return await adapter.testRemote(cleanUrl);
+    } catch (err: any) {
+      return {
+        ok: false,
+        reachable: false,
+        message: err?.message || 'Invalid remote URL.',
+      };
+    }
+  });
+
+  ipcMain.handle('vault:get-remote', async (_, vaultId: string): Promise<VaultRemoteInfo> => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    const desc = findVaultDescriptor(vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${vaultId}`);
+    }
+    const vc = getEffectiveVaultConfigs(currentConfig).find((v) => v.id === vaultId);
+    const sshAuthMode: SshAuthMode = vc?.sshAuthMode || 'void-managed';
+    let remoteUrl: string | null = vc?.remoteUrl || null;
+    try {
+      const repoPath = await resolveVaultRepoPath(desc);
+      const adapter =
+        desc.kind === 'gopass'
+          ? new GitSyncAdapter()
+          : await createVcsSyncAdapter({
+              repoPath,
+              preferredVcs: desc.vcs,
+              sshKeyPath: getVaultSshKeyPath(vc),
+            });
+      const detected = await adapter.getRemote?.(repoPath);
+      if (detected !== undefined) {
+        remoteUrl = detected;
+      }
+    } catch {
+      // Fall back to config value when repo path cannot be probed
+    }
+    return {
+      remoteUrl,
+      remoteName: 'origin',
+      sshAuthMode,
+      ...(vc?.sshKeyPath ? { sshKeyPath: vc.sshKeyPath } : {}),
+      ...(desc.vcs ? { vcs: desc.vcs } : {}),
+      githubRepo: remoteUrl ? parseGitHubRemote(remoteUrl) : null,
+    };
+  });
+
+  ipcMain.handle('vault:set-remote', async (_, options: SetVaultRemoteOptions): Promise<SetVaultRemoteResult> => {
+    assertNonEmptyString(options?.vaultId, 'vaultId');
+    const desc = findVaultDescriptor(options.vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${options.vaultId}`);
+    }
+    const repoPath = await resolveVaultRepoPath(desc);
+    const rawUrl = (options.remoteUrl || '').trim();
+    const sshAuthMode: SshAuthMode = options.sshAuthMode || 'void-managed';
+    const sshKeyPath = sshAuthMode === 'void-managed' ? options.sshKeyPath?.trim() || undefined : undefined;
+
+    const adapter =
+      desc.kind === 'gopass'
+        ? new GitSyncAdapter(undefined, sshKeyPath ? { sshKeyPath } : undefined)
+        : await createVcsSyncAdapter({
+            repoPath,
+            preferredVcs: desc.vcs,
+            sshKeyPath,
+          });
+
+    let cleanUrl: string | null = null;
+    if (!rawUrl) {
+      await adapter.removeRemote?.(repoPath);
+      updateVaultConfigAndRegistryMeta(
+        options.vaultId,
+        {
+          remoteUrl: undefined,
+          sshAuthMode,
+          sshKeyPath,
+        },
+        { reregisterBackend: true }
+      );
+    } else {
+      cleanUrl = validateRemoteUrl(rawUrl);
+      await adapter.setRemote?.(repoPath, cleanUrl);
+      updateVaultConfigAndRegistryMeta(
+        options.vaultId,
+        {
+          remoteUrl: cleanUrl,
+          sshAuthMode,
+          sshKeyPath,
+        },
+        { reregisterBackend: true }
+      );
+    }
+
+    let pushed = false;
+    let syncError: string | undefined;
+    if (cleanUrl && options.pushNow) {
+      try {
+        await vaultRegistry.sync(options.vaultId);
+        pushed = true;
+      } catch (err: any) {
+        syncError = err?.message || 'Initial sync failed.';
+      }
+    }
+
+    const updatedVault = findVaultDescriptor(options.vaultId)!;
+    return {
+      vault: updatedVault,
+      remote: {
+        remoteUrl: cleanUrl,
+        remoteName: 'origin',
+        sshAuthMode,
+        ...(sshKeyPath ? { sshKeyPath } : {}),
+        ...(updatedVault.vcs ? { vcs: updatedVault.vcs } : {}),
+        githubRepo: cleanUrl ? parseGitHubRemote(cleanUrl) : null,
+      },
+      ...(options.pushNow ? { pushed } : {}),
+      ...(syncError ? { syncError } : {}),
+    };
+  });
+
+  ipcMain.handle('vault:clone', async (_, options: CloneVaultOptions): Promise<CloneVaultResult> => {
+    const cleanUrl = validateRemoteUrl(options?.remoteUrl || '');
+    const alias = (options?.alias || deriveAliasFromRemoteUrl(cleanUrl)).trim();
+    const rawTargetPath = (options?.targetPath || '').trim();
+    if (!alias) {
+      throw new Error('Vault alias is required.');
+    }
+    if (!rawTargetPath) {
+      throw new Error('Destination directory path is required.');
+    }
+
+    const targetPath = assertApprovedVaultDirectory(rawTargetPath);
+    const vaultId = slugifyVaultId(alias);
+    if (vaultRegistry.has(vaultId)) {
+      throw new Error(`A vault with ID '${vaultId}' is already mounted.`);
+    }
+
+    if (await pathExists(targetPath)) {
+      const existing = await fsPromises.readdir(targetPath);
+      if (existing.length > 0) {
+        throw new Error(`Destination directory already contains ${existing.length} item(s). Choose an empty or new directory.`);
+      }
+    }
+
+    const sshAuthMode: SshAuthMode = options.sshAuthMode || 'void-managed';
+    const sshKeyPath = sshAuthMode === 'void-managed' ? options.sshKeyPath?.trim() || undefined : undefined;
+    const stagingPath = `${targetPath}.void-cloning-${randomBytes(6).toString('hex')}`;
+
+    try {
+      const jjAvailable = options.vcs === 'git' ? false : await isJjInstalled();
+      const useJj = options.vcs === 'jj' ? true : options.vcs === 'git' ? false : jjAvailable;
+      let resolvedVcs: VcsKind = useJj ? 'jj' : 'git';
+      const cloneAdapter = useJj
+        ? new JjSyncAdapter(undefined, sshKeyPath ? { sshKeyPath } : undefined)
+        : new GitSyncAdapter(undefined, sshKeyPath ? { sshKeyPath } : undefined);
+
+      await cloneAdapter.clone(cleanUrl, stagingPath);
+
+      const detected = await detectVaultKindFromDirectory(stagingPath);
+      if (detected.empty) {
+        throw new Error(
+          'Remote repository is empty. Create a new vault and attach this remote URL instead.'
+        );
+      }
+
+      if (detected.kind === 'gopass') {
+        resolvedVcs = 'git';
+        // Remove jj metadata so gopass sees a standard Git repository (colocated clone created .git).
+        await fsPromises.rm(path.join(stagingPath, '.jj'), { recursive: true, force: true }).catch(() => {});
+      }
+
+      if (await pathExists(targetPath)) {
+        await fsPromises.rmdir(targetPath);
+      }
+      await fsPromises.rename(stagingPath, targetPath);
+
+      if (detected.kind === 'gopass') {
+        try {
+          await addMount(alias, targetPath);
+        } catch (err) {
+          console.warn(`Best-effort gopass addMount failed for cloned vault '${alias}':`, err);
+        }
+      }
+
+      const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+      const shouldBeDefault = existingConfigs.length === 0;
+      const newConfig: VaultConfig = {
+        id: vaultId,
+        alias,
+        kind: detected.kind,
+        path: targetPath,
+        isDefault: shouldBeDefault,
+        vcs: resolvedVcs,
+        remoteUrl: cleanUrl,
+        sshAuthMode,
+        ...(sshKeyPath ? { sshKeyPath } : {}),
+        ...(options.readOnly ? { readOnly: true } : {}),
+        ...(detected.kind === 'gopass' ? { legacyStoreAlias: alias } : {}),
+      };
+
+      const backend = createVaultBackendFromConfig(newConfig);
+      vaultRegistry.register(backend, {
+        alias,
+        isDefault: shouldBeDefault,
+        readOnly: options.readOnly,
+        vcs: resolvedVcs,
+        path: targetPath,
+        remoteUrl: cleanUrl,
+        sshAuthMode,
+      });
+      persistVaultConfigs([...existingConfigs, newConfig]);
+
+      return {
+        vault: findVaultDescriptor(vaultId)!,
+        detectedKind: detected.kind,
+        needsIdentityAttachment: detected.kind !== 'gopass',
+        remoteUrl: cleanUrl,
+      };
+    } catch (err) {
+      await fsPromises.rm(stagingPath, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+  });
+
   ipcMain.handle('vault:create', async (_, options: CreateVaultOptions): Promise<VaultDescriptor> => {
     const alias = (options?.alias || '').trim();
     const rawTargetPath = (options?.path || '').trim();
@@ -4284,9 +4723,20 @@ function setupIpcHandlers() {
 
     let resolvedVcs: VcsKind | undefined = options.vcs;
     let backend;
+    const cleanRemoteUrl = options.remoteUrl?.trim() ? validateRemoteUrl(options.remoteUrl) : undefined;
+    const sshAuthMode: SshAuthMode | undefined = cleanRemoteUrl
+      ? options.sshAuthMode || 'void-managed'
+      : undefined;
+    const sshKeyPath =
+      cleanRemoteUrl && sshAuthMode === 'void-managed' ? options.sshKeyPath?.trim() || undefined : undefined;
+    const vcsOpts = sshKeyPath ? { sshKeyPath } : undefined;
 
     if (kind === 'gopass') {
       await addMount(alias, targetPath);
+      if (cleanRemoteUrl) {
+        const gitAdapter = new GitSyncAdapter(undefined, vcsOpts);
+        await gitAdapter.setRemote(targetPath, cleanRemoteUrl);
+      }
       backend = new GopassBackend({
         id: vaultId,
         storePath: targetPath,
@@ -4311,7 +4761,7 @@ function setupIpcHandlers() {
       }
 
       await fsPromises.mkdir(targetPath, { recursive: true });
-      const vcsAdapter = await createVcsSyncAdapter({ preferredVcs: options.vcs });
+      const vcsAdapter = await createVcsSyncAdapter({ preferredVcs: options.vcs, sshKeyPath });
       resolvedVcs = vcsAdapter.kind;
 
       if (kind === 'age-git') {
@@ -4325,7 +4775,7 @@ function setupIpcHandlers() {
           repoPath: targetPath,
           cryptoProvider: ageProvider,
           vcsAdapter,
-          fallbackVcsAdapter: new GitSyncAdapter(),
+          fallbackVcsAdapter: new GitSyncAdapter(undefined, vcsOpts),
           preferredVcs: resolvedVcs,
         });
         await ageBackend.init({ preferredVcs: resolvedVcs });
@@ -4337,7 +4787,7 @@ function setupIpcHandlers() {
           repoPath: targetPath,
           cryptoProvider: createVaultAgeProvider(),
           vcsAdapter,
-          fallbackVcsAdapter: new GitSyncAdapter(),
+          fallbackVcsAdapter: new GitSyncAdapter(undefined, vcsOpts),
           preferredVcs: resolvedVcs,
           cryptoSuite: DEFAULT_CRYPTO_SUITE,
           loadTrustedPolicies: () => loadTrustedPoliciesForVault(vaultId),
@@ -4345,6 +4795,10 @@ function setupIpcHandlers() {
         });
         await nativeBackend.init({ preferredVcs: resolvedVcs });
         backend = nativeBackend;
+      }
+
+      if (cleanRemoteUrl) {
+        await vcsAdapter.setRemote?.(targetPath, cleanRemoteUrl);
       }
     }
 
@@ -4357,6 +4811,9 @@ function setupIpcHandlers() {
       path: targetPath,
       isDefault: shouldBeDefault,
       ...(resolvedVcs ? { vcs: resolvedVcs } : {}),
+      ...(cleanRemoteUrl ? { remoteUrl: cleanRemoteUrl } : {}),
+      ...(sshAuthMode ? { sshAuthMode } : {}),
+      ...(sshKeyPath ? { sshKeyPath } : {}),
       ...(kind === 'gopass' ? { legacyStoreAlias: alias } : {}),
     };
 
@@ -4365,8 +4822,16 @@ function setupIpcHandlers() {
       isDefault: shouldBeDefault,
       vcs: resolvedVcs,
       path: targetPath,
+      remoteUrl: cleanRemoteUrl,
+      sshAuthMode,
     });
     persistVaultConfigs([...existingConfigs, newConfig]);
+
+    if (cleanRemoteUrl && options.pushOnCreate) {
+      await vaultRegistry.sync(vaultId).catch((err) => {
+        console.warn(`Initial push failed after creating vault '${vaultId}':`, err);
+      });
+    }
 
     return findVaultDescriptor(vaultId)!;
   });
@@ -5200,6 +5665,10 @@ function setupIpcHandlers() {
         targetEntryDigests: rawResult.targetEntryDigests ?? [],
         usedStrategy,
         expectHardwareTouch,
+        ...(req.remoteUrl?.trim() ? { remoteUrl: validateRemoteUrl(req.remoteUrl) } : {}),
+        ...(req.sshAuthMode ? { sshAuthMode: req.sshAuthMode } : {}),
+        ...(req.sshKeyPath?.trim() ? { sshKeyPath: req.sshKeyPath.trim() } : {}),
+        ...(req.pushAfterMigration ? { pushAfterMigration: true } : {}),
       };
 
       let targetVault: VaultDescriptor | undefined;

@@ -122,11 +122,15 @@ import type {
   MicroModelStatus,
 } from '../main/core/ai/modelDownloader';
 import type {
+  AddGitHubDeployKeyResult,
   BrokerPolicy,
+  CloneVaultOptions,
+  CloneVaultResult,
   CreateVaultOptions,
   DetachedSignature,
   GenerateAgePqKeyRequest,
   GenerateAgePqKeyResult,
+  GhCliStatus,
   IdentityFileInspectionResult,
   IdentityInventory,
   MigrationFinalizePartialIpcResponse,
@@ -143,9 +147,15 @@ import type {
   PolicyEscalationSummary,
   RecipientInfo,
   RotateRecipientsResult,
+  SetVaultRemoteOptions,
+  SetVaultRemoteResult,
+  SshKeyInfo,
+  TestRemoteOptions,
+  TestRemoteResult,
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultRemoteInfo,
   VaultTestUnlockResult,
   VcsCapabilities,
   YubiKeyListResult,
@@ -246,6 +256,21 @@ declare global {
       pwgen?(argsStr: string): Promise<string>;
       getVcsCapabilities?(): Promise<VcsCapabilities>;
       getDefaultVaultPath?(alias?: string): Promise<{ path: string }>;
+      ensureSshKey?(req: {
+        keyId: string;
+        label?: string;
+        forceRegenerate?: boolean;
+      }): Promise<SshKeyInfo>;
+      getGhCliStatus?(): Promise<GhCliStatus>;
+      addGitHubDeployKey?(req: {
+        remoteUrl: string;
+        publicKeyPath: string;
+        title?: string;
+      }): Promise<AddGitHubDeployKeyResult>;
+      getRemote?(vaultId: string): Promise<VaultRemoteInfo>;
+      setRemote?(options: SetVaultRemoteOptions): Promise<SetVaultRemoteResult>;
+      testRemote?(options: TestRemoteOptions): Promise<TestRemoteResult>;
+      cloneVault?(options: CloneVaultOptions): Promise<CloneVaultResult>;
       createVault?(options: CreateVaultOptions): Promise<VaultDescriptor>;
       mountVault?(options: MountVaultOptions): Promise<VaultDescriptor>;
       unmountVault?(vaultId: string): Promise<boolean>;

@@ -15,6 +15,7 @@ export interface CreateVcsSyncAdapterOptions {
   preferredVcs?: VcsKind;
   repoPath?: string;
   allowAncestorDetection?: boolean;
+  sshKeyPath?: string;
   deps?: Partial<VcsAdapterDeps>;
 }
 
@@ -68,29 +69,30 @@ function shouldWalkAncestors(
 export async function detectVcsAdapter(
   repoPath: string,
   deps?: Partial<VcsAdapterDeps>,
-  options?: DetectVcsAdapterOptions
+  options?: DetectVcsAdapterOptions & { sshKeyPath?: string }
 ): Promise<VcsSyncAdapter | null> {
   const existsSync = deps?.existsSync ?? fs.existsSync;
   const resolved = path.resolve(repoPath);
+  const adapterOpts = options?.sshKeyPath ? { sshKeyPath: options.sshKeyPath } : undefined;
 
   // Always check the exact target directory first.
   if (existsSync(path.join(resolved, '.jj'))) {
-    return new JjSyncAdapter(deps);
+    return new JjSyncAdapter(deps, adapterOpts);
   }
   if (existsSync(path.join(resolved, '.git'))) {
-    return new GitSyncAdapter(deps);
+    return new GitSyncAdapter(deps, adapterOpts);
   }
 
   if (!shouldWalkAncestors(resolved, deps, options)) {
     return null;
   }
 
-  const jjAdapter = new JjSyncAdapter(deps);
+  const jjAdapter = new JjSyncAdapter(deps, adapterOpts);
   if (await jjAdapter.detect(repoPath)) {
     return jjAdapter;
   }
 
-  const gitAdapter = new GitSyncAdapter(deps);
+  const gitAdapter = new GitSyncAdapter(deps, adapterOpts);
   if (await gitAdapter.detect(repoPath)) {
     return gitAdapter;
   }
@@ -108,9 +110,11 @@ export async function detectVcsAdapter(
 export async function createVcsSyncAdapter(
   options: CreateVcsSyncAdapterOptions = {}
 ): Promise<VcsSyncAdapter> {
+  const adapterOpts = options.sshKeyPath ? { sshKeyPath: options.sshKeyPath } : undefined;
   if (options.repoPath) {
     const detected = await detectVcsAdapter(options.repoPath, options.deps, {
       allowAncestorDetection: options.allowAncestorDetection,
+      sshKeyPath: options.sshKeyPath,
     });
     if (detected) {
       return detected;
@@ -118,14 +122,14 @@ export async function createVcsSyncAdapter(
   }
 
   if (options.preferredVcs === 'git') {
-    return new GitSyncAdapter(options.deps);
+    return new GitSyncAdapter(options.deps, adapterOpts);
   }
   if (options.preferredVcs === 'jj') {
-    return new JjSyncAdapter(options.deps);
+    return new JjSyncAdapter(options.deps, adapterOpts);
   }
 
   if (await isJjInstalled(options.deps)) {
-    return new JjSyncAdapter(options.deps);
+    return new JjSyncAdapter(options.deps, adapterOpts);
   }
-  return new GitSyncAdapter(options.deps);
+  return new GitSyncAdapter(options.deps, adapterOpts);
 }
