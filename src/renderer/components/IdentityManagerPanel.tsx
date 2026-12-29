@@ -48,6 +48,13 @@ const DEFAULT_YUBIKEY_CAVEAT =
   'recipients with age-plugin-yubikey use a PIN-protected software-hybrid secret until ' +
   'native ML-KEM YubiKey silicon ships.';
 
+function truncateRecipientId(id: string): string {
+  if (id.length <= 56) {
+    return id;
+  }
+  return `${id.slice(0, 28)}…${id.slice(-14)}`;
+}
+
 function getRecipientBadge(recipient: RecipientInfo): {
   label: string;
   color: 'success' | 'info' | 'warning' | 'default';
@@ -592,6 +599,8 @@ export default function IdentityManagerPanel({
                   recipients.map((r) => {
                     const badge = getRecipientBadge(r);
                     const isLast = recipients.length <= 1;
+                    const copyKeyId = `recipient-${r.id}`;
+                    const isRecipientCopied = copiedCmd === copyKeyId;
                     return (
                       <Box
                         key={r.id}
@@ -600,9 +609,9 @@ export default function IdentityManagerPanel({
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          gap: 1,
-                          p: 1,
-                          borderRadius: '8px',
+                          gap: 1.25,
+                          p: 1.5,
+                          borderRadius: '10px',
                           border: '1px solid var(--color-surface-variant)',
                           backgroundColor: 'var(--color-surface)',
                         }}
@@ -616,38 +625,56 @@ export default function IdentityManagerPanel({
                               </Typography>
                             )}
                           </Box>
-                          <Typography
-                            variant="caption"
-                            sx={{
-                              fontFamily: 'var(--font-mono)',
-                              wordBreak: 'break-all',
-                              color: 'var(--color-on-surface-variant)',
-                              display: 'block',
-                              mt: 0.25,
-                            }}
-                          >
-                            {r.id}
-                          </Typography>
+                          <Tooltip title={r.id.length > 56 ? 'Full key hidden — use copy button to copy' : ''}>
+                            <Typography
+                              variant="caption"
+                              noWrap
+                              data-testid={`recipient-text-${r.id}`}
+                              sx={{
+                                fontFamily: 'var(--font-mono)',
+                                color: 'var(--color-on-surface-variant)',
+                                display: 'block',
+                                mt: 0.5,
+                              }}
+                            >
+                              {truncateRecipientId(r.id)}
+                            </Typography>
+                          </Tooltip>
                         </Box>
-                        <Tooltip
-                          title={
-                            isLast
-                              ? 'Cannot remove the last remaining recipient (lockout protection)'
-                              : 'Remove recipient'
-                          }
-                        >
-                          <span>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+                          <Tooltip title={isRecipientCopied ? 'Copied!' : 'Copy full recipient key'}>
                             <IconButton
                               size="small"
-                              color="error"
-                              aria-label={`Remove recipient ${r.id}`}
-                              disabled={mutating || isLast}
-                              onClick={() => handleRemoveRecipient(r.id)}
+                              aria-label={`Copy recipient ${r.id}`}
+                              onClick={() => handleCopy(copyKeyId, r.id)}
                             >
-                              <DeleteIcon fontSize="small" />
+                              {isRecipientCopied ? (
+                                <CheckIcon fontSize="small" color="success" />
+                              ) : (
+                                <ContentCopyIcon fontSize="small" />
+                              )}
                             </IconButton>
-                          </span>
-                        </Tooltip>
+                          </Tooltip>
+                          <Tooltip
+                            title={
+                              isLast
+                                ? 'Cannot remove the last remaining recipient (lockout protection)'
+                                : 'Remove recipient'
+                            }
+                          >
+                            <span>
+                              <IconButton
+                                size="small"
+                                color="error"
+                                aria-label={`Remove recipient ${r.id}`}
+                                disabled={mutating || isLast}
+                                onClick={() => handleRemoveRecipient(r.id)}
+                              >
+                                <DeleteIcon fontSize="small" />
+                              </IconButton>
+                            </span>
+                          </Tooltip>
+                        </Box>
                       </Box>
                     );
                   })

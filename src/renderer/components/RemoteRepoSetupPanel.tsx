@@ -202,7 +202,7 @@ export default function RemoteRepoSetupPanel({
   };
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }} data-testid={`${testIdPrefix}-panel`}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.25 }} data-testid={`${testIdPrefix}-panel`}>
       <TextField
         fullWidth
         size="small"
@@ -252,12 +252,12 @@ export default function RemoteRepoSetupPanel({
       {sshAuthMode === 'void-managed' && (
         <Box
           sx={{
-            p: 1.5,
-            borderRadius: '10px',
+            p: 2,
+            borderRadius: '12px',
             border: '1px solid var(--color-surface-variant)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 1,
+            gap: 1.5,
           }}
         >
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>

@@ -344,6 +344,7 @@ import type {
   MigrationTouchStrategy,
   MountVaultOptions,
   RecipientInfo,
+  ReleaseNotesInfo,
   RotateRecipientsResult,
   SetVaultRemoteOptions,
   SetVaultRemoteResult,
@@ -1576,20 +1577,36 @@ function createVaultBackendFromConfig(vc: VaultConfig) {
   });
 }
 
+const detectedRemoteCache = new Map<string, string | null>();
+const releaseNotesCache = new Map<string, ReleaseNotesInfo>();
+
 async function resolveVaultRepoPath(desc: VaultDescriptor): Promise<string> {
   if (desc.path && desc.path.trim()) {
     return desc.path.trim();
   }
   if (desc.kind === 'gopass') {
-    const configured = await execReadOnlyText(getGopassPath(), ['config', 'path']);
+    if (desc.alias && desc.alias !== 'root' && desc.alias !== 'all') {
+      try {
+        const mounts = await listMounts();
+        const match = mounts.find((m) => m.alias === desc.alias);
+        if (match?.path && (await pathExists(match.path))) {
+          return match.path;
+        }
+      } catch {
+        // Fall through to root path resolution
+      }
+    }
+    const configured = await execReadOnlyText(getGopassPath(), ['config', 'mounts.path']);
     const cleaned = (configured || '').trim();
     if (cleaned && (await pathExists(cleaned))) {
       return cleaned;
     }
     const candidates = [
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'gopass', 'stores', 'root') : '',
+      path.join(os.homedir(), 'AppData', 'Local', 'gopass', 'stores', 'root'),
       path.join(os.homedir(), '.local', 'share', 'gopass', 'stores', 'root'),
       path.join(os.homedir(), '.password-store'),
-    ];
+    ].filter(Boolean);
     for (const candidate of candidates) {
       if (await pathExists(candidate)) {
         return candidate;
@@ -1597,6 +1614,39 @@ async function resolveVaultRepoPath(desc: VaultDescriptor): Promise<string> {
     }
   }
   throw new Error(`Vault '${desc.alias}' does not have a filesystem repository path.`);
+}
+
+async function detectRemoteForVaultDescriptor(
+  desc: VaultDescriptor,
+  vc?: VaultConfig
+): Promise<string | null> {
+  if (vc?.remoteUrl) {
+    return vc.remoteUrl;
+  }
+  if (detectedRemoteCache.has(desc.id)) {
+    return detectedRemoteCache.get(desc.id) ?? null;
+  }
+  // Avoid spawning git/jj against unrelated home directories during Vitest unless a real path is set.
+  if (process.env.VITEST === 'true' && !(desc.path && (await pathExists(desc.path)))) {
+    return null;
+  }
+  try {
+    const repoPath = await resolveVaultRepoPath(desc);
+    const adapter =
+      desc.kind === 'gopass'
+        ? new GitSyncAdapter()
+        : await createVcsSyncAdapter({
+            repoPath,
+            preferredVcs: desc.vcs,
+            sshKeyPath: getVaultSshKeyPath(vc),
+          });
+    const detected = (await adapter.getRemote?.(repoPath)) ?? null;
+    detectedRemoteCache.set(desc.id, detected);
+    return detected;
+  } catch {
+    detectedRemoteCache.set(desc.id, null);
+    return null;
+  }
 }
 
 async function detectVaultKindFromDirectory(
@@ -4256,15 +4306,26 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('vault:list-vaults', async () => {
-    return vaultRegistry.listVaults().map((v) => {
-      if (vaultRegistry.has(v.id)) {
-        const backend = vaultRegistry.get(v.id);
-        if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
-          return { ...v, indexLocked: true };
+    const configs = getEffectiveVaultConfigs(currentConfig);
+    return Promise.all(
+      vaultRegistry.listVaults().map(async (v) => {
+        let next = v;
+        if (vaultRegistry.has(v.id)) {
+          const backend = vaultRegistry.get(v.id);
+          if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
+            next = { ...next, indexLocked: true };
+          }
         }
-      }
-      return v;
-    });
+        if (!next.remoteUrl) {
+          const vc = configs.find((c) => c.id === next.id);
+          const detected = await detectRemoteForVaultDescriptor(next, vc);
+          if (detected) {
+            next = { ...next, remoteUrl: detected };
+          }
+        }
+        return next;
+      })
+    );
   });
 
   ipcMain.handle('vault:list', async (event, vaultId?: string) => {
@@ -4510,6 +4571,7 @@ function setupIpcHandlers() {
       const detected = await adapter.getRemote?.(repoPath);
       if (detected !== undefined) {
         remoteUrl = detected;
+        detectedRemoteCache.set(vaultId, detected);
       }
     } catch {
       // Fall back to config value when repo path cannot be probed
@@ -4532,6 +4594,7 @@ function setupIpcHandlers() {
     }
     const repoPath = await resolveVaultRepoPath(desc);
     const rawUrl = (options.remoteUrl || '').trim();
+    detectedRemoteCache.delete(options.vaultId);
     const sshAuthMode: SshAuthMode = options.sshAuthMode || 'void-managed';
     const sshKeyPath = sshAuthMode === 'void-managed' ? options.sshKeyPath?.trim() || undefined : undefined;
 
@@ -4940,6 +5003,7 @@ function setupIpcHandlers() {
       }
     }
     const removed = vaultRegistry.unmount(vaultId);
+    detectedRemoteCache.delete(vaultId);
     const remaining = existingConfigs.filter((vc) => vc.id !== vaultId);
     if (remaining.length !== existingConfigs.length) {
       const hasDefault = remaining.some((vc) => vc.isDefault);
@@ -6124,6 +6188,80 @@ function setupIpcHandlers() {
 
   ipcMain.handle('gopass:version', async () => {
     return app.getVersion();
+  });
+
+  ipcMain.handle('app:get-release-notes', async (_, version?: string): Promise<ReleaseNotesInfo> => {
+    const rawVersion = (version || app.getVersion() || '').trim();
+    const targetVersion = rawVersion.replace(/^v/i, '');
+    const tagName = `v${targetVersion}`;
+    const releaseUrl = `https://github.com/duhruh/void/releases/tag/${tagName}`;
+    const allReleasesUrl = 'https://github.com/duhruh/void/releases';
+
+    const cached = releaseNotesCache.get(tagName);
+    if (cached && cached.ok) {
+      return cached;
+    }
+
+    const fetchRelease = async (apiUrl: string): Promise<Response> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8_000);
+      try {
+        return await net.fetch(apiUrl, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `Void-Desktop/${targetVersion || 'dev'}`,
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      let res = await fetchRelease(`https://api.github.com/repos/duhruh/void/releases/tags/${encodeURIComponent(tagName)}`);
+      if (res.status === 404) {
+        res = await fetchRelease('https://api.github.com/repos/duhruh/void/releases/latest');
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          version: targetVersion,
+          tagName,
+          url: releaseUrl,
+          allReleasesUrl,
+          error: `GitHub returned HTTP ${res.status}.`,
+        };
+      }
+      const data = (await res.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        html_url?: string;
+      };
+      const info: ReleaseNotesInfo = {
+        ok: true,
+        version: targetVersion,
+        tagName: data.tag_name || tagName,
+        title: data.name || data.tag_name || tagName,
+        body: data.body || '',
+        publishedAt: data.published_at,
+        url: data.html_url || releaseUrl,
+        allReleasesUrl,
+      };
+      releaseNotesCache.set(tagName, info);
+      return info;
+    } catch (err: any) {
+      return {
+        ok: false,
+        version: targetVersion,
+        tagName,
+        url: releaseUrl,
+        allReleasesUrl,
+        error: err?.message || 'Unable to load release notes while offline.',
+      };
+    }
   });
 
   ipcMain.handle('gopass:update:check', async () => {

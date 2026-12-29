@@ -54,6 +54,8 @@ function hasBinary(bin: string): boolean {
 }
 
 const TEST_GIT_ENV = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
   GIT_AUTHOR_NAME: 'Void Test',
   GIT_AUTHOR_EMAIL: 'test@void.local',
   GIT_COMMITTER_NAME: 'Void Test',

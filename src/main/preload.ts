@@ -147,6 +147,7 @@ import type {
   MoveOperation,
   PolicyEscalationSummary,
   RecipientInfo,
+  ReleaseNotesInfo,
   RotateRecipientsResult,
   SetVaultRemoteOptions,
   SetVaultRemoteResult,
@@ -295,6 +296,8 @@ contextBridge.exposeInMainWorld('gopass', {
     warnDeprecated('gopass', 'getVersion');
     return ipcRenderer.invoke('gopass:version');
   },
+  getReleaseNotes: (version?: string): Promise<ReleaseNotesInfo> =>
+    ipcRenderer.invoke('app:get-release-notes', version),
   checkForUpdates: (): Promise<{ updateAvailable: boolean; version?: string; status?: UpdateStatus; error?: string }> => {
     warnDeprecated('gopass', 'checkForUpdates');
     return ipcRenderer.invoke('gopass:update:check');

@@ -264,4 +264,28 @@ describe('IdentityManagerPanel', () => {
       );
     });
   });
+
+  it('truncates very long age1pq1 recipients and copies the full key on click', async () => {
+    const longPqId = `age1pq1${'a'.repeat(1800)}endkey`;
+    window.vault!.getRecipients = vi.fn().mockResolvedValue([
+      {
+        id: longPqId,
+        kind: 'age-pq',
+        isPostQuantum: true,
+      },
+    ]);
+
+    render(<IdentityManagerPanel vaults={[ageVault]} open={true} />);
+
+    const textEl = await screen.findByTestId(`recipient-text-${longPqId}`);
+    expect(textEl.textContent).toContain('…');
+    expect(textEl.textContent!.length).toBeLessThan(60);
+
+    const copyBtn = screen.getByRole('button', { name: `Copy recipient ${longPqId}` });
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => {
+      expect(window.clipboard.writeText).toHaveBeenCalledWith(longPqId, false);
+    });
+  });
 });

@@ -682,3 +682,15 @@ export interface VaultTestUnlockResult {
   testedPath?: string;
   error?: string;
 }
+
+export interface ReleaseNotesInfo {
+  ok: boolean;
+  version: string;
+  tagName?: string;
+  title?: string;
+  body?: string;
+  publishedAt?: string;
+  url: string;
+  allReleasesUrl: string;
+  error?: string;
+}
