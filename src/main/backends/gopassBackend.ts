@@ -76,11 +76,18 @@ export interface GopassBackendOptions {
   storePath?: string;
   storePrefix?: string;
   maxBinaryBytes?: number;
+  /** Optional per-child environment overrides (e.g. isolated GNUPGHOME). Never mutates process.env. */
+  envOverrides?: Record<string, string>;
   deps?: Partial<GopassBackendDeps>;
 }
 
-function defaultSpawnGopass(args: string[]): ChildProcess {
-  const env = { ...process.env, GOPASS_NO_COLOR: 'true', GOPASS_NON_INTERACTIVE: 'true' };
+function defaultSpawnGopass(args: string[], envOverrides?: Record<string, string>): ChildProcess {
+  const env = {
+    ...process.env,
+    ...(envOverrides || {}),
+    GOPASS_NO_COLOR: 'true',
+    GOPASS_NON_INTERACTIVE: 'true',
+  };
   // Use stdio: 'ignore' for stdin so `gopass cat <secret>` never enters insert-from-stdin mode and hangs.
   return spawn(getGopassPath(), args, {
     env,
@@ -89,17 +96,22 @@ function defaultSpawnGopass(args: string[]): ChildProcess {
   });
 }
 
-function createDefaultDeps(overrides?: Partial<GopassBackendDeps>): GopassBackendDeps {
+function createDefaultDeps(
+  overrides?: Partial<GopassBackendDeps>,
+  envOverrides?: Record<string, string>
+): GopassBackendDeps {
   return {
-    listSecrets,
-    showSecret,
+    listSecrets: envOverrides ? () => listSecrets(envOverrides) : listSecrets,
+    showSecret: envOverrides ? (p) => showSecret(p, envOverrides) : showSecret,
     insertSecret,
     deleteSecret,
     moveSecret,
     syncSecrets,
     listMounts,
-    executeGopassBinary,
-    spawnGopass: defaultSpawnGopass,
+    executeGopassBinary: envOverrides
+      ? (args, stdinData) => executeGopassBinary(args, stdinData, envOverrides)
+      : executeGopassBinary,
+    spawnGopass: (args) => defaultSpawnGopass(args, envOverrides),
     existsSync: fs.existsSync,
     readFileSync: fs.readFileSync,
     ...overrides,
@@ -271,7 +283,7 @@ export class GopassBackend implements VaultBackend {
     this.storePath = options.storePath || undefined;
     this.storePrefix = normalizeStorePrefix(options.storePrefix);
     this.maxBinaryBytes = options.maxBinaryBytes ?? DEFAULT_MAX_BINARY_BYTES;
-    this.deps = createDefaultDeps(options.deps);
+    this.deps = createDefaultDeps(options.deps, options.envOverrides);
   }
 
   private toFullPath(id: string): string {

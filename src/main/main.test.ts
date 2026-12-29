@@ -117,6 +117,13 @@ vi.mock('./pinentryInstaller', () => {
 vi.mock('./securityPosture', () => {
   return {
     runSecurityPostureAudit: vi.fn().mockResolvedValue({ overallStatus: 'pass', checks: [] }),
+    probeYubiKeyTouchPolicies: vi.fn().mockResolvedValue({
+      dec: 'unknown',
+      sig: 'unknown',
+      aut: 'unknown',
+      detected: false,
+      ykmanAvailable: false,
+    }),
   };
 });
 

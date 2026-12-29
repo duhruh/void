@@ -632,6 +632,13 @@ export class AgeGitBackend implements VaultBackend {
     }
   }
 
+  /**
+   * Commit accumulated changes after a batch write sequence (when `autoCommit: false`).
+   */
+  async commitBatch(message: string = 'void: update entry'): Promise<void> {
+    await this.activeVcsAdapter.commit(this.repoPath, message);
+  }
+
   async sync(): Promise<void> {
     const result = await this.activeVcsAdapter.sync(this.repoPath);
     if (!result.ok) {

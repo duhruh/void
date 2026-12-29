@@ -193,6 +193,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [vaultManagerInitialTab, setVaultManagerInitialTab] = useState(0);
   const [migrationWizardOpen, setMigrationWizardOpen] = useState(false);
   const [migrationSourceVaultId, setMigrationSourceVaultId] = useState<string | undefined>(undefined);
+  const [pendingRestoreBusy, setPendingRestoreBusy] = useState(false);
+  const [pendingRestoreAdminPin, setPendingRestoreAdminPin] = useState('');
+  const [pendingRestoreError, setPendingRestoreError] = useState('');
   const [docQaOpen, setDocQaOpen] = useState(false);
   const [docQaEntryId, setDocQaEntryId] = useState<string | null>(null);
   const [docQaVaultIdOverride, setDocQaVaultIdOverride] = useState<string | null>(null);
@@ -2480,6 +2483,78 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           </Box>
         )}
       </Box>
+
+      {/* Crash-recovery banner if a previous migration downgraded YubiKey OpenPGP DEC touch */}
+      {config?.pending_migration_touch_restore && (
+        <Alert
+          severity="warning"
+          data-testid="pending-touch-restore-banner"
+          sx={{
+            borderRadius: 0,
+            py: 0.5,
+            alignItems: 'center',
+            flexShrink: 0,
+          }}
+          action={
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              {config.pending_migration_touch_restore.method === 'ykman' && (
+                <TextField
+                  size="small"
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Admin PIN"
+                  value={pendingRestoreAdminPin}
+                  onChange={(e) => setPendingRestoreAdminPin(e.target.value)}
+                  inputProps={{ 'aria-label': 'YubiKey OpenPGP Admin PIN' }}
+                  sx={{ width: 130, backgroundColor: 'rgba(255,255,255,0.6)', borderRadius: '6px' }}
+                />
+              )}
+              <Button
+                size="small"
+                color="warning"
+                variant="contained"
+                disabled={pendingRestoreBusy}
+                onClick={async () => {
+                  if (!window.vault?.restoreMigrationYubiKeyTouch) return;
+                  setPendingRestoreBusy(true);
+                  setPendingRestoreError('');
+                  try {
+                    const res = await window.vault.restoreMigrationYubiKeyTouch(
+                      pendingRestoreAdminPin ? { adminPin: pendingRestoreAdminPin } : undefined
+                    );
+                    if (res.ok) {
+                      setPendingRestoreAdminPin('');
+                      setConfig((prev) =>
+                        prev ? { ...prev, pending_migration_touch_restore: null } : prev
+                      );
+                    } else {
+                      setPendingRestoreError(res.error || 'Failed to restore YubiKey touch policy.');
+                    }
+                  } catch (err: any) {
+                    setPendingRestoreError(
+                      err?.message || 'Failed to restore YubiKey touch policy.'
+                    );
+                  } finally {
+                    setPendingRestoreBusy(false);
+                  }
+                }}
+                sx={{ textTransform: 'none', borderRadius: '8px', whiteSpace: 'nowrap' }}
+              >
+                {pendingRestoreBusy ? 'Restoring…' : 'Restore YubiKey Touch (on)'}
+              </Button>
+            </Box>
+          }
+        >
+          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+            A previous migration temporarily lowered your YubiKey OpenPGP decrypt touch policy from <code>on</code>. Restore it now to re-enable touch protection.
+          </Typography>
+          {pendingRestoreError && (
+            <Typography variant="caption" color="error" sx={{ display: 'block' }}>
+              {pendingRestoreError}
+            </Typography>
+          )}
+        </Alert>
+      )}
 
       {/* Rest of the Dashboard layout */}
       <Box className="window-content" sx={{ display: 'flex', flex: 1, overflow: 'hidden', backgroundColor: 'var(--color-surface-variant)' }}>

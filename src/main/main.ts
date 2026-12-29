@@ -298,6 +298,11 @@ import {
   type MigrationIdentityCheckInput,
 } from './core/migrationWizard';
 import {
+  createEphemeralGpgBackupEnv,
+  setMigrationDecTouchPolicy,
+  type EphemeralGpgBackupEnv,
+} from './core/migrationTouchManager';
+import {
   buildGpgCliSuggestions,
   parseGpgKeyInspections,
 } from './core/identityInventory';
@@ -4617,9 +4622,12 @@ function setupIpcHandlers() {
     }
 
     await refreshProcessPath();
-    const [ageInfo, plugins] = await Promise.all([
+    const [ageInfo, plugins, sourceYubiKeyPolicies] = await Promise.all([
       sharedAgeCryptoProvider.detectBinary(true).catch(() => ({ available: false, supportsPQ: false } as const)),
       detectAgePlugins().catch(() => [] as AgePluginInfo[]),
+      source.kind === 'gopass'
+        ? probeYubiKeyTouchPolicies().catch(() => null)
+        : Promise.resolve(null),
     ]);
     const { check: identityCheck } = await evaluateIdentityTokenForMigration(
       req.identityFileToken,
@@ -4643,6 +4651,7 @@ function setupIpcHandlers() {
         plugins,
       },
       identityCheck,
+      ...(source.kind === 'gopass' ? { sourceYubiKeyPolicies } : {}),
     });
 
     if (invalidLines.length > 0) {
@@ -4722,7 +4731,7 @@ function setupIpcHandlers() {
     const resolvedVcs = vcsAdapter.kind;
     const identityConfig = { identityPaths: [identityFilePath] };
 
-    let stagingBackend;
+    let stagingBackend: AgeGitBackend | VoidNativeBackend;
     if (targetKind === 'age-git') {
       const recipientsPath = path.join(stagingPath, AGE_RECIPIENTS_FILENAME);
       const ageProvider = createVaultAgeProvider(identityConfig, {
@@ -4736,6 +4745,7 @@ function setupIpcHandlers() {
         vcsAdapter,
         fallbackVcsAdapter: new GitSyncAdapter(),
         preferredVcs: resolvedVcs,
+        autoCommit: false,
       });
       await ageBackend.init({ preferredVcs: resolvedVcs });
       stagingBackend = ageBackend;
@@ -4748,6 +4758,7 @@ function setupIpcHandlers() {
         vcsAdapter,
         fallbackVcsAdapter: new GitSyncAdapter(),
         preferredVcs: resolvedVcs,
+        autoCommit: false,
         cryptoSuite: DEFAULT_CRYPTO_SUITE,
         loadTrustedPolicies: () => loadTrustedPoliciesForVault(targetVaultId),
         saveTrustedPolicies: (policies) => saveTrustedPoliciesForVault(targetVaultId, policies),
@@ -4759,23 +4770,113 @@ function setupIpcHandlers() {
     const controller = new AbortController();
     activeMigrationController = controller;
 
+    const emitMigrationProgress = (progress: MigrationProgress) => {
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send('vault:migration-progress', progress);
+      }
+    };
+
+    const usedStrategy = req.touchStrategy || 'direct';
+    const adminPin = typeof req.yubikeyAdminPin === 'string' ? req.yubikeyAdminPin : '';
+    let touchPolicyChanged = false;
+    let touchPolicyRestored = false;
+    let touchRestoreError: string | undefined;
+    let ephemeralGpgEnv: EphemeralGpgBackupEnv | null = null;
+    let effectiveSource = source;
+    const prevTouchControllerPolicy = hardwareTouchController.getPolicy();
+
     try {
-      const result = await runVaultMigration({
-        source,
+      // Optional migration acceleration: temporary auto-cache OR isolated offline backup key
+      if (source.kind === 'gopass' && usedStrategy === 'auto-cache') {
+        const currentPolicies = await probeYubiKeyTouchPolicies().catch(() => null);
+        if (currentPolicies?.detected && currentPolicies.dec === 'on') {
+          const targetPolicy = adminPin.length > 0 ? 'cached' : 'off';
+          const expectedMethod = adminPin.length > 0 ? 'ykman' : 'scdaemon';
+          currentConfig = {
+            ...currentConfig,
+            pending_migration_touch_restore: {
+              slot: 'dec',
+              previousPolicy: 'on',
+              downgradedAt: Date.now(),
+              method: expectedMethod,
+            },
+          };
+          saveConfig(currentConfig);
+          broadcastConfigChanged();
+
+          const toggleRes = await setMigrationDecTouchPolicy(targetPolicy, { adminPin });
+          if (!toggleRes.ok) {
+            currentConfig = { ...currentConfig, pending_migration_touch_restore: null };
+            saveConfig(currentConfig);
+            broadcastConfigChanged();
+            throw new Error(toggleRes.error || 'Failed to temporarily adjust YubiKey touch policy.');
+          }
+          touchPolicyChanged = true;
+          currentConfig = {
+            ...currentConfig,
+            pending_migration_touch_restore: {
+              slot: 'dec',
+              previousPolicy: 'on',
+              downgradedAt: currentConfig.pending_migration_touch_restore?.downgradedAt || Date.now(),
+              method: toggleRes.method,
+            },
+          };
+          saveConfig(currentConfig);
+          broadcastConfigChanged();
+          hardwareTouchController.setPolicy(toggleRes.appliedPolicy);
+        }
+      } else if (source.kind === 'gopass' && usedStrategy === 'backup-key') {
+        if (!req.backupGpgKeyToken || typeof req.backupGpgKeyToken !== 'string' || !req.backupGpgKeyToken.trim()) {
+          throw new Error('An offline GPG backup key file must be selected for backup-key migration.');
+        }
+        const backupKeyPath = fileTokenStore.resolvePath(req.backupGpgKeyToken);
+        const sourceCfg = getEffectiveVaultConfigs(currentConfig).find((vc) => vc.id === req.sourceVaultId);
+        const storePrefix =
+          sourceCfg?.legacyStoreAlias &&
+          sourceCfg.legacyStoreAlias !== 'root' &&
+          sourceCfg.legacyStoreAlias !== 'all'
+            ? sourceCfg.legacyStoreAlias
+            : undefined;
+        ephemeralGpgEnv = await createEphemeralGpgBackupEnv(backupKeyPath, {
+          pinentryProgram:
+            currentConfig.pinentry?.enabled && currentConfig.pinentry?.binary_path
+              ? currentConfig.pinentry.binary_path
+              : undefined,
+        });
+        effectiveSource = new GopassBackend({
+          id: source.id,
+          storePath: sourceDesc?.path || sourceCfg?.path || undefined,
+          storePrefix,
+          envOverrides: { GNUPGHOME: ephemeralGpgEnv.gnupgHome },
+        });
+        hardwareTouchController.setPolicy('off');
+      }
+
+      const rawResult = await runVaultMigration({
+        source: effectiveSource,
         target: stagingBackend,
         targetPath: stagingPath,
         recipients,
         hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
+        folderPrefixes: req.folderPrefixes,
         signal: controller.signal,
         ctx: { caller: 'migration-wizard', userInitiated: true },
-        onProgress: (progress: MigrationProgress) => {
-          if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-            dashboardWindow.webContents.send('vault:migration-progress', progress);
-          }
-        },
+        onProgress: emitMigrationProgress,
       });
 
-      if (result.ok && !result.cancelled) {
+      if (rawResult.ok && !rawResult.cancelled) {
+        emitMigrationProgress({
+          total: rawResult.totalEntries,
+          completed: rawResult.migratedEntries,
+          currentPath: '',
+          failed: rawResult.errors.length,
+          binaryEntries: rawResult.binaryEntries,
+          status: 'migrating',
+          phase: 'Committing new Age PQ vault…',
+          phaseKind: 'committing',
+        });
+        await stagingBackend.commitBatch('void: migrate entries from GPG to Age PQ');
+
         // If targetPath already exists as an empty directory, remove placeholder before atomic rename.
         if (await pathExists(targetPath)) {
           const entries = await fsPromises.readdir(targetPath);
@@ -4834,15 +4935,81 @@ function setupIpcHandlers() {
         if (req.postMigrationIdentityFileToken) {
           fileTokenStore.release(req.postMigrationIdentityFileToken);
         }
+      }
 
+      // Restore YubiKey touch policy before returning so the final summary reflects exact restore state.
+      if (touchPolicyChanged) {
+        emitMigrationProgress({
+          total: rawResult.totalEntries,
+          completed: rawResult.migratedEntries,
+          currentPath: '',
+          failed: rawResult.errors.length,
+          binaryEntries: rawResult.binaryEntries,
+          status: 'migrating',
+          phase: 'Restoring YubiKey touch protection…',
+          phaseKind: 'restoring-yubikey',
+        });
+        const restoreRes = await setMigrationDecTouchPolicy('on', { adminPin });
+        const verified = await probeYubiKeyTouchPolicies().catch(() => null);
+        if (restoreRes.ok && (!verified?.detected || verified.dec === 'on' || verified.dec === 'fixed')) {
+          touchPolicyRestored = true;
+          currentConfig = { ...currentConfig, pending_migration_touch_restore: null };
+          saveConfig(currentConfig);
+          broadcastConfigChanged();
+          hardwareTouchController.setPolicy('on');
+        } else {
+          touchPolicyRestored = false;
+          touchRestoreError =
+            restoreRes.error ||
+            (verified?.detected
+              ? `Expected YubiKey touch policy "on", but detected "${verified.dec}".`
+              : 'Could not verify YubiKey touch policy was restored to "on".');
+        }
+        touchPolicyChanged = false;
+      }
+
+      const finalResult = {
+        ...rawResult,
+        usedStrategy,
+        ...(touchPolicyRestored || touchRestoreError
+          ? {
+              touchPolicyChanged: true,
+              touchPolicyRestored,
+              ...(touchRestoreError ? { touchRestoreError } : {}),
+            }
+          : {}),
+      };
+
+      if (rawResult.ok && !rawResult.cancelled) {
         return {
-          result,
+          result: finalResult,
           targetVault: findVaultDescriptor(targetVaultId),
         };
       }
-
-      return { result };
+      return { result: finalResult };
     } finally {
+      if (touchPolicyChanged) {
+        try {
+          const restoreRes = await setMigrationDecTouchPolicy('on', { adminPin });
+          const verified = await probeYubiKeyTouchPolicies().catch(() => null);
+          if (restoreRes.ok && (!verified?.detected || verified.dec === 'on' || verified.dec === 'fixed')) {
+            currentConfig = { ...currentConfig, pending_migration_touch_restore: null };
+            saveConfig(currentConfig);
+            broadcastConfigChanged();
+            hardwareTouchController.setPolicy('on');
+          }
+        } catch {
+          // Leave pending_migration_touch_restore persisted for crash recovery banner.
+        }
+      } else if (usedStrategy === 'backup-key') {
+        hardwareTouchController.setPolicy(prevTouchControllerPolicy);
+      }
+      if (ephemeralGpgEnv) {
+        await ephemeralGpgEnv.cleanup().catch(() => {});
+      }
+      if (req.backupGpgKeyToken) {
+        fileTokenStore.release(req.backupGpgKeyToken);
+      }
       if (activeMigrationController === controller) {
         activeMigrationController = null;
       }
@@ -4851,6 +5018,32 @@ function setupIpcHandlers() {
       }
     }
   });
+
+  ipcMain.handle(
+    'vault:migration-restore-yubikey-touch',
+    async (_, req?: { adminPin?: string }): Promise<{ ok: boolean; policy?: string; error?: string }> => {
+      await refreshProcessPath();
+      const adminPin = typeof req?.adminPin === 'string' ? req.adminPin : '';
+      const restoreRes = await setMigrationDecTouchPolicy('on', { adminPin });
+      const verified = await probeYubiKeyTouchPolicies().catch(() => null);
+      if (restoreRes.ok && (!verified?.detected || verified.dec === 'on' || verified.dec === 'fixed')) {
+        currentConfig = { ...currentConfig, pending_migration_touch_restore: null };
+        saveConfig(currentConfig);
+        broadcastConfigChanged();
+        hardwareTouchController.setPolicy(verified?.detected ? verified.dec : 'on');
+        return { ok: true, policy: verified?.detected ? verified.dec : 'on' };
+      }
+      return {
+        ok: false,
+        ...(verified?.detected ? { policy: verified.dec } : {}),
+        error:
+          restoreRes.error ||
+          (verified?.detected
+            ? `Expected touch policy "on", but detected "${verified.dec}".`
+            : 'Failed to verify YubiKey touch policy restore.'),
+      };
+    }
+  );
 
   ipcMain.handle('vault:migration-cancel', async (): Promise<boolean> => {
     if (activeMigrationController) {

@@ -326,6 +326,26 @@ export interface PolicyEscalationSummary {
   detectedAt: number;
 }
 
+export type MigrationTouchStrategy =
+  | 'direct'
+  | 'cached-burst'
+  | 'auto-cache'
+  | 'backup-key'
+  | 'manual-tap';
+
+export interface MigrationSourceTouchAssessment {
+  hardwareCardDetected: boolean;
+  decPolicy: 'on' | 'fixed' | 'cached' | 'cached-fixed' | 'off' | 'unknown';
+  ykmanAvailable: boolean;
+  entryCount: number;
+  estimatedTapsDirect: number;
+  estimatedTapsAccelerated: number;
+  canAutoCache: boolean;
+  isHardwareFixed: boolean;
+  recommendedStrategy: MigrationTouchStrategy;
+  summary: string;
+}
+
 export interface MigrationPreflightCheck {
   id: string;
   severity: 'pass' | 'warn' | 'fail' | 'info';
@@ -344,6 +364,8 @@ export interface MigrationPreflightSummary {
   targetPathEmpty: boolean;
   recommendFreshRepo: boolean;
   hndlExplanation: string;
+  sourceTouchAssessment?: MigrationSourceTouchAssessment;
+  sourceFolders?: string[];
   checks: MigrationPreflightCheck[];
   warnings: string[];
   blockers: string[];
@@ -358,6 +380,7 @@ export interface MigrationProgress {
   status: 'preflight' | 'migrating' | 'verifying' | 'completed' | 'cancelled' | 'failed';
   /** Fine-grained sub-stage label so large binary entries show active progress. */
   phase?: string;
+  phaseKind?: 'preparing' | 'decrypting' | 'encrypting' | 'verifying' | 'committing' | 'restoring-yubikey';
 }
 
 export interface MigrationMismatch {
@@ -385,6 +408,10 @@ export interface MigrationResult {
   sourceDigest: string;
   targetDigest: string;
   errors: MigrationEntryError[];
+  touchPolicyChanged?: boolean;
+  touchPolicyRestored?: boolean;
+  touchRestoreError?: string;
+  usedStrategy?: MigrationTouchStrategy;
 }
 
 export interface MigrationPreflightIpcRequest {
@@ -409,6 +436,13 @@ export interface MigrationRunIpcRequest {
   identityFileToken?: string;
   /** Optional hardware identity stub token (e.g. YubiKey) to bind as the active vault unlock identity after parity passes. */
   postMigrationIdentityFileToken?: string;
+  touchStrategy?: MigrationTouchStrategy;
+  /** OpenPGP Admin PIN used strictly in RAM for temporary `auto-cache` toggle; never persisted or logged. */
+  yubikeyAdminPin?: string;
+  /** Opaque FileTokenStore token for an offline GPG backup key imported into an isolated ephemeral GNUPGHOME. */
+  backupGpgKeyToken?: string;
+  /** Optional top-level folder prefixes to migrate incrementally. */
+  folderPrefixes?: string[];
 }
 
 export interface MigrationRunIpcResponse {

@@ -17,6 +17,8 @@ import {
   InputAdornment,
   LinearProgress,
   MenuItem,
+  Radio,
+  RadioGroup,
   Step,
   StepLabel,
   Stepper,
@@ -38,10 +40,12 @@ import TouchAppIcon from '@mui/icons-material/TouchAppOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
 import ComputerIcon from '@mui/icons-material/ComputerOutlined';
 import TerminalIcon from '@mui/icons-material/TerminalOutlined';
+import SpeedIcon from '@mui/icons-material/SpeedOutlined';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
   MigrationResult,
+  MigrationTouchStrategy,
   VaultDescriptor,
   VcsCapabilities,
   VcsKind,
@@ -181,6 +185,15 @@ export default function MigrationWizardModal({
   const [unlockTestBusy, setUnlockTestBusy] = useState(false);
   const [unlockTestResult, setUnlockTestResult] = useState<{ ok: boolean; testedPath?: string; error?: string } | null>(null);
 
+  const [touchStrategy, setTouchStrategy] = useState<MigrationTouchStrategy>('direct');
+  const [userPickedTouchStrategy, setUserPickedTouchStrategy] = useState(false);
+  const [yubikeyAdminPin, setYubikeyAdminPin] = useState('');
+  const [backupGpgKey, setBackupGpgKey] = useState<AttachedIdentityFile | null>(null);
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreAdminPin, setRestoreAdminPin] = useState('');
+  const [restoreResult, setRestoreResult] = useState<{ ok: boolean; policy?: string; error?: string } | null>(null);
+
   const releaseToken = useCallback((token: string | undefined) => {
     if (token && window.fileTokens?.release) {
       window.fileTokens.release(token).catch(() => {});
@@ -200,14 +213,20 @@ export default function MigrationWizardModal({
     if (yubiKeyIdentity?.token && !createdVault) {
       releaseToken(yubiKeyIdentity.token);
     }
+    if (backupGpgKey?.token) {
+      releaseToken(backupGpgKey.token);
+    }
     setIdentityFile(null);
     setYubiKeyIdentity(null);
+    setBackupGpgKey(null);
+    setYubikeyAdminPin('');
+    setRestoreAdminPin('');
     setProvisionActive(false);
     setProvisionEvent(null);
     setProvisionInput('');
     setProvisionCompletedSteps([]);
     onClose();
-  }, [isMigrating, provisionActive, identityFile, yubiKeyIdentity, createdVault, releaseToken, onClose]);
+  }, [isMigrating, provisionActive, identityFile, yubiKeyIdentity, backupGpgKey, createdVault, releaseToken, onClose]);
 
   const loadCapabilities = useCallback(async () => {
     if (!window.vault?.getVcsCapabilities) {
@@ -267,6 +286,14 @@ export default function MigrationWizardModal({
     setAdvancedOpen(false);
     setUnlockTestResult(null);
     setRecipientsText('');
+    setTouchStrategy('direct');
+    setUserPickedTouchStrategy(false);
+    setYubikeyAdminPin('');
+    setBackupGpgKey(null);
+    setSelectedFolders([]);
+    setRestoreBusy(false);
+    setRestoreAdminPin('');
+    setRestoreResult(null);
 
     const defaultSource =
       (initialSourceVaultId && gopassVaults.some((v) => v.id === initialSourceVaultId)
@@ -622,12 +649,15 @@ export default function MigrationWizardModal({
         ...(identityFile?.token ? { identityFileToken: identityFile.token } : {}),
       });
       setPreflight(res);
+      if (res.sourceTouchAssessment && !userPickedTouchStrategy) {
+        setTouchStrategy(res.sourceTouchAssessment.recommendedStrategy);
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to run migration pre-flight check.');
     } finally {
       setPreflightLoading(false);
     }
-  }, [sourceVaultId, targetPath, targetKind, vcs, recipientsText, backupConfirmed, identityFile]);
+  }, [sourceVaultId, targetPath, targetKind, vcs, recipientsText, backupConfirmed, identityFile, userPickedTouchStrategy]);
 
   // Automatically re-run pre-flight in Step 2 whenever key setup inputs change.
   useEffect(() => {
@@ -680,10 +710,19 @@ export default function MigrationWizardModal({
         ...(setupMode === 'yubikey' && yubiKeyIdentity?.token
           ? { postMigrationIdentityFileToken: yubiKeyIdentity.token }
           : {}),
+        ...(showSourceAccelerationCard ? { touchStrategy } : {}),
+        ...(showSourceAccelerationCard && touchStrategy === 'auto-cache' && yubikeyAdminPin
+          ? { yubikeyAdminPin }
+          : {}),
+        ...(showSourceAccelerationCard && touchStrategy === 'backup-key' && backupGpgKey?.token
+          ? { backupGpgKeyToken: backupGpgKey.token }
+          : {}),
+        ...(selectedFolders.length > 0 ? { folderPrefixes: selectedFolders } : {}),
       });
       if (response.result.ok && !response.result.cancelled) {
         setIdentityFile(null);
       }
+      setBackupGpgKey(null);
       setResult(response.result);
       setCreatedVault(response.targetVault || null);
       setStep(3);
@@ -703,7 +742,46 @@ export default function MigrationWizardModal({
       });
       setStep(3);
     } finally {
+      setYubikeyAdminPin('');
       setIsMigrating(false);
+    }
+  };
+
+  const handleAttachBackupGpgKey = async () => {
+    if (!window.fileTokens?.selectFile) {
+      setError('File picker is unavailable.');
+      return;
+    }
+    setError('');
+    try {
+      const selected = await window.fileTokens.selectFile();
+      if (!selected) return;
+      if (backupGpgKey?.token && backupGpgKey.token !== selected.token) {
+        releaseToken(backupGpgKey.token);
+      }
+      setBackupGpgKey({ token: selected.token, name: selected.name });
+      setInfoNotice(`Attached offline GPG backup key "${selected.name}" (will run in an isolated ephemeral GNUPGHOME and wipe immediately after).`);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to attach offline GPG backup key.');
+    }
+  };
+
+  const handleRestoreYubiKeyTouch = async () => {
+    if (!window.vault?.restoreMigrationYubiKeyTouch) return;
+    setRestoreBusy(true);
+    setRestoreResult(null);
+    try {
+      const res = await window.vault.restoreMigrationYubiKeyTouch(
+        restoreAdminPin ? { adminPin: restoreAdminPin } : undefined
+      );
+      setRestoreResult(res);
+      if (res.ok) {
+        setRestoreAdminPin('');
+      }
+    } catch (err: any) {
+      setRestoreResult({ ok: false, error: err?.message || 'Failed to restore YubiKey touch policy.' });
+    } finally {
+      setRestoreBusy(false);
     }
   };
 
@@ -748,8 +826,25 @@ export default function MigrationWizardModal({
   const pqSlots = (yubiKeyList?.slots || []).filter((s) => s.isPostQuantum);
   const classicalOnlySlots = (yubiKeyList?.slots || []).filter((s) => !s.isPostQuantum);
   const yubikeyStepComplete = Boolean(yubiKeyRecipient && yubiKeyIdentity);
+  const sourceTouchAssessment = preflight?.sourceTouchAssessment;
+  const showSourceAccelerationCard = Boolean(
+    sourceTouchAssessment?.hardwareCardDetected &&
+      sourceTouchAssessment.entryCount > 5 &&
+      sourceTouchAssessment.decPolicy !== 'off'
+  );
+  const accelerationSatisfied =
+    !showSourceAccelerationCard ||
+    sourceTouchAssessment?.decPolicy === 'cached' ||
+    sourceTouchAssessment?.decPolicy === 'cached-fixed' ||
+    touchStrategy === 'manual-tap' ||
+    touchStrategy === 'direct' ||
+    (touchStrategy === 'auto-cache' &&
+      (!sourceTouchAssessment?.ykmanAvailable || yubikeyAdminPin.length >= 6)) ||
+    (touchStrategy === 'backup-key' && Boolean(backupGpgKey?.token));
   const canStartMigration = Boolean(
-    preflight?.ok && (setupMode === 'software' || yubikeyStepComplete || advancedOpen)
+    preflight?.ok &&
+      (setupMode === 'software' || yubikeyStepComplete || advancedOpen) &&
+      accelerationSatisfied
   );
 
   // Reset and tick elapsed timer while migrating so large files visibly show activity.
@@ -884,7 +979,7 @@ export default function MigrationWizardModal({
               data-testid="migration-safety-explainer"
             >
               <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.45 }}>
-                <strong>100% Non-Destructive:</strong> Your existing GPG/gopass vault is <strong>never deleted or overwritten</strong> (kept read-only in Void), and your YubiKey OpenPGP setup is <strong>never touched</strong>.
+                <strong>100% Non-Destructive:</strong> Your existing GPG/gopass vault is <strong>never deleted or overwritten</strong> (kept read-only in Void), and your YubiKey OpenPGP keys are <strong>never deleted or modified</strong>.
               </Typography>
             </Alert>
 
@@ -1491,6 +1586,247 @@ export default function MigrationWizardModal({
               </Box>
             )}
 
+            {/* Source GPG YubiKey Speed-Up Card */}
+            {showSourceAccelerationCard && sourceTouchAssessment && (
+              <Box
+                data-testid="source-yubikey-acceleration-card"
+                sx={{
+                  border: '1px solid rgba(103, 80, 164, 0.35)',
+                  borderRadius: '12px',
+                  p: 1.5,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 1,
+                  backgroundColor: 'rgba(103, 80, 164, 0.04)',
+                }}
+              >
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                  <SpeedIcon fontSize="small" color="primary" />
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    Source GPG YubiKey Speed-Up
+                  </Typography>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`DEC: ${sourceTouchAssessment.decPolicy}`}
+                    sx={{ height: 20, fontSize: '0.68rem', fontFamily: 'var(--font-mono)' }}
+                  />
+                </Box>
+
+                {(sourceTouchAssessment.decPolicy === 'cached' ||
+                  sourceTouchAssessment.decPolicy === 'cached-fixed') && (
+                  <Alert severity="success" data-testid="cached-burst-ready-alert" sx={{ py: 0.25 }}>
+                    <Typography variant="caption">
+                      15-second hardware touch caching is already active on your YubiKey. Void&apos;s two-phase batch decrypts dozens to hundreds of entries per tap (~{sourceTouchAssessment.estimatedTapsAccelerated} tap{sourceTouchAssessment.estimatedTapsAccelerated === 1 ? '' : 's'} for {sourceTouchAssessment.entryCount} entries).
+                    </Typography>
+                  </Alert>
+                )}
+
+                {sourceTouchAssessment.decPolicy === 'on' && (
+                  <>
+                    <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.45 }}>
+                      {sourceTouchAssessment.entryCount} entries · ~{sourceTouchAssessment.estimatedTapsDirect} taps normally →{' '}
+                      <strong>
+                        {sourceTouchAssessment.ykmanAvailable
+                          ? `~${sourceTouchAssessment.estimatedTapsAccelerated} tap${sourceTouchAssessment.estimatedTapsAccelerated === 1 ? '' : 's'}`
+                          : '0 taps'}
+                      </strong>{' '}
+                      with Fast-Track.
+                    </Typography>
+                    <RadioGroup
+                      value={touchStrategy}
+                      onChange={(e) => {
+                        setUserPickedTouchStrategy(true);
+                        setTouchStrategy(e.target.value as MigrationTouchStrategy);
+                      }}
+                    >
+                      <FormControlLabel
+                        value="auto-cache"
+                        control={<Radio size="small" />}
+                        label={
+                          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                            Fast-Track (Recommended) — temporarily {sourceTouchAssessment.ykmanAvailable ? 'cache touch (15s)' : 'pause touch via scdaemon'} &amp; auto-restore &quot;on&quot;
+                          </Typography>
+                        }
+                      />
+                      {touchStrategy === 'auto-cache' && sourceTouchAssessment.ykmanAvailable && (
+                        <Box sx={{ pl: 3.5, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                          <TextField
+                            size="small"
+                            type="password"
+                            autoComplete="off"
+                            label="YubiKey OpenPGP Admin PIN"
+                            value={yubikeyAdminPin}
+                            onChange={(e) => setYubikeyAdminPin(e.target.value)}
+                            helperText="Used strictly in RAM to switch DEC to 15s cached mode and automatically restore it to on. Never saved or logged."
+                            inputProps={{ 'data-testid': 'yubikey-admin-pin-input' }}
+                          />
+                        </Box>
+                      )}
+                      {touchStrategy === 'auto-cache' && !sourceTouchAssessment.ykmanAvailable && (
+                        <Typography variant="caption" sx={{ pl: 3.5, pb: 0.75, color: 'var(--color-on-surface-variant)' }}>
+                          Void will pause OpenPGP touch via <code>scdaemon</code> (prompting once via Void Pinentry) and automatically restore it to <code>on</code> right after migration.
+                        </Typography>
+                      )}
+
+                      <FormControlLabel
+                        value="backup-key"
+                        control={<Radio size="small" />}
+                        label={
+                          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                            Use Offline GPG Backup Key (0 taps)
+                          </Typography>
+                        }
+                      />
+                      {touchStrategy === 'backup-key' && (
+                        <Box sx={{ pl: 3.5, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              startIcon={<UploadFileIcon fontSize="small" />}
+                              onClick={() => void handleAttachBackupGpgKey()}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                            >
+                              Attach Offline GPG Backup Key
+                            </Button>
+                            {backupGpgKey && (
+                              <Chip
+                                size="small"
+                                color="success"
+                                variant="outlined"
+                                label={backupGpgKey.name}
+                                data-testid="backup-gpg-key-chip"
+                              />
+                            )}
+                          </Box>
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                            Imported into an isolated temporary <code>GNUPGHOME</code> and wiped immediately when migration completes.
+                          </Typography>
+                        </Box>
+                      )}
+
+                      <FormControlLabel
+                        value="manual-tap"
+                        control={<Radio size="small" />}
+                        label={
+                          <Typography variant="caption">
+                            Tap manually per entry ({sourceTouchAssessment.entryCount} taps)
+                          </Typography>
+                        }
+                      />
+                    </RadioGroup>
+                  </>
+                )}
+
+                {sourceTouchAssessment.decPolicy === 'fixed' && (
+                  <>
+                    <Alert severity="warning" sx={{ py: 0.25 }}>
+                      <Typography variant="caption">
+                        Your YubiKey OpenPGP <code>DEC</code> touch policy is permanently hardware-locked to <code>fixed</code> ({sourceTouchAssessment.entryCount} taps on this card). Choose an offline backup key for 0-tap migration, or migrate incrementally folder by folder.
+                      </Typography>
+                    </Alert>
+                    <RadioGroup
+                      value={touchStrategy}
+                      onChange={(e) => {
+                        setUserPickedTouchStrategy(true);
+                        setTouchStrategy(e.target.value as MigrationTouchStrategy);
+                      }}
+                    >
+                      <FormControlLabel
+                        value="backup-key"
+                        control={<Radio size="small" />}
+                        label={
+                          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                            Use Offline GPG Backup Key (0 taps — Recommended)
+                          </Typography>
+                        }
+                      />
+                      {touchStrategy === 'backup-key' && (
+                        <Box sx={{ pl: 3.5, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              startIcon={<UploadFileIcon fontSize="small" />}
+                              onClick={() => void handleAttachBackupGpgKey()}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                            >
+                              Attach Offline GPG Backup Key
+                            </Button>
+                            {backupGpgKey && (
+                              <Chip
+                                size="small"
+                                color="success"
+                                variant="outlined"
+                                label={backupGpgKey.name}
+                                data-testid="backup-gpg-key-chip"
+                              />
+                            )}
+                          </Box>
+                          <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                            Imported into an isolated temporary <code>GNUPGHOME</code> and wiped immediately when migration completes.
+                          </Typography>
+                        </Box>
+                      )}
+
+                      <FormControlLabel
+                        value="manual-tap"
+                        control={<Radio size="small" />}
+                        label={
+                          <Typography variant="caption">
+                            Incremental Folder Batch / Manual Tap
+                          </Typography>
+                        }
+                      />
+                    </RadioGroup>
+                  </>
+                )}
+
+                {touchStrategy === 'manual-tap' &&
+                  preflight?.sourceFolders &&
+                  preflight.sourceFolders.length > 1 && (
+                    <Box
+                      data-testid="folder-batch-selector"
+                      sx={{
+                        pl: 3.5,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 0.25,
+                      }}
+                    >
+                      <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                        Optional: Select folders for this batch (leave unchecked for all)
+                      </Typography>
+                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                        {preflight.sourceFolders.map((folder) => {
+                          const checked = selectedFolders.includes(folder);
+                          return (
+                            <FormControlLabel
+                              key={folder}
+                              control={
+                                <Checkbox
+                                  size="small"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    setSelectedFolders((prev) =>
+                                      e.target.checked
+                                        ? [...prev, folder]
+                                        : prev.filter((f) => f !== folder)
+                                    );
+                                  }}
+                                />
+                              }
+                              label={<Typography variant="caption">{folder}</Typography>}
+                            />
+                          );
+                        })}
+                      </Box>
+                    </Box>
+                  )}
+              </Box>
+            )}
+
             {/* Automatic Pre-flight Status */}
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -1527,7 +1863,11 @@ export default function MigrationWizardModal({
                 sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}
               >
                 {preflight.checks
-                  .filter((c) => c.severity !== 'pass')
+                  .filter(
+                    (c) =>
+                      c.severity !== 'pass' &&
+                      !(showSourceAccelerationCard && c.id === 'source-yubikey-touch')
+                  )
                   .map((check) => {
                     const toolId = check.actionToolId as InstallableToolId | undefined;
                     const fallbackUrl =
@@ -1541,7 +1881,13 @@ export default function MigrationWizardModal({
                     return (
                       <Alert
                         key={check.id}
-                        severity={check.severity === 'fail' ? 'error' : 'warning'}
+                        severity={
+                          check.severity === 'fail'
+                            ? 'error'
+                            : check.severity === 'info'
+                              ? 'info'
+                              : 'warning'
+                        }
                         action={
                           check.severity === 'fail' && toolId ? (
                             <Button
@@ -1641,11 +1987,34 @@ export default function MigrationWizardModal({
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <CircularProgress size={16} />
               <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                {progress?.status === 'verifying'
-                  ? 'Verifying SHA-256 content parity...'
-                  : 'Migrating and re-encrypting entries strictly in RAM...'}
+                {progress?.phaseKind === 'decrypting'
+                  ? 'Phase 1 of 2: Decrypting entries from GPG (fast batch)…'
+                  : progress?.phaseKind === 'encrypting' ||
+                      progress?.phaseKind === 'verifying' ||
+                      progress?.status === 'verifying'
+                    ? 'Phase 2 of 2: Re-encrypting to Age PQ & verifying SHA-256 parity (0 YubiKey taps)…'
+                    : progress?.phaseKind === 'committing'
+                      ? 'Committing new Age PQ vault…'
+                      : progress?.phaseKind === 'restoring-yubikey'
+                        ? 'Restoring YubiKey OpenPGP touch protection to "on"…'
+                        : 'Migrating and re-encrypting entries strictly in RAM...'}
               </Typography>
             </Box>
+            {progress?.phaseKind === 'decrypting' &&
+              (touchStrategy === 'cached-burst' ||
+                touchStrategy === 'manual-tap' ||
+                (touchStrategy === 'auto-cache' && sourceTouchAssessment?.ykmanAvailable)) && (
+                <Alert
+                  severity="info"
+                  icon={<TouchAppIcon fontSize="small" />}
+                  data-testid="migration-tap-hint"
+                  sx={{ py: 0.25 }}
+                >
+                  <Typography variant="caption">
+                    Tap your YubiKey whenever it blinks…
+                  </Typography>
+                </Alert>
+              )}
             <LinearProgress variant="determinate" value={pct} sx={{ borderRadius: 4, height: 8 }} />
             <Box sx={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
               <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
@@ -1703,6 +2072,56 @@ export default function MigrationWizardModal({
             ) : (
               <Alert severity="error">
                 Migration completed with {result.errors.length} error(s) and {result.mismatches.length} mismatch(es). Your original GPG vault remains untouched.
+              </Alert>
+            )}
+
+            {result.touchPolicyChanged && (result.touchPolicyRestored || restoreResult?.ok) && (
+              <Alert
+                severity="success"
+                icon={<VerifiedUserIcon fontSize="small" />}
+                data-testid="yubikey-touch-restored-badge"
+              >
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                  YubiKey OpenPGP touch policy restored to <code>on</code>.
+                </Typography>
+              </Alert>
+            )}
+
+            {result.touchPolicyChanged && !result.touchPolicyRestored && !restoreResult?.ok && (
+              <Alert
+                severity="error"
+                data-testid="yubikey-touch-restore-failed"
+                sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}
+              >
+                <Typography variant="caption" sx={{ display: 'block', fontWeight: 600 }}>
+                  Action required: YubiKey OpenPGP touch policy could not be automatically restored to <code>on</code>.
+                </Typography>
+                {(restoreResult?.error || result.touchRestoreError) && (
+                  <Typography variant="caption" sx={{ display: 'block' }}>
+                    {restoreResult?.error || result.touchRestoreError}
+                  </Typography>
+                )}
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mt: 0.75 }}>
+                  <TextField
+                    size="small"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Admin PIN (optional if using Pinentry)"
+                    value={restoreAdminPin}
+                    onChange={(e) => setRestoreAdminPin(e.target.value)}
+                    sx={{ minWidth: 220 }}
+                  />
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="error"
+                    disabled={restoreBusy}
+                    onClick={() => void handleRestoreYubiKeyTouch()}
+                    sx={{ textTransform: 'none', borderRadius: '8px' }}
+                  >
+                    {restoreBusy ? 'Restoring…' : 'Restore YubiKey Touch Policy Now'}
+                  </Button>
+                </Box>
               </Alert>
             )}
 

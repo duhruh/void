@@ -467,4 +467,253 @@ describe('MigrationWizardModal', () => {
       expect(window.security?.installTool).toHaveBeenCalledWith('age');
     });
   });
+
+  it('shows Fast-Track card for decPolicy=on, enforces Admin PIN, passes auto-cache to runMigration, and shows restored badge', async () => {
+    vi.mocked(window.vault!.runMigrationPreflight!).mockResolvedValue({
+      ...passingPreflight,
+      sourceEntryCount: 120,
+      sourceFolders: ['personal', 'work'],
+      sourceTouchAssessment: {
+        hardwareCardDetected: true,
+        decPolicy: 'on',
+        ykmanAvailable: true,
+        entryCount: 120,
+        estimatedTapsDirect: 120,
+        estimatedTapsAccelerated: 4,
+        canAutoCache: true,
+        isHardwareFixed: false,
+        recommendedStrategy: 'auto-cache',
+        summary: 'Fast-Track recommended',
+      },
+    });
+    vi.mocked(window.vault!.runMigration!).mockResolvedValueOnce({
+      ...successRunResponse,
+      result: {
+        ...successRunResponse.result,
+        totalEntries: 120,
+        migratedEntries: 120,
+        touchPolicyChanged: true,
+        touchPolicyRestored: true,
+        usedStrategy: 'auto-cache',
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+
+    const card = await screen.findByTestId('source-yubikey-acceleration-card');
+    expect(card).toHaveTextContent(/120 entries/i);
+    expect(card).toHaveTextContent(/~4 taps/i);
+
+    const startBtn = screen.getByRole('button', { name: 'Start Migration' });
+    expect(startBtn).toBeDisabled();
+
+    const pinInput = screen.getByTestId('yubikey-admin-pin-input');
+    fireEvent.change(pinInput, { target: { value: '1234' } });
+    expect(startBtn).toBeDisabled();
+
+    fireEvent.change(pinInput, { target: { value: '87654321' } });
+    await waitFor(() => expect(startBtn).toBeEnabled());
+
+    fireEvent.click(startBtn);
+    await waitFor(() => {
+      expect(window.vault?.runMigration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          touchStrategy: 'auto-cache',
+          yubikeyAdminPin: '87654321',
+        })
+      );
+    });
+
+    expect(await screen.findByTestId('yubikey-touch-restored-badge')).toHaveTextContent(
+      /restored to on/i
+    );
+  });
+
+  it('shows backup-key and incremental folder batch options when decPolicy=fixed', async () => {
+    window.fileTokens = {
+      selectFile: vi.fn().mockResolvedValue({ token: 'tok-gpg-backup', name: 'offline-subkey.gpg' }),
+      readBase64: vi.fn(),
+      release: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(window.vault!.runMigrationPreflight!).mockResolvedValue({
+      ...passingPreflight,
+      sourceEntryCount: 50,
+      sourceFolders: ['finance', 'personal', 'work'],
+      sourceTouchAssessment: {
+        hardwareCardDetected: true,
+        decPolicy: 'fixed',
+        ykmanAvailable: true,
+        entryCount: 50,
+        estimatedTapsDirect: 50,
+        estimatedTapsAccelerated: 0,
+        canAutoCache: false,
+        isHardwareFixed: true,
+        recommendedStrategy: 'backup-key',
+        summary: 'DEC is hardware-locked to fixed',
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+
+    const card = await screen.findByTestId('source-yubikey-acceleration-card');
+    expect(card).toHaveTextContent(/hardware-locked/i);
+
+    const startBtn = screen.getByRole('button', { name: 'Start Migration' });
+    expect(startBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Attach Offline GPG Backup Key' }));
+    expect(await screen.findByTestId('backup-gpg-key-chip')).toHaveTextContent('offline-subkey.gpg');
+    await waitFor(() => expect(startBtn).toBeEnabled());
+
+    // Switch to manual-tap to verify folder batch selector appears
+    fireEvent.click(screen.getByLabelText(/Incremental Folder Batch/i));
+    const folderBox = await screen.findByTestId('folder-batch-selector');
+    expect(folderBox).toHaveTextContent('finance');
+    expect(folderBox).toHaveTextContent('work');
+    fireEvent.click(within(folderBox).getByLabelText('work'));
+
+    fireEvent.click(startBtn);
+    await waitFor(() => {
+      expect(window.vault?.runMigration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          touchStrategy: 'manual-tap',
+          folderPrefixes: ['work'],
+        })
+      );
+    });
+  });
+
+  it('shows cached-burst ready alert when decPolicy=cached', async () => {
+    vi.mocked(window.vault!.runMigrationPreflight!).mockResolvedValue({
+      ...passingPreflight,
+      sourceEntryCount: 60,
+      sourceTouchAssessment: {
+        hardwareCardDetected: true,
+        decPolicy: 'cached',
+        ykmanAvailable: true,
+        entryCount: 60,
+        estimatedTapsDirect: 2,
+        estimatedTapsAccelerated: 2,
+        canAutoCache: false,
+        isHardwareFixed: false,
+        recommendedStrategy: 'cached-burst',
+        summary: '15s caching active',
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+
+    expect(await screen.findByTestId('cached-burst-ready-alert')).toHaveTextContent(
+      /15-second hardware touch caching/i
+    );
+  });
+
+  it('renders 1-click Restore button on Step 4 when touch policy restore fails', async () => {
+    window.vault!.restoreMigrationYubiKeyTouch = vi
+      .fn()
+      .mockResolvedValue({ ok: true, policy: 'on' });
+    vi.mocked(window.vault!.runMigration!).mockResolvedValueOnce({
+      ...successRunResponse,
+      result: {
+        ...successRunResponse.result,
+        touchPolicyChanged: true,
+        touchPolicyRestored: false,
+        touchRestoreError: 'YubiKey unplugged before restore',
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start Migration' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+
+    const failAlert = await screen.findByTestId('yubikey-touch-restore-failed');
+    expect(failAlert).toHaveTextContent(/YubiKey unplugged before restore/i);
+
+    fireEvent.click(within(failAlert).getByRole('button', { name: 'Restore YubiKey Touch Policy Now' }));
+    await waitFor(() => {
+      expect(window.vault?.restoreMigrationYubiKeyTouch).toHaveBeenCalled();
+    });
+    expect(await screen.findByTestId('yubikey-touch-restored-badge')).toHaveTextContent(
+      /restored to on/i
+    );
+  });
 });

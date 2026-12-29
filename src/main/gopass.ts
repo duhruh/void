@@ -25,11 +25,20 @@ export function getGopassPath(): string {
 /**
  * Execute gopass process and return output
  */
-export function executeGopass(args: string[], stdinData?: string): Promise<string> {
+export function executeGopass(
+  args: string[],
+  stdinData?: string,
+  envOverrides?: Record<string, string>
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const processPath = getGopassPath();
-    // Force non-interactive by setting env variables
-    const env = { ...process.env, GOPASS_NO_COLOR: 'true', GOPASS_NON_INTERACTIVE: 'true' };
+    // Force non-interactive by setting env variables; never mutate global process.env.
+    const env = {
+      ...process.env,
+      ...(envOverrides || {}),
+      GOPASS_NO_COLOR: 'true',
+      GOPASS_NON_INTERACTIVE: 'true',
+    };
     const child = spawn(processPath, args, { env });
 
     let stdout = '';
@@ -65,9 +74,9 @@ export function executeGopass(args: string[], stdinData?: string): Promise<strin
 /**
  * Lists all secrets flat
  */
-export async function listSecrets(): Promise<string[]> {
+export async function listSecrets(envOverrides?: Record<string, string>): Promise<string[]> {
   try {
-    const output = await executeGopass(['list', '--flat']);
+    const output = await executeGopass(['list', '--flat'], undefined, envOverrides);
     return output
       .split(/\r?\n/)
       .map(line => line.trim())
@@ -173,10 +182,13 @@ export function parseSecret(rawOutput: string): SecretData {
 /**
  * Retrieves a single secret
  */
-export async function showSecret(secretPath: string): Promise<SecretData> {
+export async function showSecret(
+  secretPath: string,
+  envOverrides?: Record<string, string>
+): Promise<SecretData> {
   try {
     // Use --unsafe/--force to get actual password content without prompting
-    const output = await executeGopass(['show', '--unsafe', '--noparsing', secretPath]);
+    const output = await executeGopass(['show', '--unsafe', '--noparsing', secretPath], undefined, envOverrides);
     return parseSecret(output);
   } catch (err: any) {
     const errMsg = err.message || '';
@@ -400,10 +412,19 @@ export interface MountInfo {
 /**
  * Execute gopass process and return raw stdout buffer
  */
-export function executeGopassBinary(args: string[], stdinData?: string | Buffer): Promise<Buffer> {
+export function executeGopassBinary(
+  args: string[],
+  stdinData?: string | Buffer,
+  envOverrides?: Record<string, string>
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const processPath = getGopassPath();
-    const env = { ...process.env, GOPASS_NO_COLOR: 'true', GOPASS_NON_INTERACTIVE: 'true' };
+    const env = {
+      ...process.env,
+      ...(envOverrides || {}),
+      GOPASS_NO_COLOR: 'true',
+      GOPASS_NON_INTERACTIVE: 'true',
+    };
     const child = spawn(processPath, args, {
       env,
       stdio: stdinData !== undefined ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],

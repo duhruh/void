@@ -485,6 +485,12 @@ contextBridge.exposeInMainWorld('vault', {
   runMigration: (req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse> =>
     ipcRenderer.invoke('vault:migration-run', req),
   cancelMigration: (): Promise<boolean> => ipcRenderer.invoke('vault:migration-cancel'),
+  restoreMigrationYubiKeyTouch: (req?: {
+    adminPin?: string;
+  }): Promise<{ ok: boolean; policy?: string; error?: string }> =>
+    req !== undefined
+      ? ipcRenderer.invoke('vault:migration-restore-yubikey-touch', req)
+      : ipcRenderer.invoke('vault:migration-restore-yubikey-touch'),
   onMigrationProgress: (callback: (progress: MigrationProgress) => void) => {
     const listener = (_event: any, progress: MigrationProgress) => callback(progress);
     ipcRenderer.on('vault:migration-progress', listener);
