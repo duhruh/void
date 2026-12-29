@@ -308,6 +308,13 @@ import {
   type MigrationIdentityCheckInput,
 } from './core/migrationWizard';
 import {
+  VAULT_README_FILENAME,
+  detectNestedProjectContext,
+  generateVaultReadme,
+  inspectVaultReadme,
+  writeVaultReadme,
+} from './core/vaultReadme';
+import {
   createEphemeralGpgBackupEnv,
   setMigrationDecTouchPolicy,
   type EphemeralGpgBackupEnv,
@@ -343,6 +350,7 @@ import type {
   MigrationSessionIpcRequest,
   MigrationTouchStrategy,
   MountVaultOptions,
+  PreviewVaultReadmeOptions,
   RecipientInfo,
   ReleaseNotesInfo,
   RotateRecipientsResult,
@@ -357,10 +365,13 @@ import type {
   VaultEntry,
   VaultEntrySummary,
   VaultKind,
+  VaultReadmeStatus,
   VaultRemoteInfo,
   VaultTestUnlockResult,
   VcsCapabilities,
   VcsKind,
+  WriteVaultReadmeOptions,
+  WriteVaultReadmeResult,
   YubiKeyListResult,
   YubiKeyProvisionEvent,
   YubiKeyProvisionStartRequest,
@@ -995,6 +1006,8 @@ interface PendingMigrationSession {
   sshAuthMode?: SshAuthMode;
   sshKeyPath?: string;
   pushAfterMigration?: boolean;
+  writeReadme?: boolean;
+  overwriteReadme?: boolean;
 }
 
 let activeMigrationController: AbortController | null = null;
@@ -1018,6 +1031,27 @@ async function cleanupPendingMigrationSession(sessionId?: string): Promise<void>
 async function promoteStagedMigration(
   session: PendingMigrationSession
 ): Promise<VaultDescriptor | undefined> {
+  if (session.writeReadme) {
+    try {
+      const nested = await detectNestedProjectContext(session.targetPath);
+      const readmeContent = generateVaultReadme({
+        alias: session.targetAlias,
+        kind: session.targetKind,
+        vcs: session.resolvedVcs,
+        isNested: nested.isNested,
+        relativeSubdir: nested.relativeSubdir,
+        remoteUrl: session.remoteUrl,
+      });
+      await fsPromises.writeFile(
+        path.join(session.stagingPath, VAULT_README_FILENAME),
+        readmeContent,
+        'utf8'
+      );
+    } catch (err) {
+      console.warn(`Failed to write README.md during migration for '${session.targetVaultId}':`, err);
+    }
+  }
+
   await session.stagingBackend.commitBatch('void: migrate entries from GPG to Age PQ');
 
   // If targetPath already exists as an empty directory, remove placeholder before atomic rename.
@@ -4558,6 +4592,12 @@ function setupIpcHandlers() {
     const vc = getEffectiveVaultConfigs(currentConfig).find((v) => v.id === vaultId);
     const sshAuthMode: SshAuthMode = vc?.sshAuthMode || 'void-managed';
     let remoteUrl: string | null = vc?.remoteUrl || null;
+    let readmeMeta: {
+      readmeExists?: boolean;
+      readmeIsVoidManaged?: boolean;
+      isNested?: boolean;
+      relativeSubdir?: string;
+    } = {};
     try {
       const repoPath = await resolveVaultRepoPath(desc);
       const adapter =
@@ -4573,6 +4613,20 @@ function setupIpcHandlers() {
         remoteUrl = detected;
         detectedRemoteCache.set(vaultId, detected);
       }
+      const readmeStatus = await inspectVaultReadme(repoPath, {
+        alias: desc.alias,
+        kind: desc.kind,
+        vcs: desc.vcs,
+        remoteUrl,
+      }).catch(() => null);
+      if (readmeStatus) {
+        readmeMeta = {
+          readmeExists: readmeStatus.exists,
+          readmeIsVoidManaged: readmeStatus.isVoidManaged,
+          isNested: readmeStatus.isNested,
+          ...(readmeStatus.relativeSubdir ? { relativeSubdir: readmeStatus.relativeSubdir } : {}),
+        };
+      }
     } catch {
       // Fall back to config value when repo path cannot be probed
     }
@@ -4583,8 +4637,112 @@ function setupIpcHandlers() {
       ...(vc?.sshKeyPath ? { sshKeyPath: vc.sshKeyPath } : {}),
       ...(desc.vcs ? { vcs: desc.vcs } : {}),
       githubRepo: remoteUrl ? parseGitHubRemote(remoteUrl) : null,
+      ...readmeMeta,
     };
   });
+
+  ipcMain.handle('vault:readme-status', async (_, vaultId: string): Promise<VaultReadmeStatus> => {
+    assertNonEmptyString(vaultId, 'vaultId');
+    const desc = findVaultDescriptor(vaultId);
+    if (!desc) {
+      throw new Error(`Vault not found: ${vaultId}`);
+    }
+    const repoPath = await resolveVaultRepoPath(desc);
+    return inspectVaultReadme(repoPath, {
+      alias: desc.alias,
+      kind: desc.kind,
+      vcs: desc.vcs,
+      remoteUrl: desc.remoteUrl,
+    });
+  });
+
+  ipcMain.handle(
+    'vault:readme-preview',
+    async (_, options: PreviewVaultReadmeOptions): Promise<VaultReadmeStatus> => {
+      const alias = (options?.alias || '').trim() || 'vault';
+      const kind: VaultKind =
+        options?.kind === 'age-git' || options?.kind === 'gopass' ? options.kind : 'void-native';
+      const vcs = options?.vcs;
+      const remoteUrl = options?.remoteUrl || null;
+      const rawPath = (options?.path || '').trim();
+
+      if (rawPath) {
+        const resolved = path.resolve(rawPath);
+        const normalized = normalizeDirectoryPath(resolved);
+        const configuredPaths = [
+          ...(currentConfig?.vaults ?? []).map((v) => v.path),
+          ...vaultRegistry.listVaults().map((v) => v.path || ''),
+        ].filter(Boolean);
+        const isApproved =
+          !isSystemRootOrForbiddenPath(resolved) &&
+          (approvedVaultDirectories.has(normalized) ||
+            configuredPaths.some((p) => normalizeDirectoryPath(p) === normalized));
+        if (isApproved) {
+          return inspectVaultReadme(resolved, { alias, kind, vcs, remoteUrl }).catch(() => ({
+            exists: false,
+            isVoidManaged: false,
+            isNested: false,
+            previewMarkdown: generateVaultReadme({ alias, kind, vcs, remoteUrl }),
+          }));
+        }
+      }
+
+      return {
+        exists: false,
+        isVoidManaged: false,
+        isNested: false,
+        previewMarkdown: generateVaultReadme({ alias, kind, vcs, remoteUrl }),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'vault:write-readme',
+    async (_, options: WriteVaultReadmeOptions): Promise<WriteVaultReadmeResult> => {
+      assertNonEmptyString(options?.vaultId, 'vaultId');
+      const desc = findVaultDescriptor(options.vaultId);
+      if (!desc) {
+        throw new Error(`Vault not found: ${options.vaultId}`);
+      }
+      if (desc.readOnly) {
+        throw new PolicyViolationError(`Vault '${desc.alias}' is mounted read-only.`);
+      }
+      const vc = getEffectiveVaultConfigs(currentConfig).find((v) => v.id === desc.id);
+      const repoPath = await resolveVaultRepoPath(desc);
+      const adapter =
+        desc.kind === 'gopass'
+          ? new GitSyncAdapter(undefined, getVaultSshKeyPath(vc) ? { sshKeyPath: getVaultSshKeyPath(vc) } : undefined)
+          : await createVcsSyncAdapter({
+              repoPath,
+              preferredVcs: desc.vcs,
+              sshKeyPath: getVaultSshKeyPath(vc),
+            });
+
+      const result = await writeVaultReadme({
+        repoPath,
+        alias: desc.alias,
+        kind: desc.kind,
+        vcs: desc.vcs,
+        remoteUrl: desc.remoteUrl,
+        overwrite: Boolean(options.overwrite),
+        commit: options.commit !== false,
+        vcsAdapter: adapter,
+      });
+
+      if (options.syncAfter && result.written) {
+        try {
+          await vaultRegistry.sync(desc.id);
+        } catch (err: any) {
+          return {
+            ...result,
+            syncError: err?.message || 'Sync failed after writing README.md.',
+          };
+        }
+      }
+
+      return result;
+    }
+  );
 
   ipcMain.handle('vault:set-remote', async (_, options: SetVaultRemoteOptions): Promise<SetVaultRemoteResult> => {
     assertNonEmptyString(options?.vaultId, 'vaultId');
@@ -4633,6 +4791,26 @@ function setupIpcHandlers() {
       );
     }
 
+    let readmeWritten: boolean | undefined;
+    let readmeSkippedExisting: boolean | undefined;
+    if (cleanUrl && options.writeReadme) {
+      if (desc.readOnly) {
+        throw new PolicyViolationError(`Vault '${desc.alias}' is mounted read-only.`);
+      }
+      const readmeRes = await writeVaultReadme({
+        repoPath,
+        alias: desc.alias,
+        kind: desc.kind,
+        vcs: desc.vcs,
+        remoteUrl: cleanUrl,
+        overwrite: Boolean(options.overwriteReadme),
+        commit: true,
+        vcsAdapter: adapter,
+      });
+      readmeWritten = readmeRes.written;
+      readmeSkippedExisting = readmeRes.skippedExisting;
+    }
+
     let pushed = false;
     let syncError: string | undefined;
     if (cleanUrl && options.pushNow) {
@@ -4645,6 +4823,13 @@ function setupIpcHandlers() {
     }
 
     const updatedVault = findVaultDescriptor(options.vaultId)!;
+    const readmeMeta = await inspectVaultReadme(repoPath, {
+      alias: updatedVault.alias,
+      kind: updatedVault.kind,
+      vcs: updatedVault.vcs,
+      remoteUrl: cleanUrl,
+    }).catch(() => null);
+
     return {
       vault: updatedVault,
       remote: {
@@ -4654,9 +4839,19 @@ function setupIpcHandlers() {
         ...(sshKeyPath ? { sshKeyPath } : {}),
         ...(updatedVault.vcs ? { vcs: updatedVault.vcs } : {}),
         githubRepo: cleanUrl ? parseGitHubRemote(cleanUrl) : null,
+        ...(readmeMeta
+          ? {
+              readmeExists: readmeMeta.exists,
+              readmeIsVoidManaged: readmeMeta.isVoidManaged,
+              isNested: readmeMeta.isNested,
+              ...(readmeMeta.relativeSubdir ? { relativeSubdir: readmeMeta.relativeSubdir } : {}),
+            }
+          : {}),
       },
       ...(options.pushNow ? { pushed } : {}),
       ...(syncError ? { syncError } : {}),
+      ...(readmeWritten !== undefined ? { readmeWritten } : {}),
+      ...(readmeSkippedExisting !== undefined ? { readmeSkippedExisting } : {}),
     };
   });
 
@@ -4889,6 +5084,31 @@ function setupIpcHandlers() {
       sshAuthMode,
     });
     persistVaultConfigs([...existingConfigs, newConfig]);
+
+    if (options.writeReadme) {
+      try {
+        const readmeAdapter =
+          kind === 'gopass'
+            ? new GitSyncAdapter(undefined, vcsOpts)
+            : await createVcsSyncAdapter({
+                repoPath: targetPath,
+                preferredVcs: resolvedVcs,
+                sshKeyPath,
+              });
+        await writeVaultReadme({
+          repoPath: targetPath,
+          alias,
+          kind,
+          vcs: resolvedVcs,
+          remoteUrl: cleanRemoteUrl,
+          overwrite: Boolean(options.overwriteReadme),
+          commit: true,
+          vcsAdapter: readmeAdapter,
+        });
+      } catch (err) {
+        console.warn(`Failed to write README.md after creating vault '${vaultId}':`, err);
+      }
+    }
 
     if (cleanRemoteUrl && options.pushOnCreate) {
       await vaultRegistry.sync(vaultId).catch((err) => {
@@ -5733,6 +5953,8 @@ function setupIpcHandlers() {
         ...(req.sshAuthMode ? { sshAuthMode: req.sshAuthMode } : {}),
         ...(req.sshKeyPath?.trim() ? { sshKeyPath: req.sshKeyPath.trim() } : {}),
         ...(req.pushAfterMigration ? { pushAfterMigration: true } : {}),
+        ...(req.writeReadme ? { writeReadme: true } : {}),
+        ...(req.overwriteReadme ? { overwriteReadme: true } : {}),
       };
 
       let targetVault: VaultDescriptor | undefined;

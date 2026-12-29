@@ -236,6 +236,8 @@ describe('MigrationWizardModal', () => {
         expect.objectContaining({
           identityFileToken: 'tok-usb1',
           postMigrationIdentityFileToken: 'tok-yk-stub',
+          writeReadme: true,
+          overwriteReadme: true,
         })
       );
     });
@@ -253,6 +255,80 @@ describe('MigrationWizardModal', () => {
     await waitFor(() => {
       expect(window.vault?.setDefaultVault).toHaveBeenCalledWith('root-pq');
       expect(onComplete).toHaveBeenCalledWith('root-pq', true);
+    });
+  });
+
+  it('shows post-migration README action card in Step 3 and invokes writeReadme', async () => {
+    const getReadmeStatus = vi.fn().mockResolvedValue({
+      exists: false,
+      isVoidManaged: false,
+      isNested: false,
+      previewMarkdown: '# root-pq — Void Encrypted Vault',
+    });
+    const writeReadme = vi.fn().mockResolvedValue({
+      ok: true,
+      written: true,
+      existedBefore: false,
+      overwrote: false,
+      skippedExisting: false,
+      committed: true,
+      isNested: false,
+    });
+    Object.assign(window.vault!, {
+      getReadmeStatus,
+      writeReadme,
+      runMigrationPreflight: vi.fn().mockResolvedValue(passingPreflight),
+      runMigration: vi.fn().mockResolvedValue(successRunResponse),
+      generateAgePqKey: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          kind: 'primary',
+          recipient: 'age1pq1primary0000000000000000000000000000000000000000000',
+          fileName: 'primary.agekey',
+          fileToken: 'tok-p',
+        }),
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    // Opt out of README on Step 0 so we can write it post-migration on Step 3
+    fireEvent.click(screen.getByTestId('migration-setup-readme-checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate Primary PQ Key' }));
+    await screen.findByTestId('attached-identity-chip');
+    expect(await screen.findByTestId('preflight-status-badge')).toHaveTextContent('Ready to Migrate');
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+
+    await waitFor(() => {
+      expect(window.vault?.runMigration).toHaveBeenCalledTimes(1);
+    });
+    const callArg = vi.mocked(window.vault!.runMigration!).mock.calls[0][0];
+    expect(callArg.writeReadme).toBeUndefined();
+    expect(callArg.overwriteReadme).toBeUndefined();
+
+    const writeBtn = await screen.findByTestId('migration-finish-readme-write-btn');
+    fireEvent.click(writeBtn);
+
+    await waitFor(() => {
+      expect(writeReadme).toHaveBeenCalledWith({
+        vaultId: 'root-pq',
+        overwrite: false,
+        commit: true,
+        syncAfter: false,
+      });
     });
   });
 

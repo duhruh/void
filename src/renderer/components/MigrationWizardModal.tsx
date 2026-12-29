@@ -45,6 +45,7 @@ import CloudSyncIcon from '@mui/icons-material/CloudSyncOutlined';
 import { useTheme } from '@mui/material/styles';
 import { VoidSingularity } from './motion';
 import RemoteRepoSetupPanel from './RemoteRepoSetupPanel';
+import VaultReadmeOptionCard from './VaultReadmeOptionCard';
 import type {
   MigrationPreflightSummary,
   MigrationProgress,
@@ -53,6 +54,7 @@ import type {
   SshAuthMode,
   SshKeyInfo,
   VaultDescriptor,
+  VaultReadmeStatus,
   VcsCapabilities,
   VcsKind,
   YubiKeyAgeSlotInfo,
@@ -246,6 +248,15 @@ export default function MigrationWizardModal({
   const [pushAfterMigration, setPushAfterMigration] = useState(true);
   const [remoteSaveBusy, setRemoteSaveBusy] = useState(false);
   const [remoteSaveMsg, setRemoteSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [writeReadmeOnMigration, setWriteReadmeOnMigration] = useState(true);
+  const [setupReadmePreview, setSetupReadmePreview] = useState<VaultReadmeStatus | null>(null);
+  const [finishReadmeStatus, setFinishReadmeStatus] = useState<VaultReadmeStatus | null>(null);
+  const [finishReadmeBusy, setFinishReadmeBusy] = useState(false);
+  const [finishReadmeMsg, setFinishReadmeMsg] = useState<{
+    severity: 'success' | 'warning' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+  const [writeReadmeWithRemote, setWriteReadmeWithRemote] = useState(false);
 
   const releaseToken = useCallback((token: string | undefined) => {
     if (token && window.fileTokens?.release) {
@@ -286,6 +297,12 @@ export default function MigrationWizardModal({
     setPushAfterMigration(true);
     setRemoteSaveBusy(false);
     setRemoteSaveMsg(null);
+    setWriteReadmeOnMigration(true);
+    setSetupReadmePreview(null);
+    setFinishReadmeStatus(null);
+    setFinishReadmeBusy(false);
+    setFinishReadmeMsg(null);
+    setWriteReadmeWithRemote(false);
     setProvisionActive(false);
     setProvisionEvent(null);
     setProvisionInput('');
@@ -368,6 +385,12 @@ export default function MigrationWizardModal({
     setPushAfterMigration(true);
     setRemoteSaveBusy(false);
     setRemoteSaveMsg(null);
+    setWriteReadmeOnMigration(true);
+    setSetupReadmePreview(null);
+    setFinishReadmeStatus(null);
+    setFinishReadmeBusy(false);
+    setFinishReadmeMsg(null);
+    setWriteReadmeWithRemote(false);
 
     const defaultSource =
       (initialSourceVaultId && gopassVaults.some((v) => v.id === initialSourceVaultId)
@@ -408,6 +431,24 @@ export default function MigrationWizardModal({
       void scanYubiKey();
     }
   }, [open, step, setupMode, scanYubiKey]);
+
+  useEffect(() => {
+    if (!open || step !== 3 || !createdVault || !window.vault?.getReadmeStatus) {
+      return;
+    }
+    let cancelled = false;
+    window.vault
+      .getReadmeStatus(createdVault.id)
+      .then((status) => {
+        if (cancelled) return;
+        setFinishReadmeStatus(status);
+        setWriteReadmeWithRemote(!status.exists);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, step, createdVault?.id]);
 
   useEffect(() => {
     if (!open || !window.vault?.onYubiKeyProvisionEvent) {
@@ -826,6 +867,7 @@ export default function MigrationWizardModal({
               pushAfterMigration,
             }
           : {}),
+        ...(writeReadmeOnMigration ? { writeReadme: true, overwriteReadme: true } : {}),
       });
       if (response.result.ok && !response.result.cancelled) {
         setIdentityFile(null);
@@ -1004,17 +1046,73 @@ export default function MigrationWizardModal({
           ? { sshKeyPath: sshKey.keyPath }
           : {}),
         pushNow: true,
+        ...(writeReadmeWithRemote
+          ? {
+              writeReadme: true,
+              ...(finishReadmeStatus?.exists ? { overwriteReadme: true } : {}),
+            }
+          : {}),
       });
       setCreatedVault(res.vault);
+      if (res.readmeWritten && window.vault.getReadmeStatus) {
+        window.vault
+          .getReadmeStatus(createdVault.id)
+          .then((status) => setFinishReadmeStatus(status))
+          .catch(() => {});
+      }
       if (res.syncError) {
         setRemoteSaveMsg({ ok: false, text: `Remote saved, but push failed: ${res.syncError}` });
       } else {
-        setRemoteSaveMsg({ ok: true, text: 'Remote connected and pushed successfully.' });
+        setRemoteSaveMsg({
+          ok: true,
+          text: res.readmeWritten
+            ? 'Remote connected, README.md written, and pushed successfully.'
+            : 'Remote connected and pushed successfully.',
+        });
       }
     } catch (err: any) {
       setRemoteSaveMsg({ ok: false, text: err?.message || 'Failed to connect remote repository.' });
     } finally {
       setRemoteSaveBusy(false);
+    }
+  };
+
+  const handleWriteMigrationReadmeNow = async (options: { overwrite: boolean; syncAfter: boolean }) => {
+    if (!createdVault || !window.vault?.writeReadme) return;
+    setFinishReadmeBusy(true);
+    setFinishReadmeMsg(null);
+    try {
+      const res = await window.vault.writeReadme({
+        vaultId: createdVault.id,
+        overwrite: options.overwrite,
+        commit: true,
+        syncAfter: options.syncAfter,
+      });
+      if (window.vault.getReadmeStatus) {
+        const updated = await window.vault.getReadmeStatus(createdVault.id).catch(() => null);
+        if (updated) {
+          setFinishReadmeStatus(updated);
+          setWriteReadmeWithRemote(false);
+        }
+      }
+      if (res.syncError) {
+        setFinishReadmeMsg({ severity: 'warning', text: `README.md written, but sync failed: ${res.syncError}` });
+      } else if (res.commitError) {
+        setFinishReadmeMsg({ severity: 'warning', text: `README.md written, but commit failed: ${res.commitError}` });
+      } else if (res.written) {
+        setFinishReadmeMsg({
+          severity: 'success',
+          text: options.syncAfter
+            ? `README.md ${res.overwrote ? 'overwritten' : 'written'} and synced.`
+            : `README.md ${res.overwrote ? 'overwritten' : 'written'} at vault root${res.committed ? ' and committed' : ''}.`,
+        });
+      } else if (res.skippedExisting) {
+        setFinishReadmeMsg({ severity: 'info', text: 'Existing README.md was kept unchanged.' });
+      }
+    } catch (err: any) {
+      setFinishReadmeMsg({ severity: 'error', text: err?.message || 'Failed to write README.md.' });
+    } finally {
+      setFinishReadmeBusy(false);
     }
   };
 
@@ -1440,6 +1538,33 @@ export default function MigrationWizardModal({
                 </AccordionDetails>
               </Accordion>
             )}
+
+            <VaultReadmeOptionCard
+              mode="checkbox"
+              checked={writeReadmeOnMigration}
+              onCheckedChange={setWriteReadmeOnMigration}
+              readmeExists={Boolean(setupReadmePreview?.exists)}
+              readmeIsVoidManaged={Boolean(setupReadmePreview?.isVoidManaged)}
+              isNested={Boolean(setupReadmePreview?.isNested)}
+              relativeSubdir={setupReadmePreview?.relativeSubdir}
+              previewMarkdown={setupReadmePreview?.previewMarkdown}
+              onLoadPreview={
+                window.vault?.previewReadme
+                  ? async () => {
+                      const status = await window.vault!.previewReadme!({
+                        alias: targetAlias.trim() || 'personal',
+                        kind: targetKind,
+                        vcs,
+                        path: targetPath.trim() || undefined,
+                        remoteUrl: remoteUrl.trim() || null,
+                      });
+                      setSetupReadmePreview(status);
+                      return status.previewMarkdown;
+                    }
+                  : undefined
+              }
+              testIdPrefix="migration-setup-readme"
+            />
           </Box>
         )}
 
@@ -2601,6 +2726,31 @@ export default function MigrationWizardModal({
               </Alert>
             )}
 
+            {createdVault && window.vault?.writeReadme && (
+              <VaultReadmeOptionCard
+                mode="action"
+                readmeExists={Boolean(finishReadmeStatus?.exists)}
+                readmeIsVoidManaged={Boolean(finishReadmeStatus?.isVoidManaged)}
+                isNested={Boolean(finishReadmeStatus?.isNested)}
+                relativeSubdir={finishReadmeStatus?.relativeSubdir}
+                previewMarkdown={finishReadmeStatus?.previewMarkdown}
+                onLoadPreview={
+                  window.vault?.getReadmeStatus
+                    ? async () => {
+                        const status = await window.vault!.getReadmeStatus!(createdVault.id);
+                        setFinishReadmeStatus(status);
+                        return status.previewMarkdown;
+                      }
+                    : undefined
+                }
+                hasRemote={Boolean(createdVault.remoteUrl)}
+                busy={finishReadmeBusy}
+                onWrite={(opts) => handleWriteMigrationReadmeNow(opts)}
+                statusMessage={finishReadmeMsg}
+                testIdPrefix="migration-finish-readme"
+              />
+            )}
+
             {createdVault && window.vault?.setRemote && (
               <Accordion
                 disableGutters
@@ -2636,6 +2786,27 @@ export default function MigrationWizardModal({
                     disabled={remoteSaveBusy}
                     testIdPrefix="migration-finish-remote"
                   />
+                  {!createdVault.readOnly && (remoteUrl.trim() || createdVault.remoteUrl) && (
+                    <FormControlLabel
+                      sx={{ m: 0 }}
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={writeReadmeWithRemote}
+                          disabled={remoteSaveBusy}
+                          onChange={(e) => setWriteReadmeWithRemote(e.target.checked)}
+                          inputProps={{ 'data-testid': 'migration-remote-readme-checkbox' } as React.InputHTMLAttributes<HTMLInputElement>}
+                        />
+                      }
+                      label={
+                        <Typography variant="body2">
+                          {finishReadmeStatus?.exists
+                            ? 'Overwrite README.md before pushing'
+                            : 'Write a Void README.md before pushing'}
+                        </Typography>
+                      }
+                    />
+                  )}
                   {remoteSaveMsg && (
                     <Alert severity={remoteSaveMsg.ok ? 'success' : 'warning'} sx={{ py: 0.25 }}>
                       <Typography variant="caption">{remoteSaveMsg.text}</Typography>

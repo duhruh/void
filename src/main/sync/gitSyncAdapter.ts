@@ -324,6 +324,32 @@ export class GitSyncAdapter implements VcsSyncAdapter {
     }
   }
 
+  async commitFiles(repoPath: string, relativePaths: string[], message: string): Promise<void> {
+    const normalized = relativePaths.map((p) => normalizeVcsRelativePath(p));
+    if (normalized.length === 0) {
+      return;
+    }
+
+    const addRes = await this.execGit(['add', '--', ...normalized], repoPath);
+    if (addRes.exitCode !== 0) {
+      throw new VcsSyncError(`git add failed: ${addRes.stderr.trim() || addRes.stdout.trim()}`, addRes.error);
+    }
+
+    const diffRes = await this.execGit(['diff', '--cached', '--quiet', '--', ...normalized], repoPath);
+    if (diffRes.exitCode === 0) {
+      // Nothing staged for the specified paths
+      return;
+    }
+
+    const commitRes = await this.execGit(['commit', '-m', message, '--', ...normalized], repoPath);
+    if (commitRes.exitCode !== 0) {
+      throw new VcsSyncError(
+        `git commit failed: ${commitRes.stderr.trim() || commitRes.stdout.trim()}`,
+        commitRes.error
+      );
+    }
+  }
+
   async getRemote(repoPath: string, remoteName = 'origin'): Promise<string | null> {
     const res = await this.execGit(['remote', 'get-url', remoteName], repoPath);
     if (res.exitCode !== 0) {

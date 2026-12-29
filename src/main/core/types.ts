@@ -250,6 +250,10 @@ export interface VaultRemoteInfo {
   sshKeyPath?: string;
   vcs?: VcsKind;
   githubRepo?: GitHubRepoRef | null;
+  readmeExists?: boolean;
+  readmeIsVoidManaged?: boolean;
+  isNested?: boolean;
+  relativeSubdir?: string;
 }
 
 export interface SetVaultRemoteOptions {
@@ -258,6 +262,8 @@ export interface SetVaultRemoteOptions {
   sshAuthMode?: SshAuthMode;
   sshKeyPath?: string;
   pushNow?: boolean;
+  writeReadme?: boolean;
+  overwriteReadme?: boolean;
 }
 
 export interface SetVaultRemoteResult {
@@ -265,6 +271,44 @@ export interface SetVaultRemoteResult {
   remote: VaultRemoteInfo;
   pushed?: boolean;
   syncError?: string;
+  readmeWritten?: boolean;
+  readmeSkippedExisting?: boolean;
+}
+
+export interface VaultReadmeStatus {
+  exists: boolean;
+  isVoidManaged: boolean;
+  isNested: boolean;
+  relativeSubdir?: string;
+  previewMarkdown: string;
+}
+
+export interface PreviewVaultReadmeOptions {
+  alias: string;
+  kind: VaultKind;
+  vcs?: VcsKind;
+  path?: string;
+  remoteUrl?: string | null;
+}
+
+export interface WriteVaultReadmeOptions {
+  vaultId: string;
+  overwrite?: boolean;
+  commit?: boolean;
+  syncAfter?: boolean;
+}
+
+export interface WriteVaultReadmeResult {
+  ok: boolean;
+  written: boolean;
+  existedBefore: boolean;
+  overwrote: boolean;
+  skippedExisting: boolean;
+  committed: boolean;
+  commitError?: string;
+  syncError?: string;
+  isNested: boolean;
+  relativeSubdir?: string;
 }
 
 export interface TestRemoteOptions {
@@ -303,6 +347,7 @@ export interface VcsSyncAdapter {
   detect(repoPath: string): Promise<boolean>;
   init(repoPath: string, options?: VcsInitOptions): Promise<void>;
   commit(repoPath: string, message: string): Promise<void>;
+  commitFiles?(repoPath: string, relativePaths: string[], message: string): Promise<void>;
   sync(repoPath: string): Promise<SyncResult>;
   status(repoPath: string): Promise<VcsStatus>;
   push?(repoPath: string): Promise<SyncResult>;
@@ -358,6 +403,8 @@ export interface CreateVaultOptions {
   sshAuthMode?: SshAuthMode;
   sshKeyPath?: string;
   pushOnCreate?: boolean;
+  writeReadme?: boolean;
+  overwriteReadme?: boolean;
 }
 
 export interface MountVaultOptions {
@@ -588,6 +635,9 @@ export interface MigrationRunIpcRequest {
   sshAuthMode?: SshAuthMode;
   sshKeyPath?: string;
   pushAfterMigration?: boolean;
+  /** Optional flag to generate/overwrite README.md at the root of the migrated vault. */
+  writeReadme?: boolean;
+  overwriteReadme?: boolean;
 }
 
 export interface MigrationRunIpcResponse {

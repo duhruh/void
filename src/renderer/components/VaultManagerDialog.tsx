@@ -36,18 +36,21 @@ import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
 import CloudSyncIcon from '@mui/icons-material/CloudSyncOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
+import DescriptionIcon from '@mui/icons-material/DescriptionOutlined';
 import type {
   CloneVaultResult,
   SshAuthMode,
   SshKeyInfo,
   VaultDescriptor,
   VaultKind,
+  VaultReadmeStatus,
   VcsCapabilities,
   VcsKind,
 } from '../../main/core/types';
 import type { InstallableToolId } from '../../main/toolInstaller';
 import IdentityManagerPanel from './IdentityManagerPanel';
 import RemoteRepoSetupPanel from './RemoteRepoSetupPanel';
+import VaultReadmeOptionCard from './VaultReadmeOptionCard';
 
 function deriveAliasClient(remoteUrl: string): string {
   const trimmed = (remoteUrl || '').trim().replace(/\/+$/, '');
@@ -115,6 +118,9 @@ export default function VaultManagerDialog({
   const [createSshAuthMode, setCreateSshAuthMode] = useState<SshAuthMode>('void-managed');
   const [createSshKey, setCreateSshKey] = useState<SshKeyInfo | null>(null);
   const [createPushOnCreate, setCreatePushOnCreate] = useState(true);
+  const [createWriteReadme, setCreateWriteReadme] = useState(true);
+  const [createReadmeTouched, setCreateReadmeTouched] = useState(false);
+  const [createReadmeStatus, setCreateReadmeStatus] = useState<VaultReadmeStatus | null>(null);
 
   // Mount Existing Vault form state
   const [mountKind, setMountKind] = useState<VaultKind>('void-native');
@@ -130,6 +136,17 @@ export default function VaultManagerDialog({
   const [editSshKey, setEditSshKey] = useState<SshKeyInfo | null>(null);
   const [editRemoteBusy, setEditRemoteBusy] = useState(false);
   const [editRemoteError, setEditRemoteError] = useState('');
+  const [editWriteReadme, setEditWriteReadme] = useState(false);
+  const [editReadmeStatus, setEditReadmeStatus] = useState<VaultReadmeStatus | null>(null);
+
+  // Dedicated README sub-dialog state (for Mounted Vaults Tab 0)
+  const [readmeTargetVault, setReadmeTargetVault] = useState<VaultDescriptor | null>(null);
+  const [readmeDialogStatus, setReadmeDialogStatus] = useState<VaultReadmeStatus | null>(null);
+  const [readmeDialogBusy, setReadmeDialogBusy] = useState(false);
+  const [readmeDialogMsg, setReadmeDialogMsg] = useState<{
+    severity: 'success' | 'warning' | 'error' | 'info';
+    text: string;
+  } | null>(null);
 
   // Clone from Remote tab state (Tab 4)
   const [cloneRemoteUrl, setCloneRemoteUrl] = useState('');
@@ -193,6 +210,35 @@ export default function VaultManagerDialog({
       cancelled = true;
     };
   }, [open, tab, createAlias, createPathCustomized]);
+
+  useEffect(() => {
+    if (!open || tab !== 1 || !window.vault?.previewReadme) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      window.vault
+        ?.previewReadme?.({
+          alias: createAlias.trim() || 'personal',
+          kind: createKind,
+          vcs: createKind !== 'gopass' ? createVcs : 'git',
+          path: createPath.trim() || undefined,
+          remoteUrl: createRemoteUrl.trim() || null,
+        })
+        .then((status) => {
+          if (cancelled || !status) return;
+          setCreateReadmeStatus(status);
+          if (status.exists && !createReadmeTouched) {
+            setCreateWriteReadme(false);
+          }
+        })
+        .catch(() => {});
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, tab, createAlias, createKind, createVcs, createPath, createRemoteUrl, createReadmeTouched]);
 
   useEffect(() => {
     if (!open || tab !== 4 || cloneAliasCustomized) return;
@@ -327,6 +373,12 @@ export default function VaultManagerDialog({
                 pushOnCreate: createPushOnCreate,
               }
             : {}),
+          ...(createWriteReadme
+            ? {
+                writeReadme: true,
+                ...(createReadmeStatus?.exists ? { overwriteReadme: true } : {}),
+              }
+            : {}),
         });
       } else if (createKind === 'gopass' && window.gopass?.addMount) {
         await window.gopass.addMount(createAlias.trim(), createPath.trim());
@@ -339,6 +391,9 @@ export default function VaultManagerDialog({
       setCreateRecipients('');
       setCreateRemoteUrl('');
       setCreateSshKey(null);
+      setCreateWriteReadme(true);
+      setCreateReadmeTouched(false);
+      setCreateReadmeStatus(null);
       await onRefresh();
       onNotify?.('Vault created successfully.', 'success');
       setTab(0);
@@ -424,11 +479,24 @@ export default function VaultManagerDialog({
     setEditSshAuthMode(vault.sshAuthMode || 'void-managed');
     setEditSshKey(null);
     setEditRemoteError('');
+    setEditWriteReadme(false);
+    setEditReadmeStatus(null);
     if (window.vault?.getRemote) {
       try {
         const info = await window.vault.getRemote(vault.id);
         setEditRemoteUrl(info.remoteUrl || '');
         setEditSshAuthMode(info.sshAuthMode || 'void-managed');
+        if (info.readmeExists !== undefined || info.isNested !== undefined) {
+          setEditReadmeStatus({
+            exists: Boolean(info.readmeExists),
+            isVoidManaged: Boolean(info.readmeIsVoidManaged),
+            isNested: Boolean(info.isNested),
+            ...(info.relativeSubdir ? { relativeSubdir: info.relativeSubdir } : {}),
+            previewMarkdown: '',
+          });
+        }
+        // Default checked when attaching a remote to a writable local vault with no README yet.
+        setEditWriteReadme(Boolean(!vault.readOnly && !info.remoteUrl && info.readmeExists === false));
       } catch (err: any) {
         setEditRemoteError(err?.message || 'Could not inspect existing remote configuration.');
       }
@@ -440,6 +508,7 @@ export default function VaultManagerDialog({
     setEditRemoteBusy(true);
     setEditRemoteError('');
     try {
+      const shouldWriteReadme = !remove && !remoteTargetVault.readOnly && editWriteReadme;
       const res = await window.vault.setRemote({
         vaultId: remoteTargetVault.id,
         remoteUrl: remove ? null : editRemoteUrl.trim() || null,
@@ -448,6 +517,12 @@ export default function VaultManagerDialog({
           ? { sshKeyPath: editSshKey.keyPath }
           : {}),
         pushNow: !remove && pushNow,
+        ...(shouldWriteReadme
+          ? {
+              writeReadme: true,
+              ...(editReadmeStatus?.exists ? { overwriteReadme: true } : {}),
+            }
+          : {}),
       });
       await onRefresh();
       if (res.syncError) {
@@ -459,8 +534,12 @@ export default function VaultManagerDialog({
         remove
           ? `Removed remote from "${remoteTargetVault.alias}".`
           : pushNow
-            ? `Saved remote and synced "${remoteTargetVault.alias}".`
-            : `Updated remote for "${remoteTargetVault.alias}".`,
+            ? res.readmeWritten
+              ? `Saved remote, wrote README.md, and synced "${remoteTargetVault.alias}".`
+              : `Saved remote and synced "${remoteTargetVault.alias}".`
+            : res.readmeWritten
+              ? `Updated remote and wrote README.md for "${remoteTargetVault.alias}".`
+              : `Updated remote for "${remoteTargetVault.alias}".`,
         'success'
       );
       setRemoteTargetVault(null);
@@ -468,6 +547,59 @@ export default function VaultManagerDialog({
       setEditRemoteError(err?.message || 'Failed to update remote repository.');
     } finally {
       setEditRemoteBusy(false);
+    }
+  };
+
+  const handleOpenReadmeDialog = async (vault: VaultDescriptor) => {
+    setReadmeTargetVault(vault);
+    setReadmeDialogStatus(null);
+    setReadmeDialogMsg(null);
+    if (window.vault?.getReadmeStatus) {
+      try {
+        const status = await window.vault.getReadmeStatus(vault.id);
+        setReadmeDialogStatus(status);
+      } catch (err: any) {
+        setReadmeDialogMsg({
+          severity: 'error',
+          text: err?.message || 'Failed to inspect README.md status.',
+        });
+      }
+    }
+  };
+
+  const handleWriteVaultReadme = async (options: { overwrite: boolean; syncAfter: boolean }) => {
+    if (!readmeTargetVault || !window.vault?.writeReadme) return;
+    setReadmeDialogBusy(true);
+    setReadmeDialogMsg(null);
+    try {
+      const res = await window.vault.writeReadme({
+        vaultId: readmeTargetVault.id,
+        overwrite: options.overwrite,
+        commit: true,
+        syncAfter: options.syncAfter,
+      });
+      if (window.vault.getReadmeStatus) {
+        const updated = await window.vault.getReadmeStatus(readmeTargetVault.id).catch(() => null);
+        if (updated) setReadmeDialogStatus(updated);
+      }
+      if (res.syncError) {
+        setReadmeDialogMsg({ severity: 'warning', text: `README.md written, but sync failed: ${res.syncError}` });
+      } else if (res.commitError) {
+        setReadmeDialogMsg({ severity: 'warning', text: `README.md written, but commit failed: ${res.commitError}` });
+      } else if (res.written) {
+        setReadmeDialogMsg({
+          severity: 'success',
+          text: options.syncAfter
+            ? `README.md ${res.overwrote ? 'overwritten' : 'written'} and synced.`
+            : `README.md ${res.overwrote ? 'overwritten' : 'written'} at vault root${res.committed ? ' and committed' : ''}.`,
+        });
+      } else if (res.skippedExisting) {
+        setReadmeDialogMsg({ severity: 'info', text: 'Existing README.md was kept unchanged.' });
+      }
+    } catch (err: any) {
+      setReadmeDialogMsg({ severity: 'error', text: err?.message || 'Failed to write README.md.' });
+    } finally {
+      setReadmeDialogBusy(false);
     }
   };
 
@@ -705,7 +837,9 @@ export default function VaultManagerDialog({
                       </Box>
 
                       {/* Action Footer */}
-                      {(window.vault?.setRemote || (v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile)) && (
+                      {(window.vault?.setRemote ||
+                        (!v.readOnly && window.vault?.writeReadme) ||
+                        (v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile)) && (
                         <Box
                           sx={{
                             display: 'flex',
@@ -727,6 +861,19 @@ export default function VaultManagerDialog({
                               data-testid={`configure-remote-btn-${v.id}`}
                             >
                               Configure Remote
+                            </Button>
+                          )}
+                          {!v.readOnly && window.vault?.writeReadme && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              disabled={busy}
+                              startIcon={<DescriptionIcon fontSize="small" />}
+                              onClick={() => void handleOpenReadmeDialog(v)}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                              data-testid={`vault-readme-btn-${v.id}`}
+                            >
+                              README
                             </Button>
                           )}
                           {v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile && (
@@ -997,6 +1144,37 @@ export default function VaultManagerDialog({
                 </AccordionDetails>
               </Accordion>
             )}
+
+            <VaultReadmeOptionCard
+              mode="checkbox"
+              checked={createWriteReadme}
+              onCheckedChange={(val) => {
+                setCreateReadmeTouched(true);
+                setCreateWriteReadme(val);
+              }}
+              readmeExists={Boolean(createReadmeStatus?.exists)}
+              readmeIsVoidManaged={Boolean(createReadmeStatus?.isVoidManaged)}
+              isNested={Boolean(createReadmeStatus?.isNested)}
+              relativeSubdir={createReadmeStatus?.relativeSubdir}
+              previewMarkdown={createReadmeStatus?.previewMarkdown}
+              onLoadPreview={
+                window.vault?.previewReadme
+                  ? async () => {
+                      const status = await window.vault!.previewReadme!({
+                        alias: createAlias.trim() || 'personal',
+                        kind: createKind,
+                        vcs: createKind !== 'gopass' ? createVcs : 'git',
+                        path: createPath.trim() || undefined,
+                        remoteUrl: createRemoteUrl.trim() || null,
+                      });
+                      setCreateReadmeStatus(status);
+                      return status.previewMarkdown;
+                    }
+                  : undefined
+              }
+              disabled={busy}
+              testIdPrefix="create-readme"
+            />
 
             <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
               <Button
@@ -1314,19 +1492,44 @@ export default function VaultManagerDialog({
             </Alert>
           )}
           {remoteTargetVault && (
-            <RemoteRepoSetupPanel
-              remoteUrl={editRemoteUrl}
-              onRemoteUrlChange={setEditRemoteUrl}
-              sshAuthMode={editSshAuthMode}
-              onSshAuthModeChange={setEditSshAuthMode}
-              sshKey={editSshKey}
-              onSshKeyChange={setEditSshKey}
-              keyId={remoteTargetVault.id}
-              keyLabel={`Void Vault (${remoteTargetVault.alias})`}
-              disabled={editRemoteBusy}
-              onNotify={onNotify}
-              testIdPrefix="edit-remote"
-            />
+            <>
+              <RemoteRepoSetupPanel
+                remoteUrl={editRemoteUrl}
+                onRemoteUrlChange={setEditRemoteUrl}
+                sshAuthMode={editSshAuthMode}
+                onSshAuthModeChange={setEditSshAuthMode}
+                sshKey={editSshKey}
+                onSshKeyChange={setEditSshKey}
+                keyId={remoteTargetVault.id}
+                keyLabel={`Void Vault (${remoteTargetVault.alias})`}
+                disabled={editRemoteBusy}
+                onNotify={onNotify}
+                testIdPrefix="edit-remote"
+              />
+              {!remoteTargetVault.readOnly && editRemoteUrl.trim() && (
+                <VaultReadmeOptionCard
+                  mode="checkbox"
+                  checked={editWriteReadme}
+                  onCheckedChange={setEditWriteReadme}
+                  readmeExists={Boolean(editReadmeStatus?.exists)}
+                  readmeIsVoidManaged={Boolean(editReadmeStatus?.isVoidManaged)}
+                  isNested={Boolean(editReadmeStatus?.isNested)}
+                  relativeSubdir={editReadmeStatus?.relativeSubdir}
+                  previewMarkdown={editReadmeStatus?.previewMarkdown || undefined}
+                  onLoadPreview={
+                    window.vault?.getReadmeStatus
+                      ? async () => {
+                          const status = await window.vault!.getReadmeStatus!(remoteTargetVault.id);
+                          setEditReadmeStatus(status);
+                          return status.previewMarkdown;
+                        }
+                      : undefined
+                  }
+                  disabled={editRemoteBusy}
+                  testIdPrefix="edit-remote-readme"
+                />
+              )}
+            </>
           )}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
@@ -1366,6 +1569,55 @@ export default function VaultManagerDialog({
               {editRemoteBusy ? 'Saving…' : 'Save & Sync Now'}
             </Button>
           </Box>
+        </DialogActions>
+      </Dialog>
+
+      {/* Repository README Sub-Dialog (Tab 0) */}
+      <Dialog
+        open={Boolean(readmeTargetVault)}
+        onClose={() => !readmeDialogBusy && setReadmeTargetVault(null)}
+        maxWidth="sm"
+        fullWidth
+        data-testid="vault-readme-dialog"
+      >
+        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
+          README.md — {readmeTargetVault?.alias}
+        </DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
+          {readmeTargetVault && (
+            <VaultReadmeOptionCard
+              mode="action"
+              readmeExists={Boolean(readmeDialogStatus?.exists)}
+              readmeIsVoidManaged={Boolean(readmeDialogStatus?.isVoidManaged)}
+              isNested={Boolean(readmeDialogStatus?.isNested)}
+              relativeSubdir={readmeDialogStatus?.relativeSubdir}
+              previewMarkdown={readmeDialogStatus?.previewMarkdown}
+              onLoadPreview={
+                window.vault?.getReadmeStatus
+                  ? async () => {
+                      const status = await window.vault!.getReadmeStatus!(readmeTargetVault.id);
+                      setReadmeDialogStatus(status);
+                      return status.previewMarkdown;
+                    }
+                  : undefined
+              }
+              hasRemote={Boolean(readmeTargetVault.remoteUrl)}
+              busy={readmeDialogBusy}
+              onWrite={(opts) => handleWriteVaultReadme(opts)}
+              statusMessage={readmeDialogMsg}
+              testIdPrefix="vault-dialog-readme"
+            />
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button
+            onClick={() => setReadmeTargetVault(null)}
+            disabled={readmeDialogBusy}
+            variant="outlined"
+            sx={{ textTransform: 'none' }}
+          >
+            Close
+          </Button>
         </DialogActions>
       </Dialog>
     </Dialog>
