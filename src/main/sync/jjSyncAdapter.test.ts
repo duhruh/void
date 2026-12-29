@@ -22,11 +22,9 @@ describe('JjSyncAdapter', () => {
         order.push('jj-init');
         return { stdout: '', stderr: '', exitCode: 0 };
       })
-      // First commit: dirty -> commit + bookmark set
       .mockResolvedValueOnce({ stdout: 'Working copy changes:\nA secret.age\n', stderr: '', exitCode: 0 })
       .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
       .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
-      // Second commit: clean -> skip commit
       .mockResolvedValueOnce({ stdout: 'The working copy is clean\n', stderr: '', exitCode: 0 });
 
     const adapter = new JjSyncAdapter({ runCommand, mkdirSync });
@@ -70,45 +68,75 @@ describe('JjSyncAdapter', () => {
     });
   });
 
-  it('fetches, verifies no conflicts, and pushes when remote exists', async () => {
-    const runCommand = vi.fn()
-      .mockResolvedValueOnce({ stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: 'The working copy has no changes.\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+  it('pushes on first sync to empty remote and falls back to --allow-new when requested', async () => {
+    let pushCalls = 0;
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === '--no-pager git remote list') return { stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager status') return { stdout: 'The working copy is clean\n', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager git fetch') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd.includes('-r main@origin')) return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd.includes('-r main ')) return { stdout: 'aaa111\n', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager git push --bookmark main') {
+        pushCalls += 1;
+        return { stdout: '', stderr: 'Error: Use --allow-new to push new bookmarks', exitCode: 1 };
+      }
+      if (cmd === '--no-pager git push --bookmark main --allow-new') {
+        pushCalls += 1;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
 
     const adapter = new JjSyncAdapter({ runCommand });
     const res = await adapter.sync('/jj-vault');
-
     expect(res).toEqual({ ok: true, kind: 'jj', pulled: true, pushed: true });
-    expect(runCommand).toHaveBeenNthCalledWith(2, 'jj', ['--no-pager', 'git', 'fetch'], '/jj-vault');
-    expect(runCommand).toHaveBeenNthCalledWith(
-      4,
-      'jj',
-      ['--no-pager', 'git', 'push', '--bookmark', 'main'],
-      '/jj-vault'
-    );
+    expect(pushCalls).toBe(2);
   });
 
   it('reports pushed:false on Nothing changed, Warning, or Aborting from jj git push', async () => {
     const runCase = async (stdout: string, stderr: string) => {
-      const runCommand = vi.fn()
-        .mockResolvedValueOnce({ stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 })
-        .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
-        .mockResolvedValueOnce({ stdout: 'The working copy is clean\n', stderr: '', exitCode: 0 })
-        .mockResolvedValueOnce({ stdout, stderr, exitCode: 0 });
-      const adapter = new JjSyncAdapter({ runCommand });
-      return adapter.sync('/jj-vault');
+      const runCommand = vi.fn(async (_file: string, args: string[]) => {
+        const cmd = args.join(' ');
+        if (cmd === '--no-pager git remote list') return { stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 };
+        if (cmd === '--no-pager status') return { stdout: 'The working copy is clean\n', stderr: '', exitCode: 0 };
+        if (cmd === '--no-pager git fetch') return { stdout: '', stderr: '', exitCode: 0 };
+        if (cmd.includes('-r bbb..aaa')) return { stdout: 'aaa\n', stderr: '', exitCode: 0 };
+        if (cmd.includes('-r aaa..bbb')) return { stdout: '', stderr: '', exitCode: 0 };
+        if (cmd.includes('-r main@origin')) return { stdout: 'bbb\n', stderr: '', exitCode: 0 };
+        if (cmd.includes('-r main ')) return { stdout: 'aaa\n', stderr: '', exitCode: 0 };
+        if (cmd === '--no-pager git push --bookmark main') return { stdout, stderr, exitCode: 0 };
+        return { stdout: '', stderr: '', exitCode: 0 };
+      });
+      return new JjSyncAdapter({ runCommand }).sync('/jj-vault');
     };
 
-    const noop = await runCase('', 'Nothing changed.\n');
-    expect(noop).toMatchObject({ ok: true, pulled: true, pushed: false });
+    expect(await runCase('', 'Nothing changed.\n')).toMatchObject({ ok: true, pulled: true, pushed: false });
+    expect(await runCase('', 'Warning: No matching bookmarks to push.\n')).toMatchObject({ ok: true, pulled: true, pushed: false });
+    expect(await runCase('', 'Aborting push.\n')).toMatchObject({ ok: false, pulled: true, pushed: false });
+  });
 
-    const warned = await runCase('', 'Warning: No matching bookmarks to push.\n');
-    expect(warned).toMatchObject({ ok: true, pulled: true, pushed: false });
+  it('fast-forwards bookmark and updates @ when behind only', async () => {
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === '--no-pager git remote list') return { stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager status') return { stdout: 'The working copy is clean\n', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager git fetch') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd.includes('-r remote1..local1')) return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd.includes('-r local1..remote1')) return { stdout: 'remote1\n', stderr: '', exitCode: 0 };
+      if (cmd.includes('-r main@origin')) return { stdout: 'remote1\n', stderr: '', exitCode: 0 };
+      if (cmd.includes('-r main ')) return { stdout: 'local1\n', stderr: '', exitCode: 0 };
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
 
-    const aborted = await runCase('', 'Aborting push.\n');
-    expect(aborted).toMatchObject({ ok: false, pulled: true, pushed: false });
+    const res = await new JjSyncAdapter({ runCommand }).sync('/jj-vault');
+    expect(res).toEqual({ ok: true, kind: 'jj', pulled: true, pushed: false });
+    expect(runCommand).toHaveBeenCalledWith(
+      'jj',
+      ['--no-pager', 'bookmark', 'set', 'main', '-r', 'remote1'],
+      '/jj-vault'
+    );
+    expect(runCommand).toHaveBeenCalledWith('jj', ['--no-pager', 'new', 'main'], '/jj-vault');
   });
 
   it('reads files at local, remote, and base revisions and rejects traversal', async () => {
@@ -116,7 +144,7 @@ describe('JjSyncAdapter', () => {
       .mockResolvedValueOnce({ stdout: Buffer.from([9, 8, 7]), stderr: '', exitCode: 0 })
       .mockResolvedValueOnce({ stdout: Buffer.from('remote-jj'), stderr: '', exitCode: 0 })
       .mockResolvedValueOnce({ stdout: Buffer.from('base-jj'), stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: Buffer.alloc(0), stderr: 'No such path', exitCode: 1 });
+      .mockResolvedValue({ stdout: Buffer.alloc(0), stderr: 'No such path', exitCode: 1 });
 
     const adapter = new JjSyncAdapter({ runCommandBuffer });
 
@@ -124,7 +152,7 @@ describe('JjSyncAdapter', () => {
     expect(runCommandBuffer).toHaveBeenNthCalledWith(
       1,
       'jj',
-      ['--no-pager', 'file', 'show', '-r', '@', 'a/b.age'],
+      ['--no-pager', 'file', 'show', '-r', 'main', 'a/b.age'],
       '/jj-vault'
     );
 
@@ -140,7 +168,7 @@ describe('JjSyncAdapter', () => {
     expect(runCommandBuffer).toHaveBeenNthCalledWith(
       3,
       'jj',
-      ['--no-pager', 'file', 'show', '-r', 'heads(::@ & ::main@origin)', 'a/b.age'],
+      ['--no-pager', 'file', 'show', '-r', 'heads(::main & ::main@origin)', 'a/b.age'],
       '/jj-vault'
     );
 
@@ -149,14 +177,19 @@ describe('JjSyncAdapter', () => {
   });
 
   it('detects conflicts after fetch and skips push', async () => {
-    const runCommand = vi.fn()
-      .mockResolvedValueOnce({ stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({
-        stdout: 'Working copy changes:\nM secret.age (conflict)\n',
-        stderr: 'Warning: There are unresolved conflicts at these paths:\n',
-        exitCode: 0,
-      });
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === '--no-pager git remote list') return { stdout: 'origin git@github.com:u/r.git\n', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager git fetch') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === '--no-pager status') {
+        return {
+          stdout: 'Working copy changes:\nM secret.age (conflict)\n',
+          stderr: 'Warning: There are unresolved conflicts at these paths:\n',
+          exitCode: 0,
+        };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
 
     const adapter = new JjSyncAdapter({ runCommand });
     const res = await adapter.sync('/jj-vault');
@@ -165,7 +198,21 @@ describe('JjSyncAdapter', () => {
     expect(res.pulled).toBe(true);
     expect(res.pushed).toBe(false);
     expect(res.conflicts).toEqual(['secret.age']);
-    expect(runCommand).toHaveBeenCalledTimes(3);
+  });
+
+  it('injects --config git.subprocess=true and GIT_SSH_COMMAND when sshKeyPath is set', async () => {
+    const runCommand = vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0 }));
+    const adapter = new JjSyncAdapter({ runCommand }, { sshKeyPath: 'C:\\keys\\vault_ed25519' });
+    await adapter.clone('git@github.com:u/r.git', '/tmp/dest');
+    expect(runCommand).toHaveBeenCalledWith(
+      'jj',
+      ['--config', 'git.subprocess=true', '--no-pager', 'git', 'clone', '--colocate', 'git@github.com:u/r.git', path.resolve('/tmp/dest')],
+      path.dirname(path.resolve('/tmp/dest')),
+      60_000,
+      expect.objectContaining({
+        GIT_SSH_COMMAND: expect.stringContaining('vault_ed25519'),
+      })
+    );
   });
 
   it('parses clean and modified jj status outputs', async () => {

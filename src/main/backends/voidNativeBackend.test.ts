@@ -1389,4 +1389,25 @@ describe('VoidNativeBackend', () => {
     backend.purgeVolatileState();
     expect(backend.hasCachedIndex()).toBe(false);
   });
+
+  it('throws VcsSyncError when vcsAdapter.sync returns ok:false without conflicts', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    vcs.sync = async () => ({
+      ok: false,
+      kind: 'jj',
+      pulled: false,
+      pushed: false,
+      message: 'Permission denied (publickey).',
+    });
+    const backend = new VoidNativeBackend({
+      id: 'personal',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      getRecipients: () => TEST_RECIPIENTS,
+      vcsAdapter: vcs,
+    });
+    await backend.init();
+    await expect(backend.sync()).rejects.toThrow(/Permission denied/i);
+  });
 });

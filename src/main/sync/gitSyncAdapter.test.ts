@@ -63,34 +63,75 @@ describe('GitSyncAdapter', () => {
     });
   });
 
-  it('pulls with rebase and pushes when remote exists', async () => {
-    const runCommand = vi.fn()
-      .mockResolvedValueOnce({ stdout: 'origin\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: 'Already up to date.\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+  it('pushes with -u on first sync to an empty remote', async () => {
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === 'remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 };
+      if (cmd === 'fetch origin') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --verify refs/remotes/origin/main') return { stdout: '', stderr: 'not found', exitCode: 128 };
+      if (cmd === 'push -u origin main') return { stdout: '', stderr: '', exitCode: 0 };
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
 
     const adapter = new GitSyncAdapter({ runCommand });
     const res = await adapter.sync('/vault');
 
-    expect(res).toEqual({ ok: true, kind: 'git', pulled: true, pushed: true });
-    expect(runCommand).toHaveBeenNthCalledWith(2, 'git', ['pull', '--rebase'], '/vault');
-    expect(runCommand).toHaveBeenNthCalledWith(3, 'git', ['push'], '/vault');
+    expect(res).toEqual({ ok: true, kind: 'git', pulled: false, pushed: true });
+    expect(runCommand).toHaveBeenCalledWith('git', ['push', '-u', 'origin', 'main'], '/vault');
   });
 
-  it('reports conflicts cleanly when git pull --rebase conflicts', async () => {
-    const runCommand = vi.fn()
-      .mockResolvedValueOnce({ stdout: 'origin\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: '', stderr: 'CONFLICT (content): Merge conflict in a.age', exitCode: 1 })
-      .mockResolvedValueOnce({
-        stdout: '## main...origin/main [ahead 1, behind 1]\nUU a.age\n',
-        stderr: '',
-        exitCode: 0,
-      });
+  it('fast-forwards when behind only and pushes when ahead only', async () => {
+    const runCommandBehind = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === 'remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 };
+      if (cmd === 'fetch origin') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --verify refs/remotes/origin/main') return { stdout: 'abc\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-list --left-right --count HEAD...origin/main') return { stdout: '0\t2\n', stderr: '', exitCode: 0 };
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
+    const resBehind = await new GitSyncAdapter({ runCommand: runCommandBehind }).sync('/vault');
+    expect(resBehind).toEqual({ ok: true, kind: 'git', pulled: true, pushed: false });
+    expect(runCommandBehind).toHaveBeenCalledWith('git', ['merge', '--ff-only', 'origin/main'], '/vault');
+
+    const runCommandAhead = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === 'remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 };
+      if (cmd === 'fetch origin') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --verify refs/remotes/origin/main') return { stdout: 'abc\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-list --left-right --count HEAD...origin/main') return { stdout: '3\t0\n', stderr: '', exitCode: 0 };
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
+    const resAhead = await new GitSyncAdapter({ runCommand: runCommandAhead }).sync('/vault');
+    expect(resAhead).toEqual({ ok: true, kind: 'git', pulled: true, pushed: true });
+    expect(runCommandAhead).toHaveBeenCalledWith('git', ['push', 'origin', 'main'], '/vault');
+  });
+
+  it('reports conflicts cleanly when diverged git merge conflicts', async () => {
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === 'remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 };
+      if (cmd === 'fetch origin') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --verify refs/remotes/origin/main') return { stdout: 'abc\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-list --left-right --count HEAD...origin/main') return { stdout: '1\t1\n', stderr: '', exitCode: 0 };
+      if (cmd === 'merge --no-edit origin/main') {
+        return { stdout: '', stderr: 'CONFLICT (content): Merge conflict in a.age', exitCode: 1 };
+      }
+      if (cmd === 'status --porcelain -b') {
+        return { stdout: '## main...origin/main [ahead 1, behind 1]\nUU a.age\n', stderr: '', exitCode: 0 };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
 
     const adapter = new GitSyncAdapter({ runCommand });
     const res = await adapter.sync('/vault');
 
     expect(res.ok).toBe(false);
+    expect(res.pulled).toBe(true);
+    expect(res.pushed).toBe(false);
     expect(res.conflicts).toEqual(['a.age']);
   });
 
@@ -115,20 +156,24 @@ describe('GitSyncAdapter', () => {
     });
   });
 
-  it('returns ok:false without throwing when status() fails during pull error and notes rebase state', async () => {
-    const runCommand = vi.fn()
-      .mockResolvedValueOnce({ stdout: 'origin\n', stderr: '', exitCode: 0 })
-      .mockResolvedValueOnce({ stdout: '', stderr: 'fatal: rebase failed', exitCode: 128 })
-      .mockResolvedValueOnce({ stdout: '', stderr: 'fatal: status broke', exitCode: 128 });
-
-    const adapter = new GitSyncAdapter({
-      runCommand,
-      existsSync: (p) => p.replace(/\\/g, '/').endsWith('.git/rebase-merge'),
+  it('returns ok:false without throwing when status() fails during merge error', async () => {
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === 'remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 };
+      if (cmd === 'fetch origin') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-parse --verify refs/remotes/origin/main') return { stdout: 'abc\n', stderr: '', exitCode: 0 };
+      if (cmd === 'rev-list --left-right --count HEAD...origin/main') return { stdout: '1\t1\n', stderr: '', exitCode: 0 };
+      if (cmd === 'merge --no-edit origin/main') return { stdout: '', stderr: 'fatal: merge failed', exitCode: 128 };
+      if (cmd === 'status --porcelain -b') return { stdout: '', stderr: 'fatal: status broke', exitCode: 128 };
+      return { stdout: '', stderr: '', exitCode: 0 };
     });
+
+    const adapter = new GitSyncAdapter({ runCommand });
     const res = await adapter.sync('/vault');
     expect(res.ok).toBe(false);
     expect(res.pushed).toBe(false);
-    expect(res.message).toMatch(/rebase-in-progress/i);
+    expect(res.message).toMatch(/merge failed/i);
   });
 
   it('reads files at base, local, and remote revisions and rejects path traversal', async () => {
@@ -154,5 +199,23 @@ describe('GitSyncAdapter', () => {
     expect(await adapter.readFileAtRevision('/vault', 'local', 'missing.age')).toBeNull();
     await expect(adapter.readFileAtRevision('/vault', 'local', '../secret')).rejects.toThrow(/traversal/i);
     await expect(adapter.readFileAtRevision('/vault', 'local', '/etc/passwd')).rejects.toThrow(/absolute/i);
+  });
+
+  it('supports getRemote, setRemote (add/set-url), removeRemote, and testRemote', async () => {
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      const cmd = args.join(' ');
+      if (cmd === 'remote get-url origin') return { stdout: '', stderr: 'no such remote', exitCode: 2 };
+      if (cmd === 'remote add origin git@github.com:u/r.git') return { stdout: '', stderr: '', exitCode: 0 };
+      if (cmd === 'ls-remote --heads git@github.com:u/r.git') return { stdout: '', stderr: '', exitCode: 0 };
+      return { stdout: '', stderr: '', exitCode: 0 };
+    });
+
+    const adapter = new GitSyncAdapter({ runCommand });
+    expect(await adapter.getRemote('/vault')).toBeNull();
+    await adapter.setRemote('/vault', 'git@github.com:u/r.git');
+    expect(runCommand).toHaveBeenCalledWith('git', ['remote', 'add', 'origin', 'git@github.com:u/r.git'], '/vault');
+
+    const testRes = await adapter.testRemote('git@github.com:u/r.git');
+    expect(testRes).toMatchObject({ ok: true, reachable: true, empty: true });
   });
 });

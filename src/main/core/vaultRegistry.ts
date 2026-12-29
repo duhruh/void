@@ -10,6 +10,7 @@ import type {
   MoveOperation,
   ParsedVaultHandle,
   RecipientInfo,
+  SshAuthMode,
   VaultBackend,
   VaultDescriptor,
   VaultEntry,
@@ -44,6 +45,8 @@ export interface VaultRegisterOptions {
   path?: string;
   needsRotation?: boolean;
   identityFileNames?: string[];
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
 }
 
 interface RegisteredVault {
@@ -54,6 +57,8 @@ interface RegisteredVault {
   path?: string;
   needsRotation?: boolean;
   identityFileNames?: string[];
+  remoteUrl?: string;
+  sshAuthMode?: SshAuthMode;
 }
 
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
@@ -174,6 +179,8 @@ export class VaultRegistry {
       path: options.path,
       ...(options.needsRotation !== undefined ? { needsRotation: Boolean(options.needsRotation) } : {}),
       ...(options.identityFileNames !== undefined ? { identityFileNames: [...options.identityFileNames] } : {}),
+      ...(options.remoteUrl !== undefined ? { remoteUrl: options.remoteUrl } : {}),
+      ...(options.sshAuthMode !== undefined ? { sshAuthMode: options.sshAuthMode } : {}),
     });
     if (options.isDefault || this.defaultVaultId === null) {
       this.defaultVaultId = backend.id;
@@ -241,6 +248,8 @@ export class VaultRegistry {
         ...(record.path !== undefined ? { path: record.path } : {}),
         ...(record.needsRotation !== undefined ? { needsRotation: record.needsRotation } : {}),
         ...(record.identityFileNames !== undefined ? { identityFileNames: [...record.identityFileNames] } : {}),
+        ...(record.remoteUrl !== undefined ? { remoteUrl: record.remoteUrl } : {}),
+        ...(record.sshAuthMode !== undefined ? { sshAuthMode: record.sshAuthMode } : {}),
       });
     }
     return descriptors;

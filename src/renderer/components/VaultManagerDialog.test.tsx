@@ -233,4 +233,146 @@ describe('VaultManagerDialog', () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it('opens Configure Remote dialog and saves remote with sync', async () => {
+    const getRemote = vi.fn().mockResolvedValue({
+      remoteUrl: 'git@github.com:duhruh/old-vault.git',
+      sshAuthMode: 'void-managed',
+      vcs: 'jj',
+      githubRepo: {
+        owner: 'duhruh',
+        repo: 'old-vault',
+        sshUrl: 'git@github.com:duhruh/old-vault.git',
+        deployKeysUrl: 'https://github.com/duhruh/old-vault/settings/keys/new',
+      },
+    });
+    const setRemote = vi.fn().mockResolvedValue({
+      vault: { ...sampleVaults[0], remoteUrl: 'git@github.com:duhruh/new-vault.git' },
+      remote: {
+        remoteUrl: 'git@github.com:duhruh/new-vault.git',
+        sshAuthMode: 'void-managed',
+      },
+      pushed: true,
+    });
+    const ensureSshKey = vi.fn().mockResolvedValue({
+      keyId: 'vault-pq',
+      keyPath: '/tmp/vault-pq_ed25519',
+      publicKeyPath: '/tmp/vault-pq_ed25519.pub',
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest void',
+      fingerprint: 'SHA256:testfp',
+      algorithm: 'ed25519',
+      created: true,
+    });
+    const getGhCliStatus = vi.fn().mockResolvedValue({ available: true, authenticated: true, username: 'duhruh' });
+    const testRemote = vi.fn().mockResolvedValue({ ok: true, reachable: true, empty: false, message: 'OK' });
+
+    Object.assign(window.vault!, {
+      getRemote,
+      setRemote,
+      ensureSshKey,
+      getGhCliStatus,
+      testRemote,
+    });
+
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VaultManagerDialog
+        open={true}
+        onClose={vi.fn()}
+        vaults={sampleVaults}
+        onRefresh={onRefresh}
+        onStartMigration={vi.fn()}
+      />
+    );
+
+    const configureBtn = screen.getByTestId(`configure-remote-btn-${sampleVaults[0].id}`);
+    fireEvent.click(configureBtn);
+
+    expect(await screen.findByTestId('configure-remote-dialog')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getRemote).toHaveBeenCalledWith(sampleVaults[0].id);
+    });
+    await waitFor(() => {
+      expect(ensureSshKey).toHaveBeenCalled();
+    });
+
+    const urlInput = screen.getByTestId('edit-remote-url-input');
+    fireEvent.change(urlInput, { target: { value: 'git@github.com:duhruh/new-vault.git' } });
+    fireEvent.click(screen.getByTestId('save-and-sync-remote-btn'));
+
+    await waitFor(() => {
+      expect(setRemote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          vaultId: sampleVaults[0].id,
+          remoteUrl: 'git@github.com:duhruh/new-vault.git',
+          pushNow: true,
+        })
+      );
+    });
+    expect(onRefresh).toHaveBeenCalled();
+  });
+
+  it('supports cloning a vault from remote URL and displays detected format', async () => {
+    const cloneVault = vi.fn().mockResolvedValue({
+      vault: {
+        id: 'my-vault',
+        alias: 'my-vault',
+        kind: 'void-native',
+        supportsEncryptedIndex: true,
+        supportsNativePQ: true,
+        remoteUrl: 'git@github.com:duhruh/my-vault.git',
+      },
+      detectedKind: 'void-native',
+      needsIdentityAttachment: true,
+      remoteUrl: 'git@github.com:duhruh/my-vault.git',
+    });
+    const getDefaultVaultPath = vi.fn().mockResolvedValue({ path: 'C:\\Users\\test\\.void\\vaults\\my-vault' });
+    const ensureSshKey = vi.fn().mockResolvedValue({
+      keyId: 'my-vault',
+      keyPath: '/tmp/my-vault_ed25519',
+      publicKeyPath: '/tmp/my-vault_ed25519.pub',
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest void',
+      fingerprint: 'SHA256:testfp',
+      algorithm: 'ed25519',
+      created: true,
+    });
+    const getGhCliStatus = vi.fn().mockResolvedValue({ available: false, authenticated: false });
+
+    Object.assign(window.vault!, {
+      cloneVault,
+      getDefaultVaultPath,
+      ensureSshKey,
+      getGhCliStatus,
+    });
+
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VaultManagerDialog
+        open={true}
+        onClose={vi.fn()}
+        vaults={sampleVaults}
+        onRefresh={onRefresh}
+        onStartMigration={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('clone-vault-tab'));
+    fireEvent.change(screen.getByTestId('clone-remote-url-input'), {
+      target: { value: 'git@github.com:duhruh/my-vault.git' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('clone-vault-path')).toHaveValue('C:\\Users\\test\\.void\\vaults\\my-vault');
+    });
+
+    fireEvent.click(screen.getByTestId('clone-vault-submit-btn'));
+    expect(await screen.findByTestId('clone-vault-result')).toHaveTextContent(/Void Native/i);
+    expect(cloneVault).toHaveBeenCalledWith(
+      expect.objectContaining({
+        remoteUrl: 'git@github.com:duhruh/my-vault.git',
+        alias: 'my-vault',
+      })
+    );
+    expect(onRefresh).toHaveBeenCalled();
+  });
 });
