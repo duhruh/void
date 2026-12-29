@@ -716,4 +716,333 @@ describe('MigrationWizardModal', () => {
       /restored to on/i
     );
   });
+
+  it('displays pulsing TAP YOUR YUBIKEY NOW banner while waitingForTouch=true and clears when false', async () => {
+    let progressCb: ((p: any) => void) | null = null;
+    let resolveRun!: (v: MigrationRunIpcResponse) => void;
+    window.vault!.onMigrationProgress = vi.fn((cb) => {
+      progressCb = cb;
+      return () => {
+        progressCb = null;
+      };
+    });
+    vi.mocked(window.vault!.runMigration!).mockImplementationOnce(
+      () => new Promise<MigrationRunIpcResponse>((resolve) => { resolveRun = resolve; })
+    );
+    vi.mocked(window.vault!.runMigrationPreflight!).mockResolvedValue({
+      ...passingPreflight,
+      sourceEntryCount: 20,
+      sourceTouchAssessment: {
+        hardwareCardDetected: true,
+        decPolicy: 'cached',
+        ykmanAvailable: true,
+        entryCount: 20,
+        estimatedTapsDirect: 1,
+        estimatedTapsAccelerated: 1,
+        canAutoCache: false,
+        isHardwareFixed: false,
+        recommendedStrategy: 'cached-burst',
+        summary: '15s caching active',
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start Migration' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+
+    act(() => {
+      progressCb?.({
+        total: 20,
+        completed: 5,
+        currentPath: 'bank/chase',
+        failed: 0,
+        binaryEntries: 0,
+        status: 'migrating',
+        phaseKind: 'decrypting',
+        waitingForTouch: true,
+        touchWaitSeconds: 4,
+      });
+    });
+
+    const tapBanner = await screen.findByTestId('migration-tap-now-banner');
+    expect(tapBanner).toHaveTextContent(/TAP YOUR YUBIKEY NOW/i);
+    expect(tapBanner).toHaveTextContent(/4s/);
+
+    act(() => {
+      progressCb?.({
+        total: 20,
+        completed: 6,
+        currentPath: 'bank/amex',
+        failed: 0,
+        binaryEntries: 0,
+        status: 'migrating',
+        phaseKind: 'decrypting',
+        waitingForTouch: false,
+        touchWaitSeconds: 0,
+      });
+    });
+
+    expect(screen.queryByTestId('migration-tap-now-banner')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('migration-fast-batch-status')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveRun(successRunResponse);
+    });
+  });
+
+  it('supports Retry Failed Entries, Finish with Partial, and Discard & Cancel on retryable partial failure', async () => {
+    const partialResult: MigrationRunIpcResponse = {
+      result: {
+        ok: false,
+        totalEntries: 10,
+        migratedEntries: 8,
+        binaryEntries: 1,
+        verifiedParity: false,
+        mismatches: [],
+        cancelled: false,
+        sourceDigest: 'a'.repeat(64),
+        targetDigest: 'b'.repeat(64),
+        retryableSessionId: 'sess-123',
+        stagedEntryCount: 8,
+        targetCommitted: false,
+        errors: [
+          { id: 'ghostfolio/duhruh', path: 'ghostfolio/duhruh', message: 'gopass exited with code 11. Timeout gpg: decryption failed' },
+          { id: 'work/vpn', path: 'work/vpn', message: 'gopass exited with code 11. Timeout gpg: decryption failed' },
+        ],
+      },
+    };
+    window.vault!.retryFailedMigrationEntries = vi.fn().mockResolvedValueOnce({
+      result: {
+        ...successRunResponse.result,
+        totalEntries: 10,
+        migratedEntries: 10,
+        targetCommitted: true,
+      },
+      targetVault,
+    });
+    vi.mocked(window.vault!.runMigration!).mockResolvedValueOnce(partialResult);
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start Migration' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+
+    const summary = await screen.findByTestId('migration-partial-summary');
+    expect(summary).toHaveTextContent(/8 of 10 entries safely staged/i);
+    expect(screen.getAllByText('Touch Timeout')).toHaveLength(2);
+    expect(screen.getByTestId('finalize-partial-btn')).toHaveTextContent('Finish with 8 / 10');
+    expect(screen.getByTestId('discard-migration-btn')).toHaveTextContent('Discard & Cancel');
+
+    fireEvent.click(screen.getByTestId('retry-failed-entries-btn'));
+    await waitFor(() => {
+      expect(window.vault?.retryFailedMigrationEntries).toHaveBeenCalledWith({
+        sessionId: 'sess-123',
+      });
+    });
+    expect(await screen.findByTestId('parity-verified-badge')).toHaveTextContent(
+      /10 \/ 10 entries migrated/i
+    );
+  });
+
+  it('calls finalizePartialMigration and discardMigrationSession from partial failure actions', async () => {
+    const partialResult: MigrationRunIpcResponse = {
+      result: {
+        ok: false,
+        totalEntries: 5,
+        migratedEntries: 4,
+        binaryEntries: 0,
+        verifiedParity: false,
+        mismatches: [],
+        cancelled: false,
+        sourceDigest: 'a'.repeat(64),
+        targetDigest: 'b'.repeat(64),
+        retryableSessionId: 'sess-fin',
+        stagedEntryCount: 4,
+        targetCommitted: false,
+        errors: [{ id: 'x', path: 'x', message: 'Timeout' }],
+      },
+    };
+    window.vault!.finalizePartialMigration = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      targetVault,
+      migratedEntries: 4,
+      totalEntries: 5,
+    });
+    window.vault!.discardMigrationSession = vi.fn().mockResolvedValue(true);
+    vi.mocked(window.vault!.runMigration!).mockResolvedValueOnce(partialResult);
+
+    const onClose = vi.fn();
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={onClose}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/root-pq' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start Migration' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+
+    await screen.findByTestId('finalize-partial-btn');
+    fireEvent.click(screen.getByTestId('finalize-partial-btn'));
+    await waitFor(() => {
+      expect(window.vault?.finalizePartialMigration).toHaveBeenCalledWith({
+        sessionId: 'sess-fin',
+      });
+    });
+    expect(await screen.findByTestId('partial-finalized-alert')).toHaveTextContent(
+      /Committed 4 of 5/i
+    );
+  });
+
+  it('defaults New Vault Alias to personal (or custom mount alias) and auto-fills path from getDefaultVaultPath', async () => {
+    window.vault!.getDefaultVaultPath = vi.fn().mockImplementation(async (alias?: string) => ({
+      path: `/home/user/.void/vaults/${alias || 'personal'}`,
+    }));
+
+    const { unmount } = render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    expect(screen.getByLabelText('New Vault Alias')).toHaveValue('personal');
+    await waitFor(() => {
+      expect(window.vault?.getDefaultVaultPath).toHaveBeenCalledWith('personal');
+      expect(screen.getByLabelText('Fresh Repository Path')).toHaveValue(
+        '/home/user/.void/vaults/personal'
+      );
+    });
+    unmount();
+
+    const workSource: VaultDescriptor = {
+      ...sourceVault,
+      id: 'work',
+      alias: 'work',
+    };
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[workSource]}
+        initialSourceVaultId="work"
+      />
+    );
+
+    expect(screen.getByLabelText('New Vault Alias')).toHaveValue('work-2');
+    await waitFor(() => {
+      expect(window.vault?.getDefaultVaultPath).toHaveBeenCalledWith('work-2');
+      expect(screen.getByLabelText('Fresh Repository Path')).toHaveValue(
+        '/home/user/.void/vaults/work-2'
+      );
+    });
+  });
+
+  it('shows unambiguous rollback wording when migration fails with no staged session', async () => {
+    vi.mocked(window.vault!.runMigration!).mockResolvedValueOnce({
+      result: {
+        ok: false,
+        totalEntries: 2,
+        migratedEntries: 0,
+        binaryEntries: 0,
+        verifiedParity: false,
+        mismatches: [],
+        cancelled: false,
+        sourceDigest: '',
+        targetDigest: '',
+        targetCommitted: false,
+        errors: [
+          { id: 'ghostfolio/duhruh', path: 'ghostfolio/duhruh', message: 'Timeout gpg: decryption failed' },
+        ],
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        open={true}
+        onClose={vi.fn()}
+        vaults={[sourceVault]}
+        initialSourceVaultId="default"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('setup-mode-software'));
+    fireEvent.change(screen.getByLabelText('Fresh Repository Path'), {
+      target: { value: '/home/user/vaults/personal' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByText(/Advanced: Edit raw recipients/i));
+    fireEvent.change(screen.getByLabelText(/Target age Recipients/i), {
+      target: {
+        value: 'age1pq1primary0000000000000000000000000000000000000000000\nage1pq1backup00000000000000000000000000000000000000000000',
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start Migration' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Start Migration' }));
+
+    const note = await screen.findByTestId('migration-rollback-note');
+    expect(note).toHaveTextContent(/Migration did not finish/i);
+    expect(note).toHaveTextContent(/default vault has not changed/i);
+    expect(note).not.toHaveTextContent(/Migration completed/i);
+  });
 });

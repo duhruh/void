@@ -381,6 +381,14 @@ export interface MigrationProgress {
   /** Fine-grained sub-stage label so large binary entries show active progress. */
   phase?: string;
   phaseKind?: 'preparing' | 'decrypting' | 'encrypting' | 'verifying' | 'committing' | 'restoring-yubikey';
+  /** True when a hardware-gated decrypt appears to be waiting for a physical YubiKey tap. */
+  waitingForTouch?: boolean;
+  /** Seconds elapsed while waiting for the current YubiKey tap. */
+  touchWaitSeconds?: number;
+  /** 1-based attempt number when auto-retrying after a touch timeout. */
+  retryAttempt?: number;
+  /** Total attempts allowed when auto-retrying after a touch timeout. */
+  maxRetryAttempts?: number;
 }
 
 export interface MigrationMismatch {
@@ -412,6 +420,30 @@ export interface MigrationResult {
   touchPolicyRestored?: boolean;
   touchRestoreError?: string;
   usedStrategy?: MigrationTouchStrategy;
+  /** Non-empty when partial progress is safely staged and ready for retry or partial finalization. */
+  retryableSessionId?: string;
+  /** Number of entries currently staged in the retryable session. */
+  stagedEntryCount?: number;
+  /** True when the target vault was atomically committed and mounted. */
+  targetCommitted?: boolean;
+  sourceEntryDigests?: Array<{ path: string; hash: string }>;
+  targetEntryDigests?: Array<{ path: string; hash: string }>;
+}
+
+export interface MigrationRetryFailedIpcRequest {
+  sessionId: string;
+  yubikeyAdminPin?: string;
+}
+
+export interface MigrationSessionIpcRequest {
+  sessionId: string;
+}
+
+export interface MigrationFinalizePartialIpcResponse {
+  ok: boolean;
+  targetVault?: VaultDescriptor;
+  migratedEntries: number;
+  totalEntries: number;
 }
 
 export interface MigrationPreflightIpcRequest {

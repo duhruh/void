@@ -25,6 +25,15 @@ import type {
 
 export const DEFAULT_MIGRATION_MAX_BINARY_BYTES = 50 * 1024 * 1024; // 50 MiB
 export const DEFAULT_MIGRATION_BATCH_MAX_BYTES = 32 * 1024 * 1024; // 32 MiB
+export const DEFAULT_TOUCH_HINT_DELAY_MS = 900;
+export const DEFAULT_MAX_TOUCH_TIMEOUT_RETRIES = 2;
+
+export function isTouchTimeoutError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (!msg) return false;
+  if (/cancelled|aborted/i.test(msg)) return false;
+  return /timeout|timed\s*out/i.test(msg);
+}
 
 export const HNDL_FRESH_REPO_EXPLANATION =
   'Migrating into a fresh jj/Git repository is strongly recommended over in-place migration. ' +
@@ -87,6 +96,14 @@ export interface MigrationRequest {
   maxBinaryBytes?: number;
   /** Optional top-level folder prefixes to migrate incrementally. */
   folderPrefixes?: string[];
+  /** Optional explicit entry IDs/paths to migrate (used when retrying failed entries into a staged vault). */
+  onlyEntryIds?: string[];
+  /** Enable live YubiKey tap-wait detection timers during Phase 1 decrypts. */
+  expectHardwareTouch?: boolean;
+  /** Delay before declaring a decrypt is waiting for a physical YubiKey tap. */
+  touchHintDelayMs?: number;
+  /** Automatic retries for transient YubiKey touch timeouts before recording an entry error. */
+  maxTouchTimeoutRetries?: number;
   /** Maximum in-RAM bytes buffered in Phase 1 before flushing Phase 2. */
   batchMaxBytes?: number;
 }
@@ -779,6 +796,107 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     }
   }
 
+  if (req.onlyEntryIds && req.onlyEntryIds.length > 0) {
+    const allowedIds = new Set(req.onlyEntryIds.map((id) => id.trim()).filter(Boolean));
+    if (allowedIds.size > 0) {
+      summaries = summaries.filter(
+        (s) => allowedIds.has(s.id) || allowedIds.has(s.path)
+      );
+    }
+  }
+
+  const expectHardwareTouch = Boolean(req.expectHardwareTouch);
+  const touchHintDelayMs = Math.max(10, req.touchHintDelayMs ?? DEFAULT_TOUCH_HINT_DELAY_MS);
+  const maxTouchTimeoutRetries = Math.max(
+    0,
+    req.maxTouchTimeoutRetries ?? (expectHardwareTouch ? DEFAULT_MAX_TOUCH_TIMEOUT_RETRIES : 0)
+  );
+
+  const runWithTouchMonitor = async <T>(
+    logicalPath: string,
+    completedCount: number,
+    phaseLabel: string,
+    attempt: number,
+    totalAttempts: number,
+    fn: () => Promise<T>
+  ): Promise<T> => {
+    if (!expectHardwareTouch) {
+      return fn();
+    }
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let tickTimer: ReturnType<typeof setInterval> | null = null;
+    let emittedWaiting = false;
+    let waitSeconds = 0;
+
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      emittedWaiting = true;
+      waitSeconds = 1;
+      emitProgress({
+        total: totalEntries,
+        completed: completedCount,
+        currentPath: logicalPath,
+        failed: errors.length,
+        binaryEntries,
+        status: 'migrating',
+        phase: phaseLabel,
+        phaseKind: 'decrypting',
+        waitingForTouch: true,
+        touchWaitSeconds: waitSeconds,
+        ...(totalAttempts > 1 ? { retryAttempt: attempt, maxRetryAttempts: totalAttempts } : {}),
+      });
+      tickTimer = setInterval(() => {
+        waitSeconds += 1;
+        emitProgress({
+          total: totalEntries,
+          completed: completedCount,
+          currentPath: logicalPath,
+          failed: errors.length,
+          binaryEntries,
+          status: 'migrating',
+          phase: phaseLabel,
+          phaseKind: 'decrypting',
+          waitingForTouch: true,
+          touchWaitSeconds: waitSeconds,
+          ...(totalAttempts > 1 ? { retryAttempt: attempt, maxRetryAttempts: totalAttempts } : {}),
+        });
+      }, 1000);
+      if (typeof tickTimer.unref === 'function') {
+        tickTimer.unref();
+      }
+    }, touchHintDelayMs);
+    if (typeof stallTimer.unref === 'function') {
+      stallTimer.unref();
+    }
+
+    try {
+      return await fn();
+    } finally {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+      if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      if (emittedWaiting) {
+        emitProgress({
+          total: totalEntries,
+          completed: completedCount,
+          currentPath: logicalPath,
+          failed: errors.length,
+          binaryEntries,
+          status: 'migrating',
+          phase: phaseLabel,
+          phaseKind: 'decrypting',
+          waitingForTouch: false,
+          touchWaitSeconds: 0,
+        });
+      }
+    }
+  };
+
   totalEntries = summaries.length;
   emitProgress({
     total: totalEntries,
@@ -927,71 +1045,145 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
       const summary = summaries[i];
       const logicalPath = summary.path || summary.id;
 
-      // Phase 1: Tight sequential GPG decrypt burst into RAM
-      emitProgress({
-        total: totalEntries,
-        completed: decryptedSoFar,
-        currentPath: logicalPath,
-        failed: errors.length,
-        binaryEntries,
-        status: 'migrating',
-        phase: 'Decrypting from GPG (fast batch)…',
-        phaseKind: 'decrypting',
-      });
+      const totalAttempts = 1 + maxTouchTimeoutRetries;
+      let lastDecryptErr: unknown = null;
+      let decryptedItem: DecryptedMigrationItem | null = null;
 
-      try {
-        let normalizedEntry: VaultEntry;
-        let isBinary = summary.type === 'binary';
-
-        // Avoid double-decrypting known gopass binary files (gopass show triggers a wasted decrypt before cat).
-        if (req.source.kind === 'gopass' && summary.type === 'binary') {
-          normalizedEntry = synthesizeGopassBinaryEntry(summary, req.target.id);
-        } else {
-          const sourceEntry = await req.source.get(summary.id, ctx);
-          const entryPath = sourceEntry.path || logicalPath;
-          normalizedEntry = {
-            ...sourceEntry,
-            path: entryPath,
-            vaultId: req.target.id,
-          };
-          isBinary = sourceEntry.type === 'binary' || Boolean(sourceEntry.attachmentRef);
+      for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+        if (req.signal?.aborted) {
+          cancelled = true;
+          break;
         }
 
-        const entryPath = normalizedEntry.path || logicalPath;
-        const sourceEntryHash = computeEntryParityHash(normalizedEntry);
-        let sourceBytes: Buffer | null = null;
-        let sourceBinaryHash: string | null = null;
+        const phaseLabel =
+          attempt > 1
+            ? `YubiKey touch timed out — tap your YubiKey to retry (attempt ${attempt}/${totalAttempts})…`
+            : 'Decrypting from GPG (fast batch)…';
 
-        if (isBinary) {
-          emitProgress({
-            total: totalEntries,
-            completed: decryptedSoFar,
-            currentPath: entryPath,
-            failed: errors.length,
-            binaryEntries,
-            status: 'migrating',
-            phase: 'Reading binary attachment from GPG (fast batch)…',
-            phaseKind: 'decrypting',
-          });
-          const sourceStream = await req.source.readBinaryStream(summary.id, ctx);
-          sourceBytes = await readStreamIntoBuffer(sourceStream, maxBinaryBytes, req.signal);
-          sourceBinaryHash = computeBinaryParityHash(sourceBytes);
-        }
-
-        const itemSize =
-          (sourceBytes ? sourceBytes.byteLength : 0) +
-          Buffer.byteLength(normalizedEntry.secret || '', 'utf8') +
-          Buffer.byteLength(normalizedEntry.body || '', 'utf8');
-
-        decryptedBatch.push({
-          summary,
-          entryPath,
-          normalizedEntry,
-          sourceEntryHash,
-          isBinary,
-          sourceBytes,
-          sourceBinaryHash,
+        // Phase 1: Tight sequential GPG decrypt burst into RAM
+        emitProgress({
+          total: totalEntries,
+          completed: decryptedSoFar,
+          currentPath: logicalPath,
+          failed: errors.length,
+          binaryEntries,
+          status: 'migrating',
+          phase: phaseLabel,
+          phaseKind: 'decrypting',
+          waitingForTouch: attempt > 1,
+          touchWaitSeconds: 0,
+          ...(totalAttempts > 1 ? { retryAttempt: attempt, maxRetryAttempts: totalAttempts } : {}),
         });
+
+        try {
+          let normalizedEntry: VaultEntry;
+          let isBinary = summary.type === 'binary';
+
+          // Avoid double-decrypting known gopass binary files (gopass show triggers a wasted decrypt before cat).
+          if (req.source.kind === 'gopass' && summary.type === 'binary') {
+            normalizedEntry = synthesizeGopassBinaryEntry(summary, req.target.id);
+          } else {
+            const sourceEntry = await runWithTouchMonitor(
+              logicalPath,
+              decryptedSoFar,
+              phaseLabel,
+              attempt,
+              totalAttempts,
+              () => req.source.get(summary.id, ctx)
+            );
+            const entryPath = sourceEntry.path || logicalPath;
+            normalizedEntry = {
+              ...sourceEntry,
+              path: entryPath,
+              vaultId: req.target.id,
+            };
+            isBinary = sourceEntry.type === 'binary' || Boolean(sourceEntry.attachmentRef);
+          }
+
+          const entryPath = normalizedEntry.path || logicalPath;
+          const sourceEntryHash = computeEntryParityHash(normalizedEntry);
+          let sourceBytes: Buffer | null = null;
+          let sourceBinaryHash: string | null = null;
+
+          if (isBinary) {
+            const binPhaseLabel =
+              attempt > 1
+                ? `YubiKey touch timed out — tap your YubiKey to retry binary (attempt ${attempt}/${totalAttempts})…`
+                : 'Reading binary attachment from GPG (fast batch)…';
+            emitProgress({
+              total: totalEntries,
+              completed: decryptedSoFar,
+              currentPath: entryPath,
+              failed: errors.length,
+              binaryEntries,
+              status: 'migrating',
+              phase: binPhaseLabel,
+              phaseKind: 'decrypting',
+              waitingForTouch: attempt > 1,
+              touchWaitSeconds: 0,
+              ...(totalAttempts > 1 ? { retryAttempt: attempt, maxRetryAttempts: totalAttempts } : {}),
+            });
+            sourceBytes = await runWithTouchMonitor(
+              entryPath,
+              decryptedSoFar,
+              binPhaseLabel,
+              attempt,
+              totalAttempts,
+              async () => {
+                const sourceStream = await req.source.readBinaryStream(summary.id, ctx);
+                return readStreamIntoBuffer(sourceStream, maxBinaryBytes, req.signal);
+              }
+            );
+            sourceBinaryHash = computeBinaryParityHash(sourceBytes);
+          }
+
+          decryptedItem = {
+            summary,
+            entryPath,
+            normalizedEntry,
+            sourceEntryHash,
+            isBinary,
+            sourceBytes,
+            sourceBinaryHash,
+          };
+          lastDecryptErr = null;
+          break;
+        } catch (err) {
+          if (req.signal?.aborted) {
+            cancelled = true;
+            lastDecryptErr = null;
+            break;
+          }
+          lastDecryptErr = err;
+          if (attempt < totalAttempts && isTouchTimeoutError(err)) {
+            emitProgress({
+              total: totalEntries,
+              completed: decryptedSoFar,
+              currentPath: logicalPath,
+              failed: errors.length,
+              binaryEntries,
+              status: 'migrating',
+              phase: 'YubiKey touch timed out — tap your YubiKey to retry…',
+              phaseKind: 'decrypting',
+              waitingForTouch: true,
+              touchWaitSeconds: 0,
+              retryAttempt: attempt + 1,
+              maxRetryAttempts: totalAttempts,
+            });
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (cancelled) break;
+
+      if (decryptedItem) {
+        const itemSize =
+          (decryptedItem.sourceBytes ? decryptedItem.sourceBytes.byteLength : 0) +
+          Buffer.byteLength(decryptedItem.normalizedEntry.secret || '', 'utf8') +
+          Buffer.byteLength(decryptedItem.normalizedEntry.body || '', 'utf8');
+        decryptedBatch.push(decryptedItem);
         bufferedBytes += itemSize;
         decryptedSoFar += 1;
 
@@ -1002,15 +1194,11 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
           await flushBatch(toFlush);
           if (cancelled) break;
         }
-      } catch (err) {
-        if (req.signal?.aborted) {
-          cancelled = true;
-          break;
-        }
+      } else if (lastDecryptErr !== null) {
         errors.push({
           id: summary.id,
           path: logicalPath,
-          message: err instanceof Error ? err.message : String(err),
+          message: lastDecryptErr instanceof Error ? lastDecryptErr.message : String(lastDecryptErr),
         });
       }
     }
@@ -1046,6 +1234,8 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     failed: errors.length,
     binaryEntries,
     status: cancelled ? 'cancelled' : verifiedParity ? 'completed' : 'failed',
+    waitingForTouch: false,
+    touchWaitSeconds: 0,
   });
 
   return {
@@ -1059,5 +1249,7 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     sourceDigest,
     targetDigest,
     errors,
+    sourceEntryDigests: sourceDigests,
+    targetEntryDigests: targetDigests,
   };
 }
