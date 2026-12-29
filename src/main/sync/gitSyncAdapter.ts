@@ -280,6 +280,13 @@ export class GitSyncAdapter implements VcsSyncAdapter {
     return this.deps.runCommand('git', args, cwd);
   }
 
+  private execGitBuffer(args: string[], cwd: string, timeoutMs?: number): Promise<VcsBufferCommandResult> {
+    if (this.extraEnv) {
+      return this.deps.runCommandBuffer!('git', args, cwd, timeoutMs, this.extraEnv);
+    }
+    return this.deps.runCommandBuffer!('git', args, cwd);
+  }
+
   async detect(repoPath: string): Promise<boolean> {
     return findAncestorMarker(repoPath, '.git', this.deps.existsSync) !== null;
   }
@@ -290,25 +297,25 @@ export class GitSyncAdapter implements VcsSyncAdapter {
     if (options?.defaultBranch) {
       args.push('-b', options.defaultBranch);
     }
-    const res = await this.deps.runCommand('git', args, repoPath);
+    const res = await this.execGit(args, repoPath);
     if (res.exitCode !== 0) {
       throw new VcsSyncError(`git init failed: ${res.stderr.trim() || res.stdout.trim()}`, res.error);
     }
   }
 
   async commit(repoPath: string, message: string): Promise<void> {
-    const addRes = await this.deps.runCommand('git', ['add', '-A'], repoPath);
+    const addRes = await this.execGit(['add', '-A'], repoPath);
     if (addRes.exitCode !== 0) {
       throw new VcsSyncError(`git add failed: ${addRes.stderr.trim() || addRes.stdout.trim()}`, addRes.error);
     }
 
-    const diffRes = await this.deps.runCommand('git', ['diff', '--cached', '--quiet'], repoPath);
+    const diffRes = await this.execGit(['diff', '--cached', '--quiet'], repoPath);
     if (diffRes.exitCode === 0) {
       // Nothing staged to commit
       return;
     }
 
-    const commitRes = await this.deps.runCommand('git', ['commit', '-m', message], repoPath);
+    const commitRes = await this.execGit(['commit', '-m', message], repoPath);
     if (commitRes.exitCode !== 0) {
       throw new VcsSyncError(
         `git commit failed: ${commitRes.stderr.trim() || commitRes.stdout.trim()}`,
@@ -611,7 +618,7 @@ export class GitSyncAdapter implements VcsSyncAdapter {
   }
 
   async status(repoPath: string): Promise<VcsStatus> {
-    const res = await this.deps.runCommand('git', ['status', '--porcelain', '-b'], repoPath);
+    const res = await this.execGit(['status', '--porcelain', '-b'], repoPath);
     if (res.exitCode !== 0) {
       throw new VcsSyncError(
         `git status failed: ${res.stderr.trim() || res.stdout.trim()}`,
@@ -634,7 +641,7 @@ export class GitSyncAdapter implements VcsSyncAdapter {
     } else if (revision === 'remote') {
       gitRev = '@{u}';
     } else {
-      const baseRes = await this.deps.runCommand('git', ['merge-base', 'HEAD', '@{u}'], repoPath);
+      const baseRes = await this.execGit(['merge-base', 'HEAD', '@{u}'], repoPath);
       if (isSpawnMissingBinaryError(baseRes.error)) {
         throw new VcsSyncError(`git executable not found: ${baseRes.error?.message}`, baseRes.error);
       }
@@ -647,7 +654,7 @@ export class GitSyncAdapter implements VcsSyncAdapter {
       }
     }
 
-    const showRes = await this.deps.runCommandBuffer!('git', ['show', `${gitRev}:${posixPath}`], repoPath);
+    const showRes = await this.execGitBuffer(['show', `${gitRev}:${posixPath}`], repoPath);
     if (isSpawnMissingBinaryError(showRes.error)) {
       throw new VcsSyncError(`git executable not found: ${showRes.error?.message}`, showRes.error);
     }
