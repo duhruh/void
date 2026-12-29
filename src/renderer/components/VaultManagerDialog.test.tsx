@@ -157,7 +157,162 @@ describe('VaultManagerDialog', () => {
         path: '/vaults/main-pq',
         vcs: 'jj',
         recipients: ['age1pq1primary0000000000000000000000000000000000000000000'],
+        writeReadme: true,
       });
+    });
+  });
+
+  it('allows disabling README generation on create and supports README dialog on mounted vaults', async () => {
+    const previewReadme = vi.fn().mockResolvedValue({
+      exists: false,
+      isVoidManaged: false,
+      isNested: true,
+      relativeSubdir: 'secrets',
+      previewMarkdown: '# Preview\n\n<script>alert(1)</script>\n\n[Docs](https://duhruh.me/void/docs.html)',
+    });
+    const getReadmeStatus = vi.fn().mockResolvedValue({
+      exists: true,
+      isVoidManaged: false,
+      isNested: false,
+      previewMarkdown: '# Void Vault README',
+    });
+    const writeReadme = vi.fn().mockResolvedValue({
+      ok: true,
+      written: true,
+      existedBefore: true,
+      overwrote: true,
+      skippedExisting: false,
+      committed: true,
+      isNested: false,
+    });
+
+    Object.assign(window.vault!, { previewReadme, getReadmeStatus, writeReadme });
+
+    render(
+      <VaultManagerDialog
+        open={true}
+        onClose={vi.fn()}
+        vaults={sampleVaults}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onStartMigration={vi.fn()}
+      />
+    );
+
+    // Open README dialog on a mounted vault
+    fireEvent.click(screen.getByTestId(`vault-readme-btn-${sampleVaults[1].id}`));
+    expect(await screen.findByTestId('vault-readme-dialog')).toBeInTheDocument();
+    expect(await screen.findByTestId('vault-dialog-readme-status-chip')).toHaveTextContent(
+      /Custom README exists/i
+    );
+    fireEvent.click(screen.getByTestId('vault-dialog-readme-write-btn'));
+    await waitFor(() => {
+      expect(writeReadme).toHaveBeenCalledWith({
+        vaultId: sampleVaults[1].id,
+        overwrite: true,
+        commit: true,
+        syncAfter: false,
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('vault-readme-dialog')).not.toBeInTheDocument();
+    });
+
+    // Unchecking writeReadme on Create New Vault omits writeReadme from createVault
+    fireEvent.click(screen.getByRole('tab', { name: 'Create New Vault' }));
+    const checkbox = screen.getByTestId('create-readme-checkbox');
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.change(screen.getByLabelText('Vault Alias'), { target: { value: 'no-readme' } });
+    fireEvent.change(screen.getByLabelText('Repository Directory Path'), {
+      target: { value: '/vaults/no-readme' },
+    });
+    fireEvent.change(screen.getByLabelText(/Initial age Recipients/i), {
+      target: { value: 'age1pq1primary0000000000000000000000000000000000000000000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Vault' }));
+
+    await waitFor(() => {
+      expect(window.vault?.createVault).toHaveBeenCalledWith({
+        alias: 'no-readme',
+        kind: 'void-native',
+        path: '/vaults/no-readme',
+        vcs: 'jj',
+        recipients: ['age1pq1primary0000000000000000000000000000000000000000000'],
+      });
+    });
+  });
+
+  it('auto-checks README when attaching a remote to a new local vault with no README, and defaults unchecked when README exists', async () => {
+    const getRemote = vi.fn().mockResolvedValue({
+      remoteUrl: null,
+      sshAuthMode: 'void-managed',
+      vcs: 'jj',
+      readmeExists: false,
+      readmeIsVoidManaged: false,
+      isNested: false,
+    });
+    const setRemote = vi.fn().mockResolvedValue({
+      vault: { ...sampleVaults[1], remoteUrl: 'git@github.com:duhruh/fresh.git' },
+      remote: {
+        remoteUrl: 'git@github.com:duhruh/fresh.git',
+        sshAuthMode: 'void-managed',
+        readmeExists: true,
+        readmeIsVoidManaged: true,
+      },
+      pushed: true,
+      readmeWritten: true,
+    });
+    const ensureSshKey = vi.fn().mockResolvedValue({
+      keyId: 'personal',
+      keyPath: '/tmp/personal_ed25519',
+      publicKeyPath: '/tmp/personal_ed25519.pub',
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest void',
+      fingerprint: 'SHA256:testfp',
+      algorithm: 'ed25519',
+      created: true,
+    });
+    Object.assign(window.vault!, {
+      getRemote,
+      setRemote,
+      ensureSshKey,
+      getGhCliStatus: vi.fn().mockResolvedValue({ available: false, authenticated: false }),
+      testRemote: vi.fn().mockResolvedValue({ ok: true, reachable: true, empty: true, message: 'OK' }),
+    });
+
+    render(
+      <VaultManagerDialog
+        open={true}
+        onClose={vi.fn()}
+        vaults={sampleVaults}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onStartMigration={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId(`configure-remote-btn-${sampleVaults[1].id}`));
+    expect(await screen.findByTestId('configure-remote-dialog')).toBeInTheDocument();
+    await waitFor(() => expect(getRemote).toHaveBeenCalledWith(sampleVaults[1].id));
+
+    fireEvent.change(screen.getByTestId('edit-remote-url-input'), {
+      target: { value: 'git@github.com:duhruh/fresh.git' },
+    });
+
+    const readmeCheckbox = await screen.findByTestId('edit-remote-readme-checkbox');
+    expect(readmeCheckbox).toBeChecked();
+
+    fireEvent.click(screen.getByTestId('save-and-sync-remote-btn'));
+    await waitFor(() => {
+      expect(setRemote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          vaultId: sampleVaults[1].id,
+          remoteUrl: 'git@github.com:duhruh/fresh.git',
+          pushNow: true,
+          writeReadme: true,
+        })
+      );
     });
   });
 

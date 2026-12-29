@@ -49,6 +49,34 @@ describe('GitSyncAdapter', () => {
     expect(runCommand).not.toHaveBeenCalledWith('git', ['commit', '-m', 'noop'], '/vault');
   });
 
+  it('commits only specified relative paths with commitFiles and rejects traversal', async () => {
+    const runCommand = vi.fn()
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 }) // git add -- README.md
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 1 }) // git diff --cached --quiet -- README.md
+      .mockResolvedValueOnce({ stdout: '[main abc] add readme', stderr: '', exitCode: 0 }) // git commit -- README.md
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 }) // git add -- README.md
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 }); // git diff --cached --quiet -- README.md (clean)
+
+    const adapter = new GitSyncAdapter({ runCommand });
+
+    await adapter.commitFiles('/vault/sub', ['README.md'], 'void: add vault README.md');
+    expect(runCommand).toHaveBeenNthCalledWith(1, 'git', ['add', '--', 'README.md'], '/vault/sub');
+    expect(runCommand).toHaveBeenNthCalledWith(
+      3,
+      'git',
+      ['commit', '-m', 'void: add vault README.md', '--', 'README.md'],
+      '/vault/sub'
+    );
+
+    runCommand.mockClear();
+    await adapter.commitFiles('/vault/sub', ['README.md'], 'noop');
+    expect(runCommand).toHaveBeenCalledTimes(2);
+
+    await expect(adapter.commitFiles('/vault/sub', ['../outside.md'], 'bad')).rejects.toThrow(
+      /traversal/i
+    );
+  });
+
   it('handles sync gracefully when no remote is configured', async () => {
     const runCommand = vi.fn().mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
     const adapter = new GitSyncAdapter({ runCommand });

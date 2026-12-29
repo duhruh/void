@@ -146,6 +146,7 @@ import type {
   MoveBatchResult,
   MoveOperation,
   PolicyEscalationSummary,
+  PreviewVaultReadmeOptions,
   RecipientInfo,
   ReleaseNotesInfo,
   RotateRecipientsResult,
@@ -157,9 +158,12 @@ import type {
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultReadmeStatus,
   VaultRemoteInfo,
   VaultTestUnlockResult,
   VcsCapabilities,
+  WriteVaultReadmeOptions,
+  WriteVaultReadmeResult,
   YubiKeyListResult,
   YubiKeyProvisionEvent,
   YubiKeyProvisionStartRequest,
@@ -499,6 +503,12 @@ contextBridge.exposeInMainWorld('vault', {
     ipcRenderer.invoke('vault:get-remote', vaultId),
   setRemote: (options: SetVaultRemoteOptions): Promise<SetVaultRemoteResult> =>
     ipcRenderer.invoke('vault:set-remote', options),
+  getReadmeStatus: (vaultId: string): Promise<VaultReadmeStatus> =>
+    ipcRenderer.invoke('vault:readme-status', vaultId),
+  previewReadme: (options: PreviewVaultReadmeOptions): Promise<VaultReadmeStatus> =>
+    ipcRenderer.invoke('vault:readme-preview', options),
+  writeReadme: (options: WriteVaultReadmeOptions): Promise<WriteVaultReadmeResult> =>
+    ipcRenderer.invoke('vault:write-readme', options),
   testRemote: (options: TestRemoteOptions): Promise<TestRemoteResult> =>
     ipcRenderer.invoke('vault:test-remote', options),
   cloneVault: (options: CloneVaultOptions): Promise<CloneVaultResult> =>

@@ -54,6 +54,44 @@ describe('JjSyncAdapter', () => {
     expect(runCommand).toHaveBeenCalledWith('jj', ['--no-pager', 'status'], '/jj-vault');
   });
 
+  it('commits only specified relative paths with commitFiles and rejects traversal', async () => {
+    const runCommand = vi.fn()
+      .mockResolvedValueOnce({ stdout: 'README.md\n', stderr: '', exitCode: 0 })
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 })
+      .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+
+    const adapter = new JjSyncAdapter({ runCommand });
+
+    await adapter.commitFiles('/jj-vault', ['README.md'], 'void: add vault README.md');
+    expect(runCommand).toHaveBeenNthCalledWith(
+      1,
+      'jj',
+      ['--no-pager', 'diff', '--name-only', 'README.md'],
+      '/jj-vault'
+    );
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'jj',
+      ['--no-pager', 'commit', '-m', 'void: add vault README.md', 'README.md'],
+      '/jj-vault'
+    );
+    expect(runCommand).toHaveBeenNthCalledWith(
+      3,
+      'jj',
+      ['--no-pager', 'bookmark', 'set', 'main', '-r', '@-'],
+      '/jj-vault'
+    );
+
+    runCommand.mockClear();
+    await adapter.commitFiles('/jj-vault', ['README.md'], 'noop');
+    expect(runCommand).toHaveBeenCalledTimes(1);
+
+    await expect(adapter.commitFiles('/jj-vault', ['../escape.md'], 'bad')).rejects.toThrow(
+      /traversal/i
+    );
+  });
+
   it('handles sync gracefully when no remote is configured', async () => {
     const runCommand = vi.fn().mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
     const adapter = new JjSyncAdapter({ runCommand });

@@ -209,6 +209,46 @@ export class JjSyncAdapter implements VcsSyncAdapter {
     }
   }
 
+  async commitFiles(repoPath: string, relativePaths: string[], message: string): Promise<void> {
+    const normalized = relativePaths.map((p) => normalizeVcsRelativePath(p));
+    if (normalized.length === 0) {
+      return;
+    }
+
+    const diffRes = await this.execJj(
+      ['--no-pager', 'diff', '--name-only', ...normalized],
+      repoPath
+    );
+    if (diffRes.exitCode !== 0) {
+      throw new VcsSyncError(
+        `jj diff failed: ${diffRes.stderr.trim() || diffRes.stdout.trim()}`,
+        diffRes.error
+      );
+    }
+    if (!diffRes.stdout.trim()) {
+      return;
+    }
+
+    const res = await this.execJj(['--no-pager', 'commit', '-m', message, ...normalized], repoPath);
+    if (res.exitCode !== 0) {
+      throw new VcsSyncError(
+        `jj commit failed: ${res.stderr.trim() || res.stdout.trim()}`,
+        res.error
+      );
+    }
+
+    const bookmarkRes = await this.execJj(
+      ['--no-pager', 'bookmark', 'set', this.defaultBranch, '-r', '@-'],
+      repoPath
+    );
+    if (bookmarkRes.exitCode !== 0) {
+      throw new VcsSyncError(
+        `jj bookmark set failed: ${bookmarkRes.stderr.trim() || bookmarkRes.stdout.trim()}`,
+        bookmarkRes.error
+      );
+    }
+  }
+
   async getRemote(repoPath: string, remoteName = 'origin'): Promise<string | null> {
     const res = await this.execJj(['--no-pager', 'git', 'remote', 'list'], repoPath);
     if (res.exitCode !== 0) {

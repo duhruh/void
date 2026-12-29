@@ -145,6 +145,7 @@ import type {
   MoveBatchResult,
   MoveOperation,
   PolicyEscalationSummary,
+  PreviewVaultReadmeOptions,
   RecipientInfo,
   ReleaseNotesInfo,
   RotateRecipientsResult,
@@ -156,9 +157,12 @@ import type {
   VaultDescriptor,
   VaultEntry,
   VaultEntrySummary,
+  VaultReadmeStatus,
   VaultRemoteInfo,
   VaultTestUnlockResult,
   VcsCapabilities,
+  WriteVaultReadmeOptions,
+  WriteVaultReadmeResult,
   YubiKeyListResult,
   YubiKeyProvisionEvent,
   YubiKeyProvisionStartRequest,
@@ -271,6 +275,9 @@ declare global {
       }): Promise<AddGitHubDeployKeyResult>;
       getRemote?(vaultId: string): Promise<VaultRemoteInfo>;
       setRemote?(options: SetVaultRemoteOptions): Promise<SetVaultRemoteResult>;
+      getReadmeStatus?(vaultId: string): Promise<VaultReadmeStatus>;
+      previewReadme?(options: PreviewVaultReadmeOptions): Promise<VaultReadmeStatus>;
+      writeReadme?(options: WriteVaultReadmeOptions): Promise<WriteVaultReadmeResult>;
       testRemote?(options: TestRemoteOptions): Promise<TestRemoteResult>;
       cloneVault?(options: CloneVaultOptions): Promise<CloneVaultResult>;
       createVault?(options: CreateVaultOptions): Promise<VaultDescriptor>;
