@@ -53,6 +53,13 @@ function hasBinary(bin: string): boolean {
   }
 }
 
+const TEST_GIT_ENV = {
+  GIT_AUTHOR_NAME: 'Void Test',
+  GIT_AUTHOR_EMAIL: 'test@void.local',
+  GIT_COMMITTER_NAME: 'Void Test',
+  GIT_COMMITTER_EMAIL: 'test@void.local',
+};
+
 function configureGitIdentity(repoDir: string) {
   execFileSync('git', ['config', 'user.email', 'test@void.local'], { cwd: repoDir, windowsHide: true });
   execFileSync('git', ['config', 'user.name', 'Void Test'], { cwd: repoDir, windowsHide: true });
@@ -91,7 +98,7 @@ describe('Real VCS bare-remote sync integration', () => {
     execFileSync('git', ['init', '--bare', '-b', 'main', bareDir], { windowsHide: true });
 
     let decryptCount1 = 0;
-    const git1 = new GitSyncAdapter();
+    const git1 = new GitSyncAdapter(undefined, { env: TEST_GIT_ENV });
     const backend1 = new VoidNativeBackend({
       id: 'personal',
       repoPath: device1Dir,
@@ -103,7 +110,6 @@ describe('Real VCS bare-remote sync integration', () => {
 
     await backend1.init({ defaultBranch: 'main' });
     configureGitIdentity(device1Dir);
-    await git1.commit(device1Dir, 'void: init git identity'); // ensures commit uses configured identity if needed
 
     await backend1.put(makeEntry('site/one', 'secret-1'), {});
     await git1.setRemote(device1Dir, bareDir);
@@ -114,7 +120,7 @@ describe('Real VCS bare-remote sync integration', () => {
     expect(decryptCount1).toBe(preSyncDecrypts);
 
     // Clone on device 2
-    const git2 = new GitSyncAdapter();
+    const git2 = new GitSyncAdapter(undefined, { env: TEST_GIT_ENV });
     await git2.clone(bareDir, device2Dir);
     configureGitIdentity(device2Dir);
     const backend2 = new VoidNativeBackend({
