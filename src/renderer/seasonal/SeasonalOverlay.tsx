@@ -16,7 +16,7 @@ interface SeasonalOverlayProps {
   allowFrost?: boolean;
 }
 
-export default function SeasonalOverlay({
+function SeasonalOverlay({
   surface,
   config,
   isDarkMode,
@@ -117,3 +117,5 @@ export default function SeasonalOverlay({
     </div>
   );
 }
+
+export default React.memo(SeasonalOverlay);

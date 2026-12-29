@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ThemeProvider, createTheme, CssBaseline } from '@mui/material';
+import { ThemeProvider, createTheme, CssBaseline, Box, Typography, Button } from '@mui/material';
 import QuickAccess from './components/QuickAccess';
 import QuickCreatePopup from './components/QuickCreatePopup';
 import Dashboard from './components/Dashboard';
@@ -18,6 +18,65 @@ import {
   resolveElevatedSurface,
   resolveOnSurfaceColor,
 } from './utils/ambientState';
+
+interface AppErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  AppErrorBoundaryState
+> {
+  state: AppErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error): AppErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error?.message || 'An unexpected rendering error occurred.',
+    };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('Void UI ErrorBoundary caught error:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <Box
+          data-testid="app-error-boundary"
+          sx={{
+            height: '100vh',
+            width: '100vw',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 2,
+            p: 3,
+            textAlign: 'center',
+          }}
+        >
+          <Typography variant="h6" sx={{ fontWeight: 600 }}>
+            Something went wrong displaying Void
+          </Typography>
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ maxWidth: 480, fontFamily: 'monospace', wordBreak: 'break-word' }}
+          >
+            {this.state.message}
+          </Typography>
+          <Button variant="contained" onClick={() => window.location.reload()}>
+            Reload Void
+          </Button>
+        </Box>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [route, setRoute] = useState<string>(() => {
@@ -271,21 +330,23 @@ export default function App() {
   return (
     <ThemeProvider theme={muiTheme}>
       <CssBaseline />
-      {route === 'quick-access' ? (
-        <QuickAccess config={config} />
-      ) : route === 'quick-create' ? (
-        <QuickCreatePopup config={config} />
-      ) : route === 'pwgen' ? (
-        <PwgenPopup config={config} />
-      ) : route === 'gatekeeper' ? (
-        <GatekeeperPopup config={config} />
-      ) : route === 'firewall-intercept' ? (
-        <FirewallInterceptCard onDismiss={() => window.close()} />
-      ) : route === 'pinentry' ? (
-        <PinentryPopup config={config} />
-      ) : (
-        <Dashboard config={config} setConfig={setConfig} />
-      )}
+      <AppErrorBoundary>
+        {route === 'quick-access' ? (
+          <QuickAccess config={config} />
+        ) : route === 'quick-create' ? (
+          <QuickCreatePopup config={config} />
+        ) : route === 'pwgen' ? (
+          <PwgenPopup config={config} />
+        ) : route === 'gatekeeper' ? (
+          <GatekeeperPopup config={config} />
+        ) : route === 'firewall-intercept' ? (
+          <FirewallInterceptCard onDismiss={() => window.close()} />
+        ) : route === 'pinentry' ? (
+          <PinentryPopup config={config} />
+        ) : (
+          <Dashboard config={config} setConfig={setConfig} />
+        )}
+      </AppErrorBoundary>
     </ThemeProvider>
   );
 }
