@@ -146,6 +146,7 @@ import type {
   MoveOperation,
   PolicyEscalationSummary,
   RecipientInfo,
+  ReleaseNotesInfo,
   RotateRecipientsResult,
   SetVaultRemoteOptions,
   SetVaultRemoteResult,
@@ -196,6 +197,7 @@ declare global {
       importBinarySecret(secretPath: string, localPath: string): Promise<void>;
       exportBinarySecret(secretPath: string, filename: string): Promise<void>;
       getVersion(): Promise<string>;
+      getReleaseNotes?(version?: string): Promise<ReleaseNotesInfo>;
       checkForUpdates(): Promise<{ updateAvailable: boolean; version?: string; status?: UpdateStatus; error?: string }>;
       getUpdateStatus?(): Promise<UpdateStatus>;
       downloadUpdate?(): Promise<UpdateStatus>;

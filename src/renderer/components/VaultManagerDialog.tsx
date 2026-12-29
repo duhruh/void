@@ -35,6 +35,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
 import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMoreOutlined';
 import CloudSyncIcon from '@mui/icons-material/CloudSyncOutlined';
+import AttachFileIcon from '@mui/icons-material/AttachFileOutlined';
 import type {
   CloneVaultResult,
   SshAuthMode,
@@ -526,7 +527,7 @@ export default function VaultManagerDialog({
         </Tabs>
       </Box>
 
-      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2.5, minHeight: 340 }}>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2.5, pt: 3, pb: 2.5, minHeight: 380 }}>
         {error && (
           <Alert severity="error" onClose={() => setError('')}>
             {error}
@@ -535,27 +536,69 @@ export default function VaultManagerDialog({
 
         {/* TAB 0: Mounted Vaults */}
         {tab === 0 && (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.75 }}>
             {vaults.length === 0 ? (
-              <Typography variant="body2" sx={{ color: 'var(--color-outline)', py: 3, textAlign: 'center' }}>
+              <Typography variant="body2" sx={{ color: 'var(--color-outline)', py: 4, textAlign: 'center' }}>
                 No vaults mounted yet. Create a new Void Native (Age PQ) vault or mount an existing store.
               </Typography>
             ) : (
-              <List sx={{ border: '1px solid var(--color-surface-variant)', borderRadius: '12px', p: 0 }}>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.75 }}>
                 {vaults.map((v) => {
                   const badge = getVaultKindBadge(v.kind);
                   return (
-                    <ListItem
+                    <Box
                       key={v.id}
                       data-testid={`vault-row-${v.id}`}
                       sx={{
-                        borderBottom: '1px solid var(--color-surface-variant)',
-                        '&:last-child': { borderBottom: 'none' },
-                        flexWrap: 'wrap',
-                        gap: 1,
+                        border: '1px solid var(--color-surface-variant)',
+                        borderRadius: '14px',
+                        p: 2.25,
+                        backgroundColor: 'rgba(255, 255, 255, 0.015)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 1.5,
                       }}
-                      secondaryAction={
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                    >
+                      {/* Header Row: Title + Chips | Right-aligned Primary Actions */}
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: 1.5,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+                          <Typography variant="subtitle1" sx={{ fontWeight: 600, lineHeight: 1.3, mr: 0.5 }}>
+                            {v.alias === 'root' ? 'Root Store (root)' : v.alias}
+                          </Typography>
+                          <Chip
+                            size="small"
+                            label={badge.label}
+                            color={badge.color}
+                            sx={{ height: 22, fontSize: '0.7rem', fontWeight: 600 }}
+                          />
+                          {v.vcs && (
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              label={v.vcs}
+                              sx={{ height: 22, fontSize: '0.7rem', fontFamily: 'var(--font-mono)' }}
+                            />
+                          )}
+                          {v.isDefault && (
+                            <Chip size="small" variant="outlined" color="primary" label="Default" sx={{ height: 22, fontSize: '0.7rem' }} />
+                          )}
+                          {v.readOnly && (
+                            <Chip size="small" variant="outlined" color="default" label="Read-Only" sx={{ height: 22, fontSize: '0.7rem' }} />
+                          )}
+                          {v.needsRotation && (
+                            <Chip size="small" color="warning" label="Rotation required" sx={{ height: 22, fontSize: '0.7rem' }} />
+                          )}
+                        </Box>
+
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
                           {v.kind === 'gopass' && (
                             <Button
                               size="small"
@@ -563,7 +606,7 @@ export default function VaultManagerDialog({
                               color="primary"
                               startIcon={<UpgradeIcon fontSize="small" />}
                               onClick={() => onStartMigration(v.id)}
-                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                              sx={{ textTransform: 'none', borderRadius: '8px', whiteSpace: 'nowrap' }}
                             >
                               Upgrade to Age PQ
                             </Button>
@@ -598,80 +641,112 @@ export default function VaultManagerDialog({
                             </IconButton>
                           </Tooltip>
                         </Box>
-                      }
-                    >
-                      <ListItemText
-                        primary={
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', pr: 24 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {v.alias === 'root' ? 'Root Store (root)' : v.alias}
-                            </Typography>
-                            <Chip
-                              size="small"
-                              label={badge.label}
-                              color={badge.color}
-                              sx={{ height: 20, fontSize: '0.68rem', fontWeight: 600 }}
-                            />
-                            {v.vcs && (
-                              <Chip
-                                size="small"
-                                variant="outlined"
-                                label={v.vcs}
-                                sx={{ height: 20, fontSize: '0.68rem', fontFamily: 'var(--font-mono)' }}
-                              />
-                            )}
-                            {v.isDefault && (
-                              <Chip size="small" variant="outlined" color="primary" label="Default" sx={{ height: 20, fontSize: '0.68rem' }} />
-                            )}
-                            {v.readOnly && (
-                              <Chip size="small" variant="outlined" color="default" label="Read-Only" sx={{ height: 20, fontSize: '0.68rem' }} />
-                            )}
-                            {v.needsRotation && (
-                              <Chip size="small" color="warning" label="Rotation required" sx={{ height: 20, fontSize: '0.68rem' }} />
-                            )}
-                            {v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile && (
-                              <Button
-                                size="small"
-                                variant="text"
-                                disabled={busy}
-                                onClick={() => handleAttachIdentityFile(v)}
-                                sx={{ textTransform: 'none', fontSize: '0.68rem', py: 0, px: 0.5, minWidth: 'auto' }}
-                              >
-                                Attach Identity File
-                              </Button>
-                            )}
-                            {window.vault?.setRemote && (
-                              <Button
-                                size="small"
-                                variant="text"
-                                disabled={busy}
-                                startIcon={<CloudSyncIcon sx={{ fontSize: 13 }} />}
-                                onClick={() => void handleOpenConfigureRemote(v)}
-                                sx={{ textTransform: 'none', fontSize: '0.68rem', py: 0, px: 0.5, minWidth: 'auto' }}
-                                data-testid={`configure-remote-btn-${v.id}`}
-                              >
-                                Configure Remote
-                              </Button>
-                            )}
-                          </Box>
-                        }
-                        secondary={
-                          <>
-                            {v.path || 'Default system store'}
-                            {` · Remote: ${v.remoteUrl || 'Local only'}`}
-                            {v.identityFileNames && v.identityFileNames.length > 0
-                              ? ` · Identities: ${v.identityFileNames.join(', ')}`
-                              : ''}
-                          </>
-                        }
-                        secondaryTypographyProps={{
-                          style: { wordBreak: 'break-all', fontFamily: 'var(--font-mono)', fontSize: '0.72rem' },
+                      </Box>
+
+                      {/* Metadata Grid */}
+                      <Box
+                        sx={{
+                          display: 'grid',
+                          gridTemplateColumns: 'auto 1fr',
+                          columnGap: 2,
+                          rowGap: 0.75,
+                          alignItems: 'baseline',
                         }}
-                      />
-                    </ListItem>
+                      >
+                        <Typography variant="caption" sx={{ color: 'var(--color-outline)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: '0.66rem' }}>
+                          Path
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: '0.76rem',
+                            wordBreak: 'break-all',
+                            color: 'var(--color-on-surface-variant)',
+                          }}
+                        >
+                          {v.path || 'Default system store'}
+                        </Typography>
+
+                        <Typography variant="caption" sx={{ color: 'var(--color-outline)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: '0.66rem' }}>
+                          Remote
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontFamily: v.remoteUrl ? 'var(--font-mono)' : 'inherit',
+                            fontSize: '0.76rem',
+                            wordBreak: 'break-all',
+                            color: v.remoteUrl ? 'var(--color-on-surface-variant)' : 'var(--color-outline)',
+                            fontStyle: v.remoteUrl ? 'normal' : 'italic',
+                          }}
+                        >
+                          {v.remoteUrl || 'Local only'}
+                        </Typography>
+
+                        {v.identityFileNames && v.identityFileNames.length > 0 && (
+                          <>
+                            <Typography variant="caption" sx={{ color: 'var(--color-outline)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: '0.66rem' }}>
+                              Identities
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                fontFamily: 'var(--font-mono)',
+                                fontSize: '0.76rem',
+                                wordBreak: 'break-all',
+                                color: 'var(--color-on-surface-variant)',
+                              }}
+                            >
+                              {v.identityFileNames.join(', ')}
+                            </Typography>
+                          </>
+                        )}
+                      </Box>
+
+                      {/* Action Footer */}
+                      {(window.vault?.setRemote || (v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile)) && (
+                        <Box
+                          sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 1,
+                            flexWrap: 'wrap',
+                            pt: 1.25,
+                            borderTop: '1px solid var(--color-surface-variant)',
+                          }}
+                        >
+                          {window.vault?.setRemote && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              disabled={busy}
+                              startIcon={<CloudSyncIcon fontSize="small" />}
+                              onClick={() => void handleOpenConfigureRemote(v)}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                              data-testid={`configure-remote-btn-${v.id}`}
+                            >
+                              Configure Remote
+                            </Button>
+                          )}
+                          {v.kind !== 'gopass' && window.fileTokens?.selectFile && window.vault?.setIdentityFile && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              disabled={busy}
+                              startIcon={<AttachFileIcon fontSize="small" />}
+                              onClick={() => handleAttachIdentityFile(v)}
+                              sx={{ textTransform: 'none', borderRadius: '8px' }}
+                            >
+                              Attach Identity File
+                            </Button>
+                          )}
+                        </Box>
+                      )}
+                    </Box>
                   );
                 })}
-              </List>
+              </Box>
             )}
             <Typography variant="caption" sx={{ color: 'var(--color-outline)' }}>
               Unmounting a vault only removes it from Void&apos;s registry; files on disk are never deleted.
@@ -1038,93 +1113,126 @@ export default function VaultManagerDialog({
 
         {/* TAB 4: Clone from Remote */}
         {tab === 4 && (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
-              Paste an existing Git/SSH repository URL. Void clones it and automatically detects whether it is a <strong>Void Native (Age PQ)</strong>, <strong>Age Git</strong>, or <strong>gopass (GPG)</strong> vault.
-            </Typography>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+            <Box
+              sx={{
+                border: '1px solid var(--color-surface-variant)',
+                borderRadius: '14px',
+                p: 2.25,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                backgroundColor: 'rgba(255, 255, 255, 0.015)',
+              }}
+            >
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                  Repository & SSH Access
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.5 }}>
+                  Paste an existing Git/SSH repository URL. Void clones it and automatically detects whether it is a <strong>Void Native (Age PQ)</strong>, <strong>Age Git</strong>, or <strong>gopass (GPG)</strong> vault.
+                </Typography>
+              </Box>
 
-            <RemoteRepoSetupPanel
-              remoteUrl={cloneRemoteUrl}
-              onRemoteUrlChange={setCloneRemoteUrl}
-              sshAuthMode={cloneSshAuthMode}
-              onSshAuthModeChange={setCloneSshAuthMode}
-              sshKey={cloneSshKey}
-              onSshKeyChange={setCloneSshKey}
-              keyId={cloneAlias.trim() || deriveAliasClient(cloneRemoteUrl) || 'cloned-vault'}
-              keyLabel={`Void Vault (${cloneAlias.trim() || deriveAliasClient(cloneRemoteUrl) || 'clone'})`}
-              disabled={cloneBusy}
-              onNotify={onNotify}
-              testIdPrefix="clone-remote"
-            />
-
-            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-              <TextField
-                size="small"
-                label="Vault Alias"
-                placeholder="e.g. personal"
-                value={cloneAlias}
-                onChange={(e) => {
-                  setCloneAliasCustomized(true);
-                  setCloneAlias(e.target.value);
-                }}
-                sx={{ flex: 2, minWidth: 200 }}
-                inputProps={{ 'data-testid': 'clone-vault-alias' }}
+              <RemoteRepoSetupPanel
+                remoteUrl={cloneRemoteUrl}
+                onRemoteUrlChange={setCloneRemoteUrl}
+                sshAuthMode={cloneSshAuthMode}
+                onSshAuthModeChange={setCloneSshAuthMode}
+                sshKey={cloneSshKey}
+                onSshKeyChange={setCloneSshKey}
+                keyId={cloneAlias.trim() || deriveAliasClient(cloneRemoteUrl) || 'cloned-vault'}
+                keyLabel={`Void Vault (${cloneAlias.trim() || deriveAliasClient(cloneRemoteUrl) || 'clone'})`}
+                disabled={cloneBusy}
+                onNotify={onNotify}
+                testIdPrefix="clone-remote"
               />
-              <TextField
-                select
-                size="small"
-                label="Version Control"
-                value={cloneVcs}
-                onChange={(e) => setCloneVcs(e.target.value as VcsKind)}
-                sx={{ flex: 1, minWidth: 160 }}
-              >
-                <MenuItem value="jj" disabled={!jjInstalled}>
-                  jj (Jujutsu)
-                </MenuItem>
-                <MenuItem value="git">git</MenuItem>
-              </TextField>
             </Box>
 
-            <TextField
-              size="small"
-              label="Destination Directory Path"
-              placeholder="Choose a new or empty directory"
-              value={clonePath}
-              onChange={(e) => {
-                setClonePathCustomized(true);
-                setClonePath(e.target.value);
+            <Box
+              sx={{
+                border: '1px solid var(--color-surface-variant)',
+                borderRadius: '14px',
+                p: 2.25,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                backgroundColor: 'rgba(255, 255, 255, 0.015)',
               }}
-              inputProps={{ 'data-testid': 'clone-vault-path' }}
-              InputProps={{
-                endAdornment: (
-                  <InputAdornment position="end">
-                    <Button
-                      size="small"
-                      onClick={() =>
-                        handleBrowse((dir) => {
-                          setClonePathCustomized(true);
-                          setClonePath(dir);
-                        })
-                      }
-                      sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
-                    >
-                      Browse...
-                    </Button>
-                  </InputAdornment>
-                ),
-              }}
-            />
+            >
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                Local Vault Destination
+              </Typography>
 
-            <FormControlLabel
-              control={
-                <Checkbox
+              <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
+                <TextField
                   size="small"
-                  checked={cloneReadOnly}
-                  onChange={(e) => setCloneReadOnly(e.target.checked)}
+                  label="Vault Alias"
+                  placeholder="e.g. personal"
+                  value={cloneAlias}
+                  onChange={(e) => {
+                    setCloneAliasCustomized(true);
+                    setCloneAlias(e.target.value);
+                  }}
+                  sx={{ flex: 2, minWidth: 220 }}
+                  inputProps={{ 'data-testid': 'clone-vault-alias' }}
                 />
-              }
-              label={<Typography variant="body2">Mount as Read-Only</Typography>}
-            />
+                <TextField
+                  select
+                  size="small"
+                  label="Version Control"
+                  value={cloneVcs}
+                  onChange={(e) => setCloneVcs(e.target.value as VcsKind)}
+                  sx={{ flex: 1, minWidth: 180 }}
+                >
+                  <MenuItem value="jj" disabled={!jjInstalled}>
+                    jj (Jujutsu)
+                  </MenuItem>
+                  <MenuItem value="git">git</MenuItem>
+                </TextField>
+              </Box>
+
+              <TextField
+                size="small"
+                label="Destination Directory Path"
+                placeholder="Choose a new or empty directory"
+                value={clonePath}
+                onChange={(e) => {
+                  setClonePathCustomized(true);
+                  setClonePath(e.target.value);
+                }}
+                inputProps={{ 'data-testid': 'clone-vault-path' }}
+                InputProps={{
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          handleBrowse((dir) => {
+                            setClonePathCustomized(true);
+                            setClonePath(dir);
+                          })
+                        }
+                        sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
+                      >
+                        Browse...
+                      </Button>
+                    </InputAdornment>
+                  ),
+                }}
+              />
+
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={cloneReadOnly}
+                    onChange={(e) => setCloneReadOnly(e.target.checked)}
+                  />
+                }
+                label={<Typography variant="body2">Mount as Read-Only</Typography>}
+              />
+            </Box>
 
             {cloneResult && (
               <Alert

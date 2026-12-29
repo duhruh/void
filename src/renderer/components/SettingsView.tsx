@@ -4,6 +4,7 @@ import {
   Alert,
   Box,
   Button,
+  CircularProgress,
   Divider,
   FormControlLabel,
   IconButton,
@@ -26,12 +27,16 @@ import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUserOutlined';
 import SystemUpdateAltIcon from '@mui/icons-material/SystemUpdateAltOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+import OpenInNewIcon from '@mui/icons-material/OpenInNewOutlined';
+import RefreshIcon from '@mui/icons-material/RefreshOutlined';
 import type {
   AppConfig,
   SeasonalEffectsMode,
   VoidDropIceServer,
   VoidDropSignalingConfig,
 } from '../../main/config';
+import type { ReleaseNotesInfo } from '../../main/core/types';
+import { renderSafeMarkdown, isSafeHttpsUrl } from '../utils/markdownSanitizer';
 import {
   DEFAULT_SIGNALING_URL,
   SignalingClient,
@@ -188,6 +193,36 @@ export default function SettingsView({
   const pendingCommitsRef = useRef<Record<string, () => void>>({});
   const onUpdateConfigRef = useRef(onUpdateConfig);
   onUpdateConfigRef.current = onUpdateConfig;
+
+  const [releaseNotes, setReleaseNotes] = useState<ReleaseNotesInfo | null>(null);
+  const [releaseNotesLoading, setReleaseNotesLoading] = useState(false);
+
+  const loadReleaseNotes = async () => {
+    if (!window.gopass?.getReleaseNotes) return;
+    setReleaseNotesLoading(true);
+    try {
+      const info = await window.gopass.getReleaseNotes(appVersion);
+      setReleaseNotes(info);
+    } catch (err: any) {
+      const cleanVersion = (appVersion || '').replace(/^v/i, '');
+      setReleaseNotes({
+        ok: false,
+        version: cleanVersion,
+        tagName: `v${cleanVersion}`,
+        url: `https://github.com/duhruh/void/releases/tag/v${cleanVersion}`,
+        allReleasesUrl: 'https://github.com/duhruh/void/releases',
+        error: err?.message || 'Unable to fetch release notes.',
+      });
+    } finally {
+      setReleaseNotesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (category === 'updates' && !releaseNotes && !releaseNotesLoading && window.gopass?.getReleaseNotes) {
+      void loadReleaseNotes();
+    }
+  }, [category]);
 
   // Keep draft inputs in sync with external config changes when not actively editing that field
   useEffect(() => {
@@ -1310,42 +1345,160 @@ export default function SettingsView({
           )}
 
           {category === 'updates' && (
-            <Box sx={{ ...CARD_SX, gap: 2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                <VoidLockup
-                  variant="integrated"
-                  animated
-                  height={44}
-                  isDarkMode={isDarkMode}
-                  label="Void"
-                />
-                <Box>
+            <>
+              <Box sx={{ ...CARD_SX, gap: 2 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <VoidLockup
+                    variant="integrated"
+                    animated
+                    height={44}
+                    isDarkMode={isDarkMode}
+                    label="Void"
+                  />
+                  <Box>
+                    <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                      Current Version: v{appVersion}
+                    </Typography>
+                  </Box>
+                </Box>
+
+                <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.6 }}>
+                  Local-first, post-quantum secrets manager and AI agent credential vault.
+                </Typography>
+
+                <Divider />
+
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
                   <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                    Current Version: v{appVersion}
+                    App Version & Updates
                   </Typography>
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      endIcon={<OpenInNewIcon fontSize="small" />}
+                      onClick={() =>
+                        void window.windowControl?.openExternal('https://github.com/duhruh/void/releases')
+                      }
+                      sx={{ textTransform: 'none', borderRadius: '8px' }}
+                    >
+                      All Releases
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      onClick={onCheckForUpdates}
+                      sx={{ textTransform: 'none', borderRadius: '8px' }}
+                    >
+                      Check for Updates Now
+                    </Button>
+                  </Box>
                 </Box>
               </Box>
 
-              <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)', lineHeight: 1.6 }}>
-                A beautiful, secure, cross-platform GUI wrapper for the gopass CLI.
-              </Typography>
+              <Box sx={{ ...CARD_SX, gap: 1.5 }} data-testid="release-notes-card">
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                    What&apos;s New in {releaseNotes?.tagName || `v${appVersion}`}
+                  </Typography>
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    <Button
+                      size="small"
+                      variant="text"
+                      disabled={releaseNotesLoading}
+                      startIcon={releaseNotesLoading ? <CircularProgress size={14} /> : <RefreshIcon fontSize="small" />}
+                      onClick={() => void loadReleaseNotes()}
+                      sx={{ textTransform: 'none' }}
+                    >
+                      Refresh
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      endIcon={<OpenInNewIcon fontSize="small" />}
+                      onClick={() =>
+                        void window.windowControl?.openExternal(
+                          releaseNotes?.url || `https://github.com/duhruh/void/releases/tag/v${appVersion.replace(/^v/i, '')}`
+                        )
+                      }
+                      sx={{ textTransform: 'none', borderRadius: '8px' }}
+                    >
+                      View on GitHub
+                    </Button>
+                  </Box>
+                </Box>
 
-              <Divider />
-
-              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
-                <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
-                  App Version & Updates
-                </Typography>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={onCheckForUpdates}
-                  sx={{ textTransform: 'none', borderRadius: '8px' }}
-                >
-                  Check for Updates Now
-                </Button>
+                {releaseNotesLoading && !releaseNotes ? (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 2 }}>
+                    <CircularProgress size={18} />
+                    <Typography variant="body2" sx={{ color: 'var(--color-on-surface-variant)' }}>
+                      Loading release notes…
+                    </Typography>
+                  </Box>
+                ) : releaseNotes?.ok && releaseNotes.body ? (
+                  <Box
+                    data-testid="release-notes-body"
+                    onClick={(e) => {
+                      const anchor = (e.target as HTMLElement | null)?.closest?.('a');
+                      const href = anchor?.getAttribute('href');
+                      if (href && isSafeHttpsUrl(href)) {
+                        e.preventDefault();
+                        void window.windowControl?.openExternal(href);
+                      }
+                    }}
+                    sx={{
+                      maxHeight: 360,
+                      overflowY: 'auto',
+                      pr: 1,
+                      fontSize: '0.84rem',
+                      lineHeight: 1.6,
+                      color: 'var(--color-on-surface-variant)',
+                      '& h1': { fontSize: '1.05rem', fontWeight: 700, color: 'var(--color-on-surface)', mt: 0, mb: 1 },
+                      '& h2, & h3': { fontSize: '0.92rem', fontWeight: 600, color: 'var(--color-on-surface)', mt: 1.75, mb: 0.75 },
+                      '& p': { mt: 0, mb: 1 },
+                      '& ul, & ol': { pl: 2.5, mt: 0, mb: 1 },
+                      '& li': { mb: 0.5 },
+                      '& code': {
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: '0.78rem',
+                        px: 0.5,
+                        py: 0.15,
+                        borderRadius: '4px',
+                        backgroundColor: 'rgba(128, 128, 128, 0.15)',
+                      },
+                      '& a': { color: 'var(--color-primary)', textDecoration: 'underline', cursor: 'pointer' },
+                    }}
+                    dangerouslySetInnerHTML={{
+                      __html: renderSafeMarkdown(releaseNotes.body, { httpsOnly: true }),
+                    }}
+                  />
+                ) : (
+                  <Alert
+                    severity="info"
+                    action={
+                      <Button
+                        size="small"
+                        color="inherit"
+                        onClick={() =>
+                          void window.windowControl?.openExternal(
+                            releaseNotes?.url || `https://github.com/duhruh/void/releases/tag/v${appVersion.replace(/^v/i, '')}`
+                          )
+                        }
+                        sx={{ textTransform: 'none' }}
+                      >
+                        Open Release Notes
+                      </Button>
+                    }
+                  >
+                    <Typography variant="caption">
+                      {releaseNotes?.error
+                        ? `Could not load release notes inline (${releaseNotes.error}).`
+                        : 'Release notes are available on GitHub.'}
+                    </Typography>
+                  </Alert>
+                )}
               </Box>
-            </Box>
+            </>
           )}
         </Box>
       </Box>
