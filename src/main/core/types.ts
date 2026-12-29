@@ -131,6 +131,7 @@ export interface VaultDescriptor {
   path?: string;
   needsRotation?: boolean;
   identityFileNames?: string[];
+  indexLocked?: boolean;
 }
 
 export interface VaultEntrySummary {
