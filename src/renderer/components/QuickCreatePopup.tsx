@@ -99,13 +99,21 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
   }, []);
 
   const loadMetadata = useCallback(async () => {
-    let defaultVault: { id: string; kind: 'gopass' | 'age-git' | 'void-native' } | null = null;
+    let defaultVault: {
+      id: string;
+      kind: 'gopass' | 'age-git' | 'void-native';
+      indexLocked?: boolean;
+    } | null = null;
     if (window.vault?.listVaults) {
       try {
         const vaults = await window.vault.listVaults();
         const found = vaults.find((v) => v.isDefault) || vaults[0] || null;
         if (found) {
-          defaultVault = { id: found.id, kind: found.kind };
+          defaultVault = {
+            id: found.id,
+            kind: found.kind,
+            ...(found.indexLocked !== undefined ? { indexLocked: found.indexLocked } : {}),
+          };
         }
       } catch {
         defaultVault = null;
@@ -115,6 +123,10 @@ export default function QuickCreatePopup({ config }: QuickCreatePopupProps) {
     defaultVaultKindRef.current = defaultVault?.kind ?? null;
 
     if (defaultVault && defaultVault.kind !== 'gopass' && window.vault?.listEntries) {
+      if (defaultVault.indexLocked) {
+        setExistingSecrets([]);
+        return;
+      }
       try {
         const entries = await window.vault.listEntries(defaultVault.id);
         setExistingSecrets(entries.map((e) => e.path || e.id));

@@ -1876,7 +1876,11 @@ function createQuickAccessWindow(useDevServer: boolean) {
   }
 
   quickAccessWindow.on('blur', () => {
-    if (currentConfig.application.hide_on_blur) {
+    if (
+      currentConfig.application.hide_on_blur &&
+      !pendingGatekeeperResolve &&
+      !hardwareTouchController.isHintVisible()
+    ) {
       quickAccessWindow?.hide();
     }
   });
@@ -4108,8 +4112,37 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('vault:list', async (_, vaultId?: string) => {
+  ipcMain.handle('vault:list', async (event, vaultId?: string) => {
     assertOptionalString(vaultId, 'vaultId');
+    const callerWin = event?.sender ? BrowserWindow.fromWebContents(event.sender) : null;
+    const isHiddenWindow =
+      process.env.VITEST !== 'true' &&
+      process.env.E2E_TEST !== 'true' &&
+      callerWin !== null &&
+      typeof callerWin.isVisible === 'function' &&
+      !callerWin.isVisible();
+    if (isHiddenWindow) {
+      if (vaultId !== undefined) {
+        if (vaultRegistry.has(vaultId)) {
+          const backend = vaultRegistry.get(vaultId);
+          if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
+            return [];
+          }
+        }
+      } else {
+        const mounted = vaultRegistry.listVaults();
+        const lists = await Promise.all(
+          mounted.map(async (v) => {
+            const backend = vaultRegistry.get(v.id);
+            if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
+              return [];
+            }
+            return vaultRegistry.listEntries(v.id);
+          })
+        );
+        return lists.flat();
+      }
+    }
     return vaultRegistry.listEntries(vaultId);
   });
 
