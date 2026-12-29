@@ -130,11 +130,14 @@ import type {
   GenerateAgePqKeyResult,
   IdentityFileInspectionResult,
   IdentityInventory,
+  MigrationFinalizePartialIpcResponse,
   MigrationPreflightIpcRequest,
   MigrationPreflightSummary,
   MigrationProgress,
+  MigrationRetryFailedIpcRequest,
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
+  MigrationSessionIpcRequest,
   MountVaultOptions,
   MoveBatchResult,
   MoveOperation,
@@ -461,6 +464,10 @@ contextBridge.exposeInMainWorld('vault', {
     ipcRenderer.invoke('vault:set-identity-file', vaultId, fileToken),
   pwgen: (argsStr: string): Promise<string> => ipcRenderer.invoke('vault:pwgen', argsStr),
   getVcsCapabilities: (): Promise<VcsCapabilities> => ipcRenderer.invoke('vault:vcs-capabilities'),
+  getDefaultVaultPath: (alias?: string): Promise<{ path: string }> =>
+    alias !== undefined
+      ? ipcRenderer.invoke('vault:get-default-path', alias)
+      : ipcRenderer.invoke('vault:get-default-path'),
   createVault: (options: CreateVaultOptions): Promise<VaultDescriptor> =>
     ipcRenderer.invoke('vault:create', options),
   mountVault: (options: MountVaultOptions): Promise<VaultDescriptor> =>
@@ -484,6 +491,18 @@ contextBridge.exposeInMainWorld('vault', {
     ipcRenderer.invoke('vault:migration-preflight', req),
   runMigration: (req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse> =>
     ipcRenderer.invoke('vault:migration-run', req),
+  retryFailedMigrationEntries: (
+    req: MigrationRetryFailedIpcRequest
+  ): Promise<MigrationRunIpcResponse> =>
+    ipcRenderer.invoke('vault:migration-retry-failed', req),
+  finalizePartialMigration: (
+    req: MigrationSessionIpcRequest
+  ): Promise<MigrationFinalizePartialIpcResponse> =>
+    ipcRenderer.invoke('vault:migration-finalize-partial', req),
+  discardMigrationSession: (req?: MigrationSessionIpcRequest): Promise<boolean> =>
+    req !== undefined
+      ? ipcRenderer.invoke('vault:migration-discard-session', req)
+      : ipcRenderer.invoke('vault:migration-discard-session'),
   cancelMigration: (): Promise<boolean> => ipcRenderer.invoke('vault:migration-cancel'),
   restoreMigrationYubiKeyTouch: (req?: {
     adminPin?: string;

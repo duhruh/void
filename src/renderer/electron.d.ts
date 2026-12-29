@@ -129,11 +129,14 @@ import type {
   GenerateAgePqKeyResult,
   IdentityFileInspectionResult,
   IdentityInventory,
+  MigrationFinalizePartialIpcResponse,
   MigrationPreflightIpcRequest,
   MigrationPreflightSummary,
   MigrationProgress,
+  MigrationRetryFailedIpcRequest,
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
+  MigrationSessionIpcRequest,
   MountVaultOptions,
   MoveBatchResult,
   MoveOperation,
@@ -241,6 +244,7 @@ declare global {
       setIdentityFile?(vaultId: string, fileToken: string): Promise<VaultDescriptor>;
       pwgen?(argsStr: string): Promise<string>;
       getVcsCapabilities?(): Promise<VcsCapabilities>;
+      getDefaultVaultPath?(alias?: string): Promise<{ path: string }>;
       createVault?(options: CreateVaultOptions): Promise<VaultDescriptor>;
       mountVault?(options: MountVaultOptions): Promise<VaultDescriptor>;
       unmountVault?(vaultId: string): Promise<boolean>;
@@ -253,6 +257,13 @@ declare global {
       inspectIdentityToken?(token: string): Promise<IdentityFileInspectionResult>;
       runMigrationPreflight?(req: MigrationPreflightIpcRequest): Promise<MigrationPreflightSummary>;
       runMigration?(req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse>;
+      retryFailedMigrationEntries?(
+        req: MigrationRetryFailedIpcRequest
+      ): Promise<MigrationRunIpcResponse>;
+      finalizePartialMigration?(
+        req: MigrationSessionIpcRequest
+      ): Promise<MigrationFinalizePartialIpcResponse>;
+      discardMigrationSession?(req?: MigrationSessionIpcRequest): Promise<boolean>;
       cancelMigration?(): Promise<boolean>;
       restoreMigrationYubiKeyTouch?(req?: {
         adminPin?: string;

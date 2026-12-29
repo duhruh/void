@@ -293,6 +293,7 @@ import {
   JjSyncAdapter,
 } from './sync/vcsSyncAdapter';
 import {
+  computeAggregateDigest,
   runMigrationPreflight,
   runVaultMigration,
   type MigrationIdentityCheckInput,
@@ -319,11 +320,15 @@ import type {
   IdentityFileInspectionResult,
   IdentityInventory,
   IdentityRef,
+  MigrationFinalizePartialIpcResponse,
   MigrationPreflightCheck,
   MigrationPreflightIpcRequest,
   MigrationProgress,
+  MigrationRetryFailedIpcRequest,
   MigrationRunIpcRequest,
   MigrationRunIpcResponse,
+  MigrationSessionIpcRequest,
+  MigrationTouchStrategy,
   MountVaultOptions,
   RecipientInfo,
   RotateRecipientsResult,
@@ -920,8 +925,152 @@ const sharedAgeCryptoProvider = new AgeCryptoProvider({
   promptHandler: createAgePromptHandler(),
 });
 sharedAgeCryptoProvider.setPromptHandler(createAgePromptHandler());
+interface PendingMigrationSession {
+  sessionId: string;
+  stagingPath: string;
+  stagingBackend: AgeGitBackend | VoidNativeBackend;
+  sourceVaultId: string;
+  source: ReturnType<typeof vaultRegistry.get>;
+  sourceDesc?: VaultDescriptor;
+  targetVaultId: string;
+  targetAlias: string;
+  targetPath: string;
+  targetKind: 'void-native' | 'age-git';
+  resolvedVcs: VcsKind;
+  recipients: RecipientInfo[];
+  identityFilePath: string;
+  identityFileToken?: string;
+  postMigrationIdentityPath?: string;
+  postMigrationIdentityFileToken?: string;
+  failedEntryIds: string[];
+  totalEntries: number;
+  migratedEntries: number;
+  binaryEntries: number;
+  sourceEntryDigests: Array<{ path: string; hash: string }>;
+  targetEntryDigests: Array<{ path: string; hash: string }>;
+  usedStrategy: MigrationTouchStrategy;
+  expectHardwareTouch: boolean;
+}
+
 let activeMigrationController: AbortController | null = null;
+let pendingMigrationSession: PendingMigrationSession | null = null;
 let activeYubiKeyProvisionSession: YubiKeyProvisionSession | null = null;
+
+async function cleanupPendingMigrationSession(sessionId?: string): Promise<void> {
+  const session = pendingMigrationSession;
+  if (!session) return;
+  if (sessionId && session.sessionId !== sessionId) return;
+  pendingMigrationSession = null;
+  if (session.identityFileToken) {
+    fileTokenStore.release(session.identityFileToken);
+  }
+  if (session.postMigrationIdentityFileToken) {
+    fileTokenStore.release(session.postMigrationIdentityFileToken);
+  }
+  await fsPromises.rm(session.stagingPath, { recursive: true, force: true }).catch(() => {});
+}
+
+async function promoteStagedMigration(
+  session: PendingMigrationSession
+): Promise<VaultDescriptor | undefined> {
+  await session.stagingBackend.commitBatch('void: migrate entries from GPG to Age PQ');
+
+  // If targetPath already exists as an empty directory, remove placeholder before atomic rename.
+  if (await pathExists(session.targetPath)) {
+    const entries = await fsPromises.readdir(session.targetPath);
+    if (entries.length > 0) {
+      throw new Error(`Target directory '${session.targetPath}' is no longer empty.`);
+    }
+    await fsPromises.rmdir(session.targetPath);
+  }
+  await fsPromises.rename(session.stagingPath, session.targetPath);
+
+  const existingConfigs = getEffectiveVaultConfigs(currentConfig);
+  const finalIdentityPaths = session.postMigrationIdentityPath
+    ? [session.postMigrationIdentityPath]
+    : [session.identityFilePath];
+  const newTargetConfig: VaultConfig = {
+    id: session.targetVaultId,
+    alias: session.targetAlias,
+    kind: session.targetKind,
+    path: session.targetPath,
+    isDefault: false,
+    vcs: session.resolvedVcs,
+    identityPaths: finalIdentityPaths,
+  };
+
+  // Mark original source vault read-only without modifying its contents or switching default yet.
+  const updatedConfigs = existingConfigs.map((vc) =>
+    vc.id === session.sourceVaultId ? { ...vc, readOnly: true } : vc
+  );
+  updatedConfigs.push(newTargetConfig);
+
+  if (session.sourceDesc) {
+    vaultRegistry.unregister(session.sourceDesc.id);
+    vaultRegistry.register(session.source, {
+      alias: session.sourceDesc.alias,
+      isDefault: session.sourceDesc.isDefault,
+      readOnly: true,
+      vcs: session.sourceDesc.vcs,
+      path: session.sourceDesc.path,
+      needsRotation: session.sourceDesc.needsRotation,
+      identityFileNames: session.sourceDesc.identityFileNames,
+    });
+  }
+
+  const finalBackend = createVaultBackendFromConfig(newTargetConfig);
+  vaultRegistry.register(finalBackend, {
+    alias: session.targetAlias,
+    isDefault: false,
+    vcs: session.resolvedVcs,
+    path: session.targetPath,
+    identityFileNames: getIdentityFileNames(newTargetConfig),
+  });
+  persistVaultConfigs(updatedConfigs);
+
+  if (session.identityFileToken) {
+    fileTokenStore.release(session.identityFileToken);
+  }
+  if (session.postMigrationIdentityFileToken) {
+    fileTokenStore.release(session.postMigrationIdentityFileToken);
+  }
+
+  return findVaultDescriptor(session.targetVaultId);
+}
+
+function createMigrationProgressEmitter(): {
+  emit: (progress: MigrationProgress) => void;
+  clearFlash: () => void;
+} {
+  let flashing = false;
+  const clearFlash = () => {
+    if (flashing) {
+      flashing = false;
+      if (dashboardWindow && !dashboardWindow.isDestroyed() && typeof dashboardWindow.flashFrame === 'function') {
+        dashboardWindow.flashFrame(false);
+      }
+    }
+  };
+  const emit = (progress: MigrationProgress) => {
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+      dashboardWindow.webContents.send('vault:migration-progress', progress);
+      if (progress.waitingForTouch && !dashboardWindow.isFocused()) {
+        if (!flashing) {
+          flashing = true;
+          if (typeof dashboardWindow.flashFrame === 'function') {
+            dashboardWindow.flashFrame(true);
+          }
+          if (process.platform === 'darwin' && typeof app.dock?.bounce === 'function') {
+            app.dock.bounce('informational');
+          }
+        }
+      } else if (progress.waitingForTouch === false) {
+        clearFlash();
+      }
+    }
+  };
+  return { emit, clearFlash };
+}
 
 function computeLocationKey(filePath: string): string {
   const parsed = path.parse(path.resolve(filePath));
@@ -980,6 +1129,43 @@ function approveVaultDirectory(dirPath: string): void {
   if (dirPath && dirPath.trim()) {
     approvedVaultDirectories.add(normalizeDirectoryPath(dirPath));
   }
+}
+
+async function resolveDefaultVaultDirectory(alias?: string): Promise<string> {
+  const baseSlug = slugifyVaultId((alias || '').trim() || 'personal');
+  const vaultsRoot = path.join(os.homedir(), '.void', 'vaults');
+  const mountedNormalized = new Set(
+    [
+      ...(currentConfig?.vaults ?? []).map((v) => v.path),
+      ...vaultRegistry.listVaults().map((v) => v.path || ''),
+    ]
+      .filter(Boolean)
+      .map((p) => normalizeDirectoryPath(p))
+  );
+
+  for (let i = 1; i <= 50; i += 1) {
+    const folderName = i === 1 ? baseSlug : `${baseSlug}-${i}`;
+    const candidate = path.join(vaultsRoot, folderName);
+    if (mountedNormalized.has(normalizeDirectoryPath(candidate))) {
+      continue;
+    }
+    try {
+      const entries = await fsPromises.readdir(candidate);
+      if (entries.length === 0) {
+        approveVaultDirectory(candidate);
+        return candidate;
+      }
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') {
+        approveVaultDirectory(candidate);
+        return candidate;
+      }
+    }
+  }
+
+  const fallback = path.join(vaultsRoot, `${baseSlug}-${randomBytes(3).toString('hex')}`);
+  approveVaultDirectory(fallback);
+  return fallback;
 }
 
 function assertApprovedVaultDirectory(rawPath: string): string {
@@ -3962,6 +4148,11 @@ function setupIpcHandlers() {
     return getVcsCapabilities();
   });
 
+  ipcMain.handle('vault:get-default-path', async (_, alias?: string): Promise<{ path: string }> => {
+    const resolved = await resolveDefaultVaultDirectory(alias);
+    return { path: resolved };
+  });
+
   ipcMain.handle('vault:create', async (_, options: CreateVaultOptions): Promise<VaultDescriptor> => {
     const alias = (options?.alias || '').trim();
     const rawTargetPath = (options?.path || '').trim();
@@ -4767,17 +4958,22 @@ function setupIpcHandlers() {
       stagingBackend = nativeBackend;
     }
 
+    // Clean up any abandoned staging session before starting a fresh migration run.
+    await cleanupPendingMigrationSession();
+
     const controller = new AbortController();
     activeMigrationController = controller;
 
-    const emitMigrationProgress = (progress: MigrationProgress) => {
-      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-        dashboardWindow.webContents.send('vault:migration-progress', progress);
-      }
-    };
+    const progressEmitter = createMigrationProgressEmitter();
+    const emitMigrationProgress = progressEmitter.emit;
 
     const usedStrategy = req.touchStrategy || 'direct';
     const adminPin = typeof req.yubikeyAdminPin === 'string' ? req.yubikeyAdminPin : '';
+    const expectHardwareTouch =
+      source.kind === 'gopass' &&
+      (usedStrategy === 'cached-burst' ||
+        usedStrategy === 'manual-tap' ||
+        (usedStrategy === 'auto-cache' && adminPin.length > 0));
     let touchPolicyChanged = false;
     let touchPolicyRestored = false;
     let touchRestoreError: string | undefined;
@@ -4859,10 +5055,46 @@ function setupIpcHandlers() {
         recipients,
         hasBackupRecipientConfirmed: req.hasBackupRecipientConfirmed,
         folderPrefixes: req.folderPrefixes,
+        expectHardwareTouch,
         signal: controller.signal,
         ctx: { caller: 'migration-wizard', userInitiated: true },
         onProgress: emitMigrationProgress,
       });
+
+      const baseSession: PendingMigrationSession = {
+        sessionId: randomBytes(8).toString('hex'),
+        stagingPath,
+        stagingBackend,
+        sourceVaultId: req.sourceVaultId,
+        source,
+        sourceDesc,
+        targetVaultId,
+        targetAlias,
+        targetPath,
+        targetKind,
+        resolvedVcs,
+        recipients,
+        identityFilePath,
+        identityFileToken: req.identityFileToken,
+        postMigrationIdentityPath,
+        postMigrationIdentityFileToken: req.postMigrationIdentityFileToken,
+        failedEntryIds: Array.from(
+          new Set([
+            ...rawResult.errors.map((e) => e.id || e.path),
+            ...rawResult.mismatches.map((m) => m.id || m.path),
+          ].filter(Boolean))
+        ),
+        totalEntries: rawResult.totalEntries,
+        migratedEntries: rawResult.migratedEntries,
+        binaryEntries: rawResult.binaryEntries,
+        sourceEntryDigests: rawResult.sourceEntryDigests ?? [],
+        targetEntryDigests: rawResult.targetEntryDigests ?? [],
+        usedStrategy,
+        expectHardwareTouch,
+      };
+
+      let targetVault: VaultDescriptor | undefined;
+      let retainStaging = false;
 
       if (rawResult.ok && !rawResult.cancelled) {
         emitMigrationProgress({
@@ -4875,66 +5107,17 @@ function setupIpcHandlers() {
           phase: 'Committing new Age PQ vault…',
           phaseKind: 'committing',
         });
-        await stagingBackend.commitBatch('void: migrate entries from GPG to Age PQ');
-
-        // If targetPath already exists as an empty directory, remove placeholder before atomic rename.
-        if (await pathExists(targetPath)) {
-          const entries = await fsPromises.readdir(targetPath);
-          if (entries.length > 0) {
-            throw new Error(`Target directory '${targetPath}' is no longer empty.`);
-          }
-          await fsPromises.rmdir(targetPath);
-        }
-        await fsPromises.rename(stagingPath, targetPath);
+        targetVault = await promoteStagedMigration(baseSession);
         stagingPromoted = true;
-
-        const existingConfigs = getEffectiveVaultConfigs(currentConfig);
-        const finalIdentityPaths = postMigrationIdentityPath ? [postMigrationIdentityPath] : [identityFilePath];
-        const newTargetConfig: VaultConfig = {
-          id: targetVaultId,
-          alias: targetAlias,
-          kind: targetKind,
-          path: targetPath,
-          isDefault: false,
-          vcs: resolvedVcs,
-          identityPaths: finalIdentityPaths,
-        };
-
-        // Mark original source vault read-only without modifying its contents or switching default yet.
-        const updatedConfigs = existingConfigs.map((vc) =>
-          vc.id === req.sourceVaultId ? { ...vc, readOnly: true } : vc
-        );
-        updatedConfigs.push(newTargetConfig);
-
-        if (sourceDesc) {
-          vaultRegistry.unregister(sourceDesc.id);
-          vaultRegistry.register(source, {
-            alias: sourceDesc.alias,
-            isDefault: sourceDesc.isDefault,
-            readOnly: true,
-            vcs: sourceDesc.vcs,
-            path: sourceDesc.path,
-            needsRotation: sourceDesc.needsRotation,
-            identityFileNames: sourceDesc.identityFileNames,
-          });
-        }
-
-        const finalBackend = createVaultBackendFromConfig(newTargetConfig);
-        vaultRegistry.register(finalBackend, {
-          alias: targetAlias,
-          isDefault: false,
-          vcs: resolvedVcs,
-          path: targetPath,
-          identityFileNames: getIdentityFileNames(newTargetConfig),
-        });
-        persistVaultConfigs(updatedConfigs);
-
-        if (req.identityFileToken) {
-          fileTokenStore.release(req.identityFileToken);
-        }
-        if (req.postMigrationIdentityFileToken) {
-          fileTokenStore.release(req.postMigrationIdentityFileToken);
-        }
+      } else if (
+        !rawResult.cancelled &&
+        rawResult.migratedEntries > 0 &&
+        baseSession.failedEntryIds.length > 0
+      ) {
+        // Retain staged vault in memory/disk so the user can retry only failed entries without duplicates.
+        pendingMigrationSession = baseSession;
+        retainStaging = true;
+        stagingPromoted = true;
       }
 
       // Restore YubiKey touch policy before returning so the final summary reflects exact restore state.
@@ -4971,6 +5154,13 @@ function setupIpcHandlers() {
       const finalResult = {
         ...rawResult,
         usedStrategy,
+        targetCommitted: rawResult.ok && !rawResult.cancelled,
+        ...(retainStaging
+          ? {
+              retryableSessionId: baseSession.sessionId,
+              stagedEntryCount: baseSession.migratedEntries,
+            }
+          : {}),
         ...(touchPolicyRestored || touchRestoreError
           ? {
               touchPolicyChanged: true,
@@ -4983,11 +5173,12 @@ function setupIpcHandlers() {
       if (rawResult.ok && !rawResult.cancelled) {
         return {
           result: finalResult,
-          targetVault: findVaultDescriptor(targetVaultId),
+          targetVault,
         };
       }
       return { result: finalResult };
     } finally {
+      progressEmitter.clearFlash();
       if (touchPolicyChanged) {
         try {
           const restoreRes = await setMigrationDecTouchPolicy('on', { adminPin });
@@ -5018,6 +5209,162 @@ function setupIpcHandlers() {
       }
     }
   });
+
+  ipcMain.handle(
+    'vault:migration-retry-failed',
+    async (_, req: MigrationRetryFailedIpcRequest): Promise<MigrationRunIpcResponse> => {
+      const session = pendingMigrationSession;
+      if (!session || session.sessionId !== req?.sessionId) {
+        throw new Error('No pending migration session found to retry. Please start a new migration.');
+      }
+      if (session.failedEntryIds.length === 0) {
+        throw new Error('No failed entries remain in this migration session.');
+      }
+
+      const controller = new AbortController();
+      activeMigrationController = controller;
+      const progressEmitter = createMigrationProgressEmitter();
+      const emitMigrationProgress = progressEmitter.emit;
+
+      try {
+        const retryRes = await runVaultMigration({
+          source: session.source,
+          target: session.stagingBackend,
+          targetPath: session.stagingPath,
+          recipients: session.recipients,
+          onlyEntryIds: session.failedEntryIds,
+          expectHardwareTouch: session.expectHardwareTouch,
+          signal: controller.signal,
+          ctx: { caller: 'migration-wizard-retry', userInitiated: true },
+          onProgress: emitMigrationProgress,
+        });
+
+        const sourceMap = new Map(session.sourceEntryDigests.map((d) => [d.path, d.hash]));
+        for (const d of retryRes.sourceEntryDigests ?? []) {
+          sourceMap.set(d.path, d.hash);
+        }
+        const targetMap = new Map(session.targetEntryDigests.map((d) => [d.path, d.hash]));
+        for (const d of retryRes.targetEntryDigests ?? []) {
+          targetMap.set(d.path, d.hash);
+        }
+
+        const mergedSourceDigests = Array.from(sourceMap.entries()).map(([p, hash]) => ({ path: p, hash }));
+        const mergedTargetDigests = Array.from(targetMap.entries()).map(([p, hash]) => ({ path: p, hash }));
+        const sourceDigest = computeAggregateDigest(mergedSourceDigests);
+        const targetDigest = computeAggregateDigest(mergedTargetDigests);
+
+        session.sourceEntryDigests = mergedSourceDigests;
+        session.targetEntryDigests = mergedTargetDigests;
+        session.migratedEntries += retryRes.migratedEntries;
+        session.binaryEntries += retryRes.binaryEntries;
+
+        const remainingFailedIds = Array.from(
+          new Set(
+            [
+              ...retryRes.errors.map((e) => e.id || e.path),
+              ...retryRes.mismatches.map((m) => m.id || m.path),
+            ].filter(Boolean)
+          )
+        );
+        const allResolved =
+          !retryRes.cancelled &&
+          retryRes.errors.length === 0 &&
+          retryRes.mismatches.length === 0 &&
+          retryRes.migratedEntries === retryRes.totalEntries;
+
+        if (allResolved) {
+          emitMigrationProgress({
+            total: session.totalEntries,
+            completed: session.migratedEntries,
+            currentPath: '',
+            failed: 0,
+            binaryEntries: session.binaryEntries,
+            status: 'migrating',
+            phase: 'Committing new Age PQ vault…',
+            phaseKind: 'committing',
+          });
+          const targetVault = await promoteStagedMigration(session);
+          pendingMigrationSession = null;
+          return {
+            result: {
+              ok: true,
+              totalEntries: session.totalEntries,
+              migratedEntries: session.migratedEntries,
+              binaryEntries: session.binaryEntries,
+              verifiedParity: true,
+              mismatches: [],
+              cancelled: false,
+              sourceDigest,
+              targetDigest,
+              errors: [],
+              usedStrategy: session.usedStrategy,
+              targetCommitted: true,
+            },
+            targetVault,
+          };
+        }
+
+        // If cancelled mid-retry, keep any entries that still haven't been tried yet.
+        session.failedEntryIds = retryRes.cancelled
+          ? session.failedEntryIds
+          : remainingFailedIds.length > 0
+            ? remainingFailedIds
+            : session.failedEntryIds;
+
+        return {
+          result: {
+            ok: false,
+            totalEntries: session.totalEntries,
+            migratedEntries: session.migratedEntries,
+            binaryEntries: session.binaryEntries,
+            verifiedParity: false,
+            mismatches: retryRes.mismatches,
+            cancelled: retryRes.cancelled,
+            sourceDigest,
+            targetDigest,
+            errors: retryRes.errors,
+            usedStrategy: session.usedStrategy,
+            retryableSessionId: session.sessionId,
+            stagedEntryCount: session.migratedEntries,
+            targetCommitted: false,
+          },
+        };
+      } finally {
+        progressEmitter.clearFlash();
+        if (activeMigrationController === controller) {
+          activeMigrationController = null;
+        }
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'vault:migration-finalize-partial',
+    async (_, req: MigrationSessionIpcRequest): Promise<MigrationFinalizePartialIpcResponse> => {
+      const session = pendingMigrationSession;
+      if (!session || session.sessionId !== req?.sessionId) {
+        throw new Error('No pending migration session found to finalize.');
+      }
+      const targetVault = await promoteStagedMigration(session);
+      const migratedEntries = session.migratedEntries;
+      const totalEntries = session.totalEntries;
+      pendingMigrationSession = null;
+      return {
+        ok: true,
+        targetVault,
+        migratedEntries,
+        totalEntries,
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'vault:migration-discard-session',
+    async (_, req?: MigrationSessionIpcRequest): Promise<boolean> => {
+      await cleanupPendingMigrationSession(req?.sessionId);
+      return true;
+    }
+  );
 
   ipcMain.handle(
     'vault:migration-restore-yubikey-touch',
@@ -7060,6 +7407,7 @@ app.whenReady().then(async () => {
 }
 
 app.on('before-quit', () => {
+  void cleanupPendingMigrationSession();
   leaseManager.purgeAll();
   cancelAllMicroDownloads();
   aiOrchestrator.clearVolatileState();

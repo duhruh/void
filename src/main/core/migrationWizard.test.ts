@@ -786,5 +786,94 @@ describe('migrationWizard', () => {
       expect(getSpy).toHaveBeenCalledWith('work/one', expect.anything());
       expect(target.entries.has('personal/skip')).toBe(false);
     });
+
+    it('emits waitingForTouch + touchWaitSeconds when decrypt stalls and clears on completion', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass', [
+        { id: 'slow/entry', path: 'slow/entry', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: 'pw', metadata: {}, body: '' },
+      ]);
+      const origGet = source.get.bind(source);
+      source.get = async (id, ctx) => {
+        await new Promise((r) => setTimeout(r, 80));
+        return origGet(id, ctx);
+      };
+      const target = createInMemoryBackend('target-pq', 'void-native');
+      const events: Array<{ waitingForTouch?: boolean; touchWaitSeconds?: number }> = [];
+
+      const res = await runVaultMigration({
+        source,
+        target,
+        expectHardwareTouch: true,
+        touchHintDelayMs: 20,
+        onProgress: (p) => {
+          if (p.waitingForTouch !== undefined) {
+            events.push({ waitingForTouch: p.waitingForTouch, touchWaitSeconds: p.touchWaitSeconds });
+          }
+        },
+      });
+
+      expect(res.ok).toBe(true);
+      expect(events.some((e) => e.waitingForTouch === true && (e.touchWaitSeconds ?? 0) >= 1)).toBe(true);
+      expect(events.at(-1)?.waitingForTouch).toBe(false);
+    });
+
+    it('automatically retries transient touch timeout errors before failing', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass', [
+        { id: 'ghostfolio/duhruh', path: 'ghostfolio/duhruh', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: 'pw', metadata: {}, body: '' },
+      ]);
+      const origGet = source.get.bind(source);
+      let calls = 0;
+      source.get = async (id, ctx) => {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error('gopass exited with code 11. Error: Timeout gpg: decryption failed');
+        }
+        return origGet(id, ctx);
+      };
+      const target = createInMemoryBackend('target-pq', 'void-native');
+      const retryAttempts: number[] = [];
+
+      const res = await runVaultMigration({
+        source,
+        target,
+        expectHardwareTouch: true,
+        maxTouchTimeoutRetries: 2,
+        onProgress: (p) => {
+          if (p.retryAttempt !== undefined) {
+            retryAttempts.push(p.retryAttempt);
+          }
+        },
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.errors).toHaveLength(0);
+      expect(calls).toBe(2);
+      expect(retryAttempts).toContain(2);
+    });
+
+    it('migrates only specified onlyEntryIds without overwriting already-staged entries', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass', [
+        { id: 'a/done', path: 'a/done', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: 's1', metadata: {}, body: '' },
+        { id: 'b/failed', path: 'b/failed', type: 'login', tags: [], updatedAt: 2, brokerable: false, secret: 's2', metadata: {}, body: '' },
+      ]);
+      const getSpy = vi.spyOn(source, 'get');
+      const target = createInMemoryBackend('target-pq', 'void-native', [
+        { id: 'uuid-1', path: 'a/done', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: 's1', metadata: {}, body: '' },
+      ]);
+
+      const res = await runVaultMigration({
+        source,
+        target,
+        onlyEntryIds: ['b/failed'],
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.totalEntries).toBe(1);
+      expect(res.migratedEntries).toBe(1);
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith('b/failed', expect.anything());
+      expect(target.entries.has('a/done')).toBe(true);
+      expect(target.entries.has('b/failed')).toBe(true);
+      expect(res.sourceEntryDigests).toHaveLength(1);
+    });
   });
 });

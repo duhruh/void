@@ -87,6 +87,7 @@ export default function VaultManagerDialog({
   const [createKind, setCreateKind] = useState<VaultKind>('void-native');
   const [createAlias, setCreateAlias] = useState('');
   const [createPath, setCreatePath] = useState('');
+  const [createPathCustomized, setCreatePathCustomized] = useState(false);
   const [createVcs, setCreateVcs] = useState<VcsKind>('jj');
   const [createRecipients, setCreateRecipients] = useState('');
 
@@ -123,8 +124,27 @@ export default function VaultManagerDialog({
     setError('');
     setTab(initialTab);
     setCreateKind('void-native');
+    setCreatePathCustomized(false);
     void loadCapabilities();
   }, [open, initialTab, loadCapabilities]);
+
+  useEffect(() => {
+    if (!open || tab !== 1 || createPathCustomized || !window.vault?.getDefaultVaultPath) {
+      return;
+    }
+    let cancelled = false;
+    window.vault
+      .getDefaultVaultPath(createAlias.trim() || 'personal')
+      .then((res) => {
+        if (!cancelled && res?.path) {
+          setCreatePath(res.path);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, createAlias, createPathCustomized]);
 
   useEffect(() => {
     if (
@@ -231,6 +251,7 @@ export default function VaultManagerDialog({
       }
       setCreateAlias('');
       setCreatePath('');
+      setCreatePathCustomized(false);
       setCreateRecipients('');
       await onRefresh();
       onNotify?.('Vault created successfully.', 'success');
@@ -617,13 +638,21 @@ export default function VaultManagerDialog({
               label="Repository Directory Path"
               placeholder="Choose a new or empty directory"
               value={createPath}
-              onChange={(e) => setCreatePath(e.target.value)}
+              onChange={(e) => {
+                setCreatePathCustomized(true);
+                setCreatePath(e.target.value);
+              }}
               InputProps={{
                 endAdornment: (
                   <InputAdornment position="end">
                     <Button
                       size="small"
-                      onClick={() => handleBrowse(setCreatePath)}
+                      onClick={() =>
+                        handleBrowse((dir) => {
+                          setCreatePathCustomized(true);
+                          setCreatePath(dir);
+                        })
+                      }
                       sx={{ minWidth: 'auto', px: 1, textTransform: 'none' }}
                     >
                       Browse...

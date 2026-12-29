@@ -105,6 +105,40 @@ function appendUniqueRecipientLine(existingText: string, recipient: string, labe
   return trimmed ? `${trimmed}\n${entry}` : entry;
 }
 
+function classifyMigrationError(msg: string): 'Touch Timeout' | 'Error' {
+  return /timeout|timed\s*out/i.test(msg || '') ? 'Touch Timeout' : 'Error';
+}
+
+const GENERIC_SOURCE_ALIASES = new Set(['', 'root', 'default', 'all', 'password-store']);
+
+function suggestMigrationAlias(
+  sourceAlias: string | undefined,
+  existingVaults: VaultDescriptor[]
+): string {
+  const raw = (sourceAlias || '').trim();
+  const base = GENERIC_SOURCE_ALIASES.has(raw.toLowerCase()) ? 'personal' : raw;
+  const baseSlug =
+    base
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'personal';
+  const taken = new Set<string>();
+  for (const v of existingVaults) {
+    if (v.id) taken.add(v.id.trim().toLowerCase());
+    if (v.alias) taken.add(v.alias.trim().toLowerCase());
+  }
+  if (!taken.has(baseSlug)) {
+    return baseSlug;
+  }
+  for (let i = 2; i <= 50; i += 1) {
+    const candidate = `${baseSlug}-${i}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `${baseSlug}-new`;
+}
+
 function supportsTagPqBinary(caps: VcsCapabilities | null): boolean {
   if (!caps?.ageAvailable || !caps.ageSupportsPQ) return false;
   if (!caps.ageVersion) return true;
@@ -149,6 +183,8 @@ export default function MigrationWizardModal({
   const [targetKind, setTargetKind] = useState<'void-native' | 'age-git'>('void-native');
   const [targetAlias, setTargetAlias] = useState('');
   const [targetPath, setTargetPath] = useState('');
+  const [userCustomizedAlias, setUserCustomizedAlias] = useState(false);
+  const [userCustomizedPath, setUserCustomizedPath] = useState(false);
   const [vcs, setVcs] = useState<VcsKind>('jj');
   const [recipientsText, setRecipientsText] = useState('');
   const [backupConfirmed, setBackupConfirmed] = useState(false);
@@ -193,6 +229,9 @@ export default function MigrationWizardModal({
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreAdminPin, setRestoreAdminPin] = useState('');
   const [restoreResult, setRestoreResult] = useState<{ ok: boolean; policy?: string; error?: string } | null>(null);
+  const [partialFinalizing, setPartialFinalizing] = useState(false);
+  const [discardingSession, setDiscardingSession] = useState(false);
+  const [partialFinalizedNotice, setPartialFinalizedNotice] = useState<string>('');
 
   const releaseToken = useCallback((token: string | undefined) => {
     if (token && window.fileTokens?.release) {
@@ -206,6 +245,9 @@ export default function MigrationWizardModal({
     }
     if (provisionActive) {
       void window.vault?.cancelYubiKeyProvision?.();
+    }
+    if (result?.retryableSessionId && !createdVault) {
+      void window.vault?.discardMigrationSession?.({ sessionId: result.retryableSessionId });
     }
     if (identityFile?.token && !createdVault) {
       releaseToken(identityFile.token);
@@ -221,12 +263,15 @@ export default function MigrationWizardModal({
     setBackupGpgKey(null);
     setYubikeyAdminPin('');
     setRestoreAdminPin('');
+    setPartialFinalizing(false);
+    setDiscardingSession(false);
+    setPartialFinalizedNotice('');
     setProvisionActive(false);
     setProvisionEvent(null);
     setProvisionInput('');
     setProvisionCompletedSteps([]);
     onClose();
-  }, [isMigrating, provisionActive, identityFile, yubiKeyIdentity, backupGpgKey, createdVault, releaseToken, onClose]);
+  }, [isMigrating, provisionActive, result, identityFile, yubiKeyIdentity, backupGpgKey, createdVault, releaseToken, onClose]);
 
   const loadCapabilities = useCallback(async () => {
     if (!window.vault?.getVcsCapabilities) {
@@ -294,6 +339,9 @@ export default function MigrationWizardModal({
     setRestoreBusy(false);
     setRestoreAdminPin('');
     setRestoreResult(null);
+    setPartialFinalizing(false);
+    setDiscardingSession(false);
+    setPartialFinalizedNotice('');
 
     const defaultSource =
       (initialSourceVaultId && gopassVaults.some((v) => v.id === initialSourceVaultId)
@@ -301,10 +349,33 @@ export default function MigrationWizardModal({
         : gopassVaults[0]?.id) || '';
     setSourceVaultId(defaultSource);
     const sourceDesc = gopassVaults.find((v) => v.id === defaultSource);
-    setTargetAlias(sourceDesc ? `${sourceDesc.alias}-pq` : 'personal-pq');
+    setUserCustomizedAlias(false);
+    setUserCustomizedPath(false);
+    setTargetPath('');
+    setTargetAlias(suggestMigrationAlias(sourceDesc?.alias, vaults));
     setTargetKind('void-native');
     void loadCapabilities();
   }, [open, initialSourceVaultId, loadCapabilities]);
+
+  // Auto-fill default repository path (~/.void/vaults/<alias>) until user customizes or browses.
+  useEffect(() => {
+    if (!open || userCustomizedPath || !window.vault?.getDefaultVaultPath) {
+      return;
+    }
+    let cancelled = false;
+    const aliasForPath = targetAlias.trim() || 'personal';
+    window.vault
+      .getDefaultVaultPath(aliasForPath)
+      .then((res) => {
+        if (!cancelled && res?.path) {
+          setTargetPath(res.path);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, targetAlias, userCustomizedPath]);
 
   useEffect(() => {
     if (open && step === 1 && setupMode === 'yubikey') {
@@ -676,6 +747,7 @@ export default function MigrationWizardModal({
     }
     const dir = await window.windowControl.selectDirectory();
     if (dir) {
+      setUserCustomizedPath(true);
       setTargetPath(dir);
     }
   };
@@ -787,6 +859,83 @@ export default function MigrationWizardModal({
 
   const handleCancelMigration = async () => {
     await window.vault?.cancelMigration?.();
+  };
+
+  const handleRetryFailedEntries = async () => {
+    const sessionId = result?.retryableSessionId;
+    if (!sessionId || !window.vault?.retryFailedMigrationEntries) return;
+    const failedCount = result.errors.length + result.mismatches.length;
+    setStep(2);
+    setIsMigrating(true);
+    setError('');
+    setPartialFinalizedNotice('');
+    setProgress({
+      total: failedCount,
+      completed: 0,
+      currentPath: '',
+      failed: 0,
+      binaryEntries: 0,
+      status: 'migrating',
+      phase: 'Retrying failed entries…',
+      phaseKind: 'decrypting',
+    });
+    try {
+      const response = await window.vault.retryFailedMigrationEntries({ sessionId });
+      if (response.result.ok && !response.result.cancelled) {
+        setIdentityFile(null);
+      }
+      setResult(response.result);
+      setCreatedVault(response.targetVault || null);
+      setStep(3);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to retry migration entries.');
+      setStep(3);
+    } finally {
+      setIsMigrating(false);
+    }
+  };
+
+  const handleFinalizePartial = async () => {
+    const sessionId = result?.retryableSessionId;
+    if (!sessionId || !window.vault?.finalizePartialMigration) return;
+    setPartialFinalizing(true);
+    setError('');
+    try {
+      const res = await window.vault.finalizePartialMigration({ sessionId });
+      if (res.ok) {
+        setCreatedVault(res.targetVault || null);
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                retryableSessionId: undefined,
+                targetCommitted: true,
+              }
+            : prev
+        );
+        setPartialFinalizedNotice(
+          `Committed ${res.migratedEntries} of ${res.totalEntries} migrated entries. Any skipped entries remain safe and untouched inside your read-only legacy GPG vault.`
+        );
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed to commit partial migration.');
+    } finally {
+      setPartialFinalizing(false);
+    }
+  };
+
+  const handleDiscardSession = async () => {
+    const sessionId = result?.retryableSessionId;
+    setDiscardingSession(true);
+    try {
+      if (sessionId && window.vault?.discardMigrationSession) {
+        await window.vault.discardMigrationSession({ sessionId });
+      }
+      setResult((prev) => (prev ? { ...prev, retryableSessionId: undefined } : prev));
+      handleClose();
+    } finally {
+      setDiscardingSession(false);
+    }
   };
 
   const handleTestYubiKeyUnlock = async () => {
@@ -1061,7 +1210,14 @@ export default function MigrationWizardModal({
               size="small"
               label="Source Vault (GPG · Classical)"
               value={sourceVaultId}
-              onChange={(e) => setSourceVaultId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSourceVaultId(nextId);
+                if (!userCustomizedAlias) {
+                  const nextSrc = gopassVaults.find((v) => v.id === nextId);
+                  setTargetAlias(suggestMigrationAlias(nextSrc?.alias, vaults));
+                }
+              }}
             >
               {gopassVaults.length === 0 ? (
                 <MenuItem value="" disabled>
@@ -1142,16 +1298,22 @@ export default function MigrationWizardModal({
               size="small"
               label="New Vault Alias"
               value={targetAlias}
-              onChange={(e) => setTargetAlias(e.target.value)}
-              placeholder="e.g. personal-pq"
+              onChange={(e) => {
+                setUserCustomizedAlias(true);
+                setTargetAlias(e.target.value);
+              }}
+              placeholder="e.g. personal"
             />
 
             <TextField
               size="small"
               label="Fresh Repository Path"
               value={targetPath}
-              onChange={(e) => setTargetPath(e.target.value)}
-              placeholder="Select a new or empty directory"
+              onChange={(e) => {
+                setUserCustomizedPath(true);
+                setTargetPath(e.target.value);
+              }}
+              placeholder="~/.void/vaults/personal (or click Browse...)"
               InputProps={{
                 endAdornment: (
                   <InputAdornment position="end">
@@ -2000,21 +2162,57 @@ export default function MigrationWizardModal({
                         : 'Migrating and re-encrypting entries strictly in RAM...'}
               </Typography>
             </Box>
-            {progress?.phaseKind === 'decrypting' &&
+            {progress?.waitingForTouch ? (
+              <Box
+                data-testid="migration-tap-now-banner"
+                sx={{
+                  border: '2px solid #f59e0b',
+                  borderRadius: '12px',
+                  p: 1.75,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1.5,
+                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                  '@keyframes voidTapPulse': {
+                    '0%': { boxShadow: '0 0 0 0 rgba(245, 158, 11, 0.55)' },
+                    '70%': { boxShadow: '0 0 0 12px rgba(245, 158, 11, 0)' },
+                    '100%': { boxShadow: '0 0 0 0 rgba(245, 158, 11, 0)' },
+                  },
+                  animation: 'voidTapPulse 1.4s ease-out infinite',
+                }}
+              >
+                <TouchAppIcon
+                  sx={{
+                    fontSize: 32,
+                    color: '#f59e0b',
+                    flexShrink: 0,
+                  }}
+                />
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#f59e0b' }}>
+                    {progress.retryAttempt && progress.retryAttempt > 1
+                      ? `Touch Timed Out — Tap Your YubiKey Now to Retry (${progress.retryAttempt}/${progress.maxRetryAttempts ?? progress.retryAttempt})`
+                      : 'TAP YOUR YUBIKEY NOW'}
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'var(--color-on-surface)' }}>
+                    Waiting for tap ({progress.touchWaitSeconds ?? 1}s) — touch the gold contact on your YubiKey to continue.
+                  </Typography>
+                </Box>
+              </Box>
+            ) : (
+              progress?.phaseKind === 'decrypting' &&
               (touchStrategy === 'cached-burst' ||
                 touchStrategy === 'manual-tap' ||
                 (touchStrategy === 'auto-cache' && sourceTouchAssessment?.ykmanAvailable)) && (
-                <Alert
-                  severity="info"
-                  icon={<TouchAppIcon fontSize="small" />}
-                  data-testid="migration-tap-hint"
-                  sx={{ py: 0.25 }}
+                <Typography
+                  variant="caption"
+                  data-testid="migration-fast-batch-status"
+                  sx={{ color: 'var(--color-on-surface-variant)' }}
                 >
-                  <Typography variant="caption">
-                    Tap your YubiKey whenever it blinks…
-                  </Typography>
-                </Alert>
-              )}
+                  Fast batch active — Void will alert you immediately when a YubiKey tap is needed.
+                </Typography>
+              )
+            )}
             <LinearProgress variant="determinate" value={pct} sx={{ borderRadius: 4, height: 8 }} />
             <Box sx={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
               <Typography variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
@@ -2069,9 +2267,32 @@ export default function MigrationWizardModal({
                   SHA-256 Parity Verified — {result.migratedEntries} / {result.totalEntries} entries migrated ({result.binaryEntries} binary)
                 </Typography>
               </Alert>
+            ) : partialFinalizedNotice ? (
+              <Alert severity="success" data-testid="partial-finalized-alert">
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                  {partialFinalizedNotice}
+                </Typography>
+              </Alert>
+            ) : result.retryableSessionId && result.migratedEntries > 0 ? (
+              <Alert severity="warning" data-testid="migration-partial-summary">
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  {result.migratedEntries} of {result.totalEntries} entries safely staged ·{' '}
+                  {result.errors.length + result.mismatches.length} failed
+                </Typography>
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
+                  Your new vault has not been finalized yet and your default vault has not changed. The {result.migratedEntries} migrated entries are already staged — click{' '}
+                  <strong>Retry Failed Entries</strong> to re-decrypt only the failed entries below (no duplicates and no re-tapping for entries that already succeeded).
+                </Typography>
+              </Alert>
             ) : (
-              <Alert severity="error">
-                Migration completed with {result.errors.length} error(s) and {result.mismatches.length} mismatch(es). Your original GPG vault remains untouched.
+              <Alert severity="error" data-testid="migration-rollback-note">
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  Migration did not finish — {result.errors.length} error(s)
+                  {result.mismatches.length > 0 ? ` and ${result.mismatches.length} mismatch(es)` : ''}.
+                </Typography>
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
+                  No new vault was created and your default vault has not changed. Nothing was written to your target folder (it remains empty), and your original GPG vault is completely untouched. You can safely retry without creating duplicates.
+                </Typography>
               </Alert>
             )}
 
@@ -2214,12 +2435,34 @@ export default function MigrationWizardModal({
             )}
 
             {result.errors.length > 0 && (
-              <Box sx={{ maxHeight: 140, overflowY: 'auto' }}>
-                {result.errors.map((e, i) => (
-                  <Typography key={i} variant="caption" color="error" sx={{ display: 'block' }}>
-                    {e.path || e.id}: {e.message}
-                  </Typography>
-                ))}
+              <Box
+                sx={{
+                  maxHeight: 160,
+                  overflowY: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 0.75,
+                  border: '1px solid var(--color-surface-variant)',
+                  borderRadius: '10px',
+                  p: 1,
+                }}
+              >
+                {result.errors.map((e, i) => {
+                  const category = classifyMigrationError(e.message);
+                  return (
+                    <Box key={i} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75 }}>
+                      <Chip
+                        size="small"
+                        color={category === 'Touch Timeout' ? 'warning' : 'error'}
+                        label={category}
+                        sx={{ height: 20, fontSize: '0.66rem', flexShrink: 0 }}
+                      />
+                      <Typography variant="caption" sx={{ wordBreak: 'break-word' }}>
+                        <strong>{e.path || e.id}</strong>: {e.message}
+                      </Typography>
+                    </Box>
+                  );
+                })}
               </Box>
             )}
           </Box>
@@ -2262,26 +2505,69 @@ export default function MigrationWizardModal({
         )}
         {step === 3 && (
           <>
-            <Button
-              onClick={async () => {
-                if (createdVault) {
-                  await onComplete?.(createdVault.id, false);
-                }
-                onClose();
-              }}
-              variant="outlined"
-            >
-              {result?.verifiedParity ? 'Keep Current Default' : 'Close'}
-            </Button>
-            {result?.verifiedParity && createdVault && (
-              <Button
-                variant="contained"
-                color="primary"
-                disabled={switching}
-                onClick={handleSwitchDefault}
-              >
-                {switching ? 'Switching...' : 'Switch Default Vault'}
-              </Button>
+            {result && !result.verifiedParity && !result.cancelled && result.retryableSessionId && result.migratedEntries > 0 ? (
+              <>
+                <Button
+                  color="error"
+                  variant="outlined"
+                  data-testid="discard-migration-btn"
+                  disabled={discardingSession || partialFinalizing}
+                  onClick={() => void handleDiscardSession()}
+                >
+                  {discardingSession ? 'Discarding…' : 'Discard & Cancel'}
+                </Button>
+                <Button
+                  variant="outlined"
+                  data-testid="finalize-partial-btn"
+                  disabled={partialFinalizing || discardingSession}
+                  onClick={() => void handleFinalizePartial()}
+                >
+                  {partialFinalizing
+                    ? 'Committing…'
+                    : `Finish with ${result.migratedEntries} / ${result.totalEntries}`}
+                </Button>
+                <Button
+                  variant="contained"
+                  color="primary"
+                  data-testid="retry-failed-entries-btn"
+                  disabled={partialFinalizing || discardingSession}
+                  onClick={() => void handleRetryFailedEntries()}
+                >
+                  {(() => {
+                    const n = result.errors.length + result.mismatches.length;
+                    return `Retry ${n} Failed ${n === 1 ? 'Entry' : 'Entries'}`;
+                  })()}
+                </Button>
+              </>
+            ) : (
+              <>
+                {result && !result.verifiedParity && !createdVault && (
+                  <Button onClick={() => setStep(1)} variant="outlined">
+                    Back to Setup
+                  </Button>
+                )}
+                <Button
+                  onClick={async () => {
+                    if (createdVault) {
+                      await onComplete?.(createdVault.id, false);
+                    }
+                    onClose();
+                  }}
+                  variant="outlined"
+                >
+                  {result?.verifiedParity || createdVault ? 'Keep Current Default' : 'Close'}
+                </Button>
+                {(result?.verifiedParity || createdVault) && createdVault && (
+                  <Button
+                    variant="contained"
+                    color="primary"
+                    disabled={switching}
+                    onClick={handleSwitchDefault}
+                  >
+                    {switching ? 'Switching...' : 'Switch Default Vault'}
+                  </Button>
+                )}
+              </>
             )}
           </>
         )}
