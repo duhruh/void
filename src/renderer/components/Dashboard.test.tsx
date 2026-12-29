@@ -1506,4 +1506,38 @@ describe('Dashboard Component', () => {
       deleteSource: true,
     });
   });
+
+  it('renders pending migration touch restore banner without crashing and restores on click', async () => {
+    const restoreFn = vi.fn().mockResolvedValue({ ok: true, policy: 'on' });
+    (window as any).vault = {
+      ...(window as any).vault,
+      restoreMigrationYubiKeyTouch: restoreFn,
+    };
+
+    const configWithPending = {
+      ...mockConfig,
+      pending_migration_touch_restore: {
+        slot: 'dec' as const,
+        previousPolicy: 'on' as const,
+        downgradedAt: Date.now(),
+        method: 'ykman' as const,
+      },
+    };
+
+    await act(async () => {
+      render(<Dashboard config={configWithPending} setConfig={mockSetConfig} />);
+    });
+
+    const banner = screen.getByTestId('pending-touch-restore-banner');
+    expect(banner).toBeInTheDocument();
+
+    const pinInput = screen.getByLabelText('YubiKey OpenPGP Admin PIN');
+    fireEvent.change(pinInput, { target: { value: '87654321' } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore YubiKey Touch (on)' }));
+    });
+
+    expect(restoreFn).toHaveBeenCalledWith({ adminPin: '87654321' });
+  });
 });

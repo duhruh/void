@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useTheme } from '@mui/material/styles';
 import {
+  Alert,
   Box,
   Typography,
   TextField,
@@ -447,9 +448,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     }
   };
 
-  // Developer Mode click logic
-  const [logoClicks, setLogoClicks] = useState(0);
-  const [lastLogoClickTime, setLastLogoClickTime] = useState(0);
+  // Developer Mode click logic (refs avoid re-rendering Dashboard on every click)
+  const logoClicksRef = React.useRef(0);
+  const lastLogoClickTimeRef = React.useRef(0);
   const [toast, setToast] = useState<{ open: boolean; message: string } | null>(null);
 
   const showToast = (message: string) => {
@@ -540,14 +541,14 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const handleLogoClick = async () => {
     const now = Date.now();
     let clicks = 1;
-    if (now - lastLogoClickTime < 1000) {
-      clicks = logoClicks + 1;
+    if (now - lastLogoClickTimeRef.current < 1000) {
+      clicks = logoClicksRef.current + 1;
     }
-    setLogoClicks(clicks);
-    setLastLogoClickTime(now);
+    logoClicksRef.current = clicks;
+    lastLogoClickTimeRef.current = now;
 
     if (clicks >= 10) {
-      setLogoClicks(0);
+      logoClicksRef.current = 0;
       const isEnabled = !configRef.current.developer?.enabled;
       await handleUpdateConfig((prev) => ({
         ...prev,
@@ -2485,7 +2486,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       </Box>
 
       {/* Crash-recovery banner if a previous migration downgraded YubiKey OpenPGP DEC touch */}
-      {config?.pending_migration_touch_restore && (
+      {config?.pending_migration_touch_restore && !migrationWizardOpen && (
         <Alert
           severity="warning"
           data-testid="pending-touch-restore-banner"

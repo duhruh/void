@@ -19,7 +19,12 @@ vi.mock('./components/QuickCreatePopup', () => {
 
 vi.mock('./components/Dashboard', () => {
   return {
-    default: () => <div data-testid="dashboard-mock">Dashboard Mock</div>,
+    default: () => {
+      if ((globalThis as any).__throwDashboardError) {
+        throw new Error('Simulated dashboard crash');
+      }
+      return <div data-testid="dashboard-mock">Dashboard Mock</div>;
+    },
   };
 });
 
@@ -268,5 +273,22 @@ describe('App component router', () => {
     expect(document.documentElement).toHaveClass('theme-light');
     expect(document.documentElement).toHaveAttribute('data-ambient-state', 'idle');
     expect(document.documentElement.style.getPropertyValue('--color-accent-seed')).toBe('');
+  });
+
+  it('catches child render crashes in AppErrorBoundary instead of showing a blank screen', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    (globalThis as any).__throwDashboardError = true;
+    try {
+      await act(async () => {
+        render(<App />);
+      });
+      const fallback = screen.getByTestId('app-error-boundary');
+      expect(fallback).toBeInTheDocument();
+      expect(fallback).toHaveTextContent('Simulated dashboard crash');
+      expect(screen.getByRole('button', { name: 'Reload Void' })).toBeInTheDocument();
+    } finally {
+      delete (globalThis as any).__throwDashboardError;
+      errSpy.mockRestore();
+    }
   });
 });
