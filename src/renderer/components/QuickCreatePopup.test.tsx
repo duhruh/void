@@ -250,4 +250,70 @@ describe('QuickCreatePopup Component', () => {
     );
     expect(window.windowControl.hideQuickCreate).toHaveBeenCalled();
   });
+
+  it('skips decrypting locked void-native index on mount and loads when unlocked', async () => {
+    const listEntries = vi.fn().mockResolvedValue([
+      {
+        id: 'u1',
+        path: 'websites/existing.com/alice',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        vaultId: 'personal',
+      },
+    ]);
+    const listVaults = vi.fn().mockResolvedValue([
+      {
+        id: 'personal',
+        alias: 'personal',
+        kind: 'void-native',
+        supportsEncryptedIndex: true,
+        supportsNativePQ: true,
+        isDefault: true,
+        indexLocked: true,
+      },
+    ]);
+    (window as any).vault = {
+      listVaults,
+      listEntries,
+    };
+
+    try {
+      let unmount!: () => void;
+      await act(async () => {
+        const res = render(<QuickCreatePopup config={mockConfig} />);
+        unmount = res.unmount;
+      });
+      // Locked index must NEVER be decrypted on mount (no splash-screen PIN prompt)
+      expect(listEntries).not.toHaveBeenCalled();
+      unmount();
+
+      // Unlocked index loads existingSecrets immediately with zero prompts
+      listVaults.mockResolvedValueOnce([
+        {
+          id: 'personal',
+          alias: 'personal',
+          kind: 'void-native',
+          supportsEncryptedIndex: true,
+          supportsNativePQ: true,
+          isDefault: true,
+          indexLocked: false,
+        },
+      ]);
+      await act(async () => {
+        render(<QuickCreatePopup config={mockConfig} />);
+      });
+      expect(listEntries).toHaveBeenCalledTimes(1);
+      expect(listEntries).toHaveBeenCalledWith('personal');
+
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText('Domain / URL'), { target: { value: 'existing.com' } });
+        fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'alice' } });
+      });
+      expect(screen.getByRole('status')).toHaveTextContent(/already exists/i);
+    } finally {
+      delete (window as any).vault;
+    }
+  });
 });
