@@ -438,9 +438,13 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   };
 
   // Load secret paths on startup
-  const fetchSecrets = async () => {
+  const fetchSecrets = async (options?: { allowLockedIndex?: boolean }) => {
     const defaultVault = await resolveDefaultVault();
     if (defaultVault && defaultVault.kind !== 'gopass' && window.vault?.listEntries) {
+      if (defaultVault.indexLocked && !options?.allowLockedIndex) {
+        setSecrets([]);
+        return;
+      }
       try {
         const entries = await window.vault.listEntries(defaultVault.id);
         const paths = entries.map((e) => e.path || e.id);
@@ -462,7 +466,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
   };
 
   useEffect(() => {
-    fetchSecrets();
+    fetchSecrets({ allowLockedIndex: false });
     fetchLocalContext();
 
     const cleanups: Array<() => void> = [];
@@ -487,7 +491,7 @@ export default function QuickAccess({ config }: QuickAccessProps) {
         resetIngestState(true);
         clearSemanticState();
         setTotpCache(loadTotpPathCache());
-        fetchSecrets();
+        fetchSecrets({ allowLockedIndex: true });
         fetchLocalContext();
         setTimeout(() => {
           inputRef.current?.focus();

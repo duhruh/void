@@ -420,7 +420,11 @@ const briefingService = new BriefingService({
     const lists = await Promise.all(
       mounted.map(async (v) => {
         try {
-          const entries = await vaultRegistry.get(v.id).list();
+          const backend = vaultRegistry.get(v.id);
+          if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
+            return [];
+          }
+          const entries = await backend.list();
           return entries.map((entry) => ({
             ...entry,
             vaultId: entry.vaultId ?? v.id,
@@ -3973,16 +3977,42 @@ function setupIpcHandlers() {
     }
   });
 
+  const activeRendererGetAbortBySender = new Map<number, AbortController>();
+
+  const beginSenderDecryptAbort = (event?: Electron.IpcMainInvokeEvent): { senderId?: number; controller: AbortController } => {
+    const senderId = event?.sender?.id;
+    const controller = new AbortController();
+    if (senderId !== undefined) {
+      const previous = activeRendererGetAbortBySender.get(senderId);
+      if (previous) {
+        previous.abort();
+      }
+      activeRendererGetAbortBySender.set(senderId, controller);
+    }
+    return { senderId, controller };
+  };
+
+  const endSenderDecryptAbort = (senderId: number | undefined, controller: AbortController): void => {
+    if (senderId !== undefined && activeRendererGetAbortBySender.get(senderId) === controller) {
+      activeRendererGetAbortBySender.delete(senderId);
+    }
+  };
+
   ipcMain.handle('vault:binary:read', async (event, vaultId: string, id: string) => {
     assertNonEmptyString(vaultId, 'vaultId');
     assertNonEmptyString(id, 'entry id');
     const ctx = buildRendererAccessContext(event);
+    const { senderId, controller } = beginSenderDecryptAbort(event);
     let buffer: Buffer | null = null;
     try {
-      const stream = await vaultRegistry.readBinaryStream(vaultId, id, ctx);
+      const stream = await vaultRegistry.readBinaryStream(vaultId, id, {
+        ...ctx,
+        signal: controller.signal,
+      });
       buffer = await readStreamIntoLimitedBuffer(stream, MAX_BINARY_SECRET_SIZE_BYTES);
       return buffer.toString('base64');
     } finally {
+      endSenderDecryptAbort(senderId, controller);
       if (buffer) {
         buffer.fill(0);
       }
@@ -4067,15 +4097,21 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('vault:list-vaults', async () => {
-    return vaultRegistry.listVaults();
+    return vaultRegistry.listVaults().map((v) => {
+      if (vaultRegistry.has(v.id)) {
+        const backend = vaultRegistry.get(v.id);
+        if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
+          return { ...v, indexLocked: true };
+        }
+      }
+      return v;
+    });
   });
 
   ipcMain.handle('vault:list', async (_, vaultId?: string) => {
     assertOptionalString(vaultId, 'vaultId');
     return vaultRegistry.listEntries(vaultId);
   });
-
-  const activeRendererGetAbortBySender = new Map<number, AbortController>();
 
   ipcMain.handle('vault:cancel-pending-get', async (event): Promise<boolean> => {
     const senderId = event?.sender?.id;
@@ -4091,15 +4127,7 @@ function setupIpcHandlers() {
     assertNonEmptyString(vaultId, 'vaultId');
     assertNonEmptyString(id, 'entry id');
     const ctx = buildRendererAccessContext(event);
-    const senderId = event?.sender?.id;
-    const controller = new AbortController();
-    if (senderId !== undefined) {
-      const previous = activeRendererGetAbortBySender.get(senderId);
-      if (previous) {
-        previous.abort();
-      }
-      activeRendererGetAbortBySender.set(senderId, controller);
-    }
+    const { senderId, controller } = beginSenderDecryptAbort(event);
     const getCtx = { ...ctx, signal: controller.signal };
     try {
       if (getVaultKindSafe(vaultId) === 'gopass') {
@@ -4110,9 +4138,7 @@ function setupIpcHandlers() {
       }
       return await vaultRegistry.getEntry(vaultId, id, getCtx);
     } finally {
-      if (senderId !== undefined && activeRendererGetAbortBySender.get(senderId) === controller) {
-        activeRendererGetAbortBySender.delete(senderId);
-      }
+      endSenderDecryptAbort(senderId, controller);
     }
   });
 
@@ -5757,13 +5783,9 @@ function setupIpcHandlers() {
       if (backend.supportsEncryptedIndex && backend instanceof VoidNativeBackend) {
         const trustedPolicies = await loadTrustedPoliciesForVault(parsed.vaultId);
         const trustedPolicy = trustedPolicies[parsed.entryId];
-        let entryPolicy: BrokerPolicy | undefined;
-        try {
-          const entry = await backend.get(parsed.entryId, { caller: 'void-ui', userInitiated: true });
-          entryPolicy = entry.policy;
-        } catch {
-          // Entry may be locked or missing; fall back to trust anchor / sidecar / default-deny
-        }
+        // Read policy strictly from the cached RAM index so selecting a secret never
+        // triggers a second hardware YubiKey decrypt/touch.
+        const entryPolicy = backend.getCachedEntryPolicy(parsed.entryId);
         const resolved = await store.resolvePolicy({
           handle: parsed.canonical,
           supportsEncryptedIndex: true,
@@ -6985,6 +7007,9 @@ async function listBrokerableEntriesForMain(): Promise<BrokerableEntryInfo[]> {
   for (const vault of vaults) {
     try {
       const backend = vaultRegistry.get(vault.id);
+      if (backend instanceof VoidNativeBackend && !backend.hasCachedIndex()) {
+        continue;
+      }
       const entries = await backend.list();
       const trustedPolicies = backend.supportsEncryptedIndex
         ? await loadTrustedPoliciesForVault(vault.id)

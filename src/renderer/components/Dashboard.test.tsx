@@ -1723,4 +1723,111 @@ describe('Dashboard Component', () => {
     expect(actions).toBeInTheDocument();
     expect(window.getComputedStyle(actions).flexWrap).toBe('wrap');
   });
+
+  it('auto-selects locked default void-native vault without prompting on boot and unlocks on click', async () => {
+    const listEntries = vi.fn().mockResolvedValue([
+      {
+        id: 'u1',
+        path: 'personal/email',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        vaultId: 'personal',
+      },
+    ]);
+    window.vault = {
+      copyField: vi.fn(),
+      listVaults: vi.fn().mockResolvedValue([
+        {
+          id: 'personal',
+          alias: 'personal',
+          kind: 'void-native',
+          supportsEncryptedIndex: true,
+          supportsNativePQ: true,
+          isDefault: true,
+          indexLocked: true,
+        },
+      ]),
+      listEntries,
+      getEntry: vi.fn(),
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    // Must NOT call listEntries automatically on mount while index is locked
+    expect(listEntries).not.toHaveBeenCalled();
+    expect(screen.getByTestId('vault-locked-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('vault-locked-sidebar-card')).toBeInTheDocument();
+    expect(screen.getByLabelText('Store / Mount')).toHaveValue('personal');
+
+    // Explicit unlock calls listEntries once and populates folders
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('unlock-vault-index-btn'));
+    });
+
+    expect(listEntries).toHaveBeenCalledTimes(1);
+    expect(listEntries).toHaveBeenCalledWith('personal');
+    expect(screen.queryByTestId('vault-locked-panel')).not.toBeInTheDocument();
+    expect(screen.getByText('personal')).toBeInTheDocument();
+  });
+
+  it('decrypts void-native binary image once via readBinary and renders preview without calling getEntry', async () => {
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const readBinary = vi.fn().mockResolvedValue(pngBase64);
+    const getEntry = vi.fn();
+
+    window.vault = {
+      copyField: vi.fn(),
+      listVaults: vi.fn().mockResolvedValue([
+        {
+          id: 'personal',
+          alias: 'personal',
+          kind: 'void-native',
+          supportsEncryptedIndex: true,
+          supportsNativePQ: true,
+          isDefault: true,
+          indexLocked: false,
+        },
+      ]),
+      listEntries: vi.fn().mockResolvedValue([
+        {
+          id: 'bin-uuid-1',
+          path: 'docs/photo.png',
+          type: 'binary',
+          tags: [],
+          updatedAt: 1,
+          brokerable: false,
+          vaultId: 'personal',
+        },
+      ]),
+      getEntry,
+      readBinary,
+    } as any;
+
+    await act(async () => {
+      render(<Dashboard config={mockConfig} setConfig={mockSetConfig} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('docs'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('photo.png'));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(readBinary).toHaveBeenCalledTimes(1);
+    expect(readBinary).toHaveBeenCalledWith('personal', 'bin-uuid-1');
+    expect(getEntry).not.toHaveBeenCalled();
+
+    const img = screen.getByAltText('preview') as HTMLImageElement;
+    expect(img).toBeInTheDocument();
+    expect(img.src).toContain(`data:image/png;base64,${pngBase64}`);
+  });
 });

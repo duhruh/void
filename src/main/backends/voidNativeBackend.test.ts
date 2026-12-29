@@ -1330,4 +1330,63 @@ describe('VoidNativeBackend', () => {
     expect(vcs.commits.length).toBe(commitsAfterInit + 1);
     expect(vcs.commits.at(-1)).toBe('void: migrate entries from GPG to Age PQ');
   });
+
+  it('coalesces concurrent loadIndex calls, tracks hasCachedIndex, and serves getCachedEntryPolicy with zero extra decrypts', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const backend = new VoidNativeBackend({
+      id: 'personal',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      getRecipients: () => TEST_RECIPIENTS,
+      vcsAdapter: vcs,
+    });
+    await backend.init();
+    await backend.put(
+      {
+        id: '',
+        path: 'ai/openai',
+        type: 'api_credential',
+        tags: [],
+        updatedAt: 1000,
+        brokerable: true,
+        policy: {
+          brokerable: true,
+          allow_raw_read: false,
+          allowed_hosts: ['api.openai.com'],
+          inject_mode: 'http_header',
+          header_template: 'Authorization: Bearer {{secret}}',
+          require_touch: true,
+          max_lease_seconds: 300,
+        },
+        secret: 'sk-test',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+
+    // Lock / purge RAM cache
+    backend.purgeVolatileState();
+    expect(backend.hasCachedIndex()).toBe(false);
+    expect(backend.getCachedEntryPolicy('ai/openai')).toBeUndefined();
+
+    // Coalesce 3 concurrent list() calls into a single index decrypt
+    crypto.decryptCalls = 0;
+    const [r1, r2, r3] = await Promise.all([backend.list(), backend.list(), backend.list()]);
+    expect(crypto.decryptCalls).toBe(1);
+    expect(r1).toHaveLength(1);
+    expect(r2).toHaveLength(1);
+    expect(r3).toHaveLength(1);
+    expect(backend.hasCachedIndex()).toBe(true);
+
+    // Policy lookup reads straight from RAM cache with zero extra decrypt calls
+    const policy = backend.getCachedEntryPolicy('ai/openai');
+    expect(policy?.brokerable).toBe(true);
+    expect(policy?.allowed_hosts).toEqual(['api.openai.com']);
+    expect(crypto.decryptCalls).toBe(1);
+
+    backend.purgeVolatileState();
+    expect(backend.hasCachedIndex()).toBe(false);
+  });
 });

@@ -1067,4 +1067,54 @@ describe('QuickAccess Component', () => {
       vi.useRealTimers();
     }
   });
+
+  it('skips decrypting locked void-native index on hidden boot mount and loads when QuickAccess opens', async () => {
+    let onShowCb: (() => void) | null = null;
+    const listEntries = vi.fn().mockResolvedValue([
+      {
+        id: 'u1',
+        path: 'personal/github',
+        type: 'login',
+        tags: [],
+        updatedAt: 1,
+        brokerable: false,
+        vaultId: 'personal',
+      },
+    ]);
+    window.windowControl.onShowQuickAccess = vi.fn((cb: () => void) => {
+      onShowCb = cb;
+      return () => {};
+    });
+    window.vault = {
+      copyField: vi.fn(),
+      listVaults: vi.fn().mockResolvedValue([
+        {
+          id: 'personal',
+          alias: 'personal',
+          kind: 'void-native',
+          supportsEncryptedIndex: true,
+          supportsNativePQ: true,
+          isDefault: true,
+          indexLocked: true,
+        },
+      ]),
+      listEntries,
+    } as any;
+
+    await act(async () => {
+      render(<QuickAccess config={mockConfig} />);
+    });
+
+    // Hidden mount must NOT trigger index decryption (no splash-screen PIN prompt)
+    expect(listEntries).not.toHaveBeenCalled();
+
+    // Explicitly showing QuickAccess loads the vault entries
+    await act(async () => {
+      onShowCb?.();
+      await Promise.resolve();
+    });
+
+    expect(listEntries).toHaveBeenCalledTimes(1);
+    expect(listEntries).toHaveBeenCalledWith('personal');
+  });
 });

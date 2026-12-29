@@ -1293,6 +1293,41 @@ describe('Main Process Entry', () => {
     const brokerable = await handlers.get('broker:list-brokerable')!({});
     expect(brokerable.some((item: any) => item.handle === handle)).toBe(true);
 
+    // broker:get-policy on a VoidNativeBackend must read cached RAM index policy and never call backend.get()
+    const { VoidNativeBackend } = await import('./backends/voidNativeBackend');
+    const getSpy = vi.spyOn(VoidNativeBackend.prototype, 'get');
+    const cachedPolicySpy = vi
+      .spyOn(VoidNativeBackend.prototype, 'getCachedEntryPolicy')
+      .mockReturnValueOnce({
+        brokerable: true,
+        allow_raw_read: false,
+        allowed_hosts: ['cached.example'],
+        inject_mode: 'http_header',
+        require_touch: true,
+        max_lease_seconds: 120,
+      });
+    const fakeNative = Object.create(VoidNativeBackend.prototype);
+    fakeNative.supportsEncryptedIndex = true;
+    const { VaultRegistry } = await import('./core/vaultRegistry');
+    const hasSpy = vi.spyOn(VaultRegistry.prototype, 'has').mockImplementation((id: string) => id === 'native-policy-test');
+    const vaultGetSpy = vi.spyOn(VaultRegistry.prototype, 'get').mockImplementation(() => fakeNative);
+    try {
+      const nativePolicy = await handlers.get('broker:get-policy')!(
+        {},
+        'void://native-policy-test/entry-1'
+      );
+      expect(cachedPolicySpy).toHaveBeenCalledWith('entry-1');
+      expect(getSpy).not.toHaveBeenCalled();
+      // Without a local trust anchor, resolvePolicy safely fails closed (default-deny).
+      expect(nativePolicy.brokerable).toBe(false);
+      expect(nativePolicy.allowed_hosts).toEqual([]);
+    } finally {
+      hasSpy.mockRestore();
+      vaultGetSpy.mockRestore();
+      getSpy.mockRestore();
+      cachedPolicySpy.mockRestore();
+    }
+
     await expect(handlers.get('broker:get-policy')!({}, 'void://gopass/../bad')).rejects.toThrow();
     await expect(
       handlers.get('broker:set-policy')!({}, handle, { brokerable: true, allowed_hosts: ['*'] })

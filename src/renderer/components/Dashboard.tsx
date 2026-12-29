@@ -188,8 +188,13 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   const [vaults, setVaults] = useState<VaultDescriptor[]>([]);
   const [dataSourceVault, setDataSourceVault] = useState<VaultDescriptor | null>(null);
   const [secretIdByPath, setSecretIdByPath] = useState<Record<string, string>>({});
+  const [entryTypeByPath, setEntryTypeByPath] = useState<Record<string, string>>({});
+  const [vaultIndexState, setVaultIndexState] = useState<'idle' | 'locked' | 'unlocking' | 'error'>('idle');
+  const [vaultIndexError, setVaultIndexError] = useState<string | null>(null);
   const vaultsRef = React.useRef<VaultDescriptor[]>([]);
   vaultsRef.current = vaults;
+  const entryTypeByPathRef = React.useRef<Record<string, string>>({});
+  entryTypeByPathRef.current = entryTypeByPath;
   const [selectedStore, setSelectedStore] = useState<string>('all');
   const [manageMountsOpen, setManageMountsOpen] = useState(false);
   const [vaultManagerInitialTab, setVaultManagerInitialTab] = useState(0);
@@ -214,6 +219,9 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   // Binary/File State
   const [binaryBase64, setBinaryBase64] = useState<string | null>(null);
   const [binaryLoading, setBinaryLoading] = useState(false);
+  const [binaryError, setBinaryError] = useState<string | null>(null);
+  const [binaryRetryTick, setBinaryRetryTick] = useState(0);
+  const binaryLoadedPathRef = React.useRef<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [pendingImportFile, setPendingImportFile] = useState<{ path: string; name: string; size: number; type: string; fileToken?: string } | null>(null);
 
@@ -625,29 +633,66 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   };
 
   // Load secret paths from the active vault backend (strictly keeping dataSourceVault synced with displayed rows)
-  const loadSecretsList = async (storeOverride?: string, vaultListOverride?: VaultDescriptor[]): Promise<string[]> => {
+  const loadSecretsList = async (
+    storeOverride?: string,
+    vaultListOverride?: VaultDescriptor[],
+    options?: { allowLockedIndex?: boolean }
+  ): Promise<string[]> => {
     const targetStore = storeOverride ?? selectedStore;
     const targetVault = resolveVaultForStore(targetStore, vaultListOverride ?? vaultsRef.current);
 
     if (targetVault && targetVault.kind !== 'gopass' && window.vault?.listEntries) {
+      if (targetVault.indexLocked && !options?.allowLockedIndex) {
+        setSecretIdByPath({});
+        setEntryTypeByPath({});
+        setDataSourceVault(targetVault);
+        setSecrets([]);
+        setVaultIndexError(null);
+        setVaultIndexState('locked');
+        return [];
+      }
+      if (targetVault.indexLocked) {
+        setVaultIndexError(null);
+        setVaultIndexState('unlocking');
+      }
       try {
         const entries = await window.vault.listEntries(targetVault.id);
         const paths: string[] = [];
         const idMap: Record<string, string> = {};
+        const typeMap: Record<string, string> = {};
         for (const entry of entries) {
           const logicalPath = entry.path || entry.id;
           paths.push(logicalPath);
           idMap[logicalPath] = entry.id;
+          typeMap[logicalPath] = entry.type;
         }
+        const unlockedVault: VaultDescriptor = { ...targetVault, indexLocked: false };
+        const nextVaults = vaultsRef.current.map((v) =>
+          v.id === targetVault.id ? { ...v, indexLocked: false } : v
+        );
+        vaultsRef.current = nextVaults;
+        setVaults(nextVaults);
         setSecretIdByPath(idMap);
-        setDataSourceVault(targetVault);
+        setEntryTypeByPath(typeMap);
+        setDataSourceVault(unlockedVault);
         setSecrets(paths);
+        setVaultIndexError(null);
+        setVaultIndexState('idle');
         return paths;
       } catch (err) {
         console.error('Failed to load entries from vault:', err);
         setSecretIdByPath({});
+        setEntryTypeByPath({});
         setDataSourceVault(targetVault);
         setSecrets([]);
+        if (targetVault.supportsEncryptedIndex) {
+          setVaultIndexError(
+            err instanceof Error ? err.message : String(err || 'Failed to unlock vault.')
+          );
+          setVaultIndexState('error');
+        } else {
+          setVaultIndexState('idle');
+        }
         return [];
       }
     }
@@ -656,8 +701,11 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
       try {
         const paths = await window.gopass.listSecrets();
         setSecretIdByPath({});
+        setEntryTypeByPath({});
         setDataSourceVault(targetVault?.kind === 'gopass' ? targetVault : null);
         setSecrets(paths);
+        setVaultIndexError(null);
+        setVaultIndexState('idle');
         return paths;
       } catch (err) {
         console.error('Failed to load secrets:', err);
@@ -697,7 +745,15 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
   useEffect(() => {
     if (window.vault?.listVaults) {
       loadMountsList().then((vList) => {
-        loadSecretsList(selectedStore, vList);
+        const defaultVault = vList.find((v) => v.isDefault) || vList[0] || null;
+        const initialStore =
+          selectedStore === 'all' && defaultVault && defaultVault.kind !== 'gopass'
+            ? defaultVault.id
+            : selectedStore;
+        if (initialStore !== selectedStore) {
+          setSelectedStore(initialStore);
+        }
+        loadSecretsList(initialStore, vList, { allowLockedIndex: false });
       });
     } else {
       loadSecretsList();
@@ -799,6 +855,19 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
         if (!isEditingRef.current && !isCreatingNewRef.current) {
           cancelPendingSecretLoad({ clearSelection: true });
           setNewSecretPath('');
+          if (dataSourceVaultRef.current?.supportsEncryptedIndex) {
+            const lockedId = dataSourceVaultRef.current.id;
+            const relocked = vaultsRef.current.map((v) =>
+              v.id === lockedId ? { ...v, indexLocked: true } : v
+            );
+            vaultsRef.current = relocked;
+            setVaults(relocked);
+            setSecrets([]);
+            setSecretIdByPath({});
+            setEntryTypeByPath({});
+            setVaultIndexError(null);
+            setVaultIndexState('locked');
+          }
         }
       });
       if (unsubscribePurge) cleanups.push(unsubscribePurge);
@@ -999,10 +1068,20 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     return 'Unknown Size';
   }, [activeSecret.metadata, binaryBase64]);
 
-  // Fetch binary contents when a file secret is loaded
+  // Fetch binary contents when a file secret is loaded (never racing selectSecret's active decrypt)
   useEffect(() => {
-    if (selectedSecretPath && isFileSecret) {
+    if (
+      selectedSecretPath &&
+      isFileSecret &&
+      secretLoadState !== 'loading' &&
+      secretLoadState !== 'error'
+    ) {
+      if (binaryLoadedPathRef.current === selectedSecretPath) {
+        return;
+      }
+      let cancelled = false;
       setBinaryLoading(true);
+      setBinaryError(null);
       setBinaryBase64(null);
       const readPromise =
         dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.readBinary
@@ -1013,17 +1092,30 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
           : window.gopass.readBinarySecret(selectedSecretPath);
       readPromise
         .then((b64) => {
+          if (cancelled) return;
+          binaryLoadedPathRef.current = selectedSecretPath;
           setBinaryBase64(b64);
+          setBinaryError(null);
           setBinaryLoading(false);
         })
         .catch((err) => {
+          if (cancelled) return;
           console.error('Failed to load binary secret content:', err);
+          setBinaryError(
+            err instanceof Error ? err.message : String(err || 'Failed to decrypt binary preview.')
+          );
           setBinaryLoading(false);
         });
-    } else {
+      return () => {
+        cancelled = true;
+      };
+    } else if (!selectedSecretPath || !isFileSecret) {
+      binaryLoadedPathRef.current = null;
       setBinaryBase64(null);
+      setBinaryError(null);
+      setBinaryLoading(false);
     }
-  }, [selectedSecretPath, isFileSecret, dataSourceVault?.id, dataSourceVault?.kind]);
+  }, [selectedSecretPath, isFileSecret, secretLoadState, binaryRetryTick, dataSourceVault?.id, dataSourceVault?.kind]);
 
   const allDirectories = useMemo(() => extractAllDirectories(secrets), [secrets]);
   const subMountAliases = useMemo(
@@ -1247,7 +1339,10 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     // while waiting for hardware decryption or if the new decrypt fails/cancels.
     setActiveSecret({ password: '', metadata: {}, rawBody: '', totpUri: undefined });
     setShowPassword(false);
+    binaryLoadedPathRef.current = null;
     setBinaryBase64(null);
+    setBinaryError(null);
+    setBinaryLoading(false);
     setSecretLoadError(null);
     setSecretWaitingForTouch(false);
     setSecretLoadState('loading');
@@ -1261,6 +1356,37 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
     try {
       if (dataSourceVault && dataSourceVault.kind !== 'gopass' && window.vault?.getEntry) {
         const entryId = secretIdByPath[pathStr] || pathStr;
+        const knownBinary = entryTypeByPathRef.current[pathStr] === 'binary';
+        if (knownBinary && window.vault.readBinary) {
+          try {
+            const b64 = await window.vault.readBinary(dataSourceVault.id, entryId);
+            if (selectSecretSeqRef.current !== requestId) return;
+            if (secretTouchTimerRef.current) {
+              clearTimeout(secretTouchTimerRef.current);
+              secretTouchTimerRef.current = null;
+            }
+            const fileName = pathStr.split('/').pop() || 'file';
+            binaryLoadedPathRef.current = pathStr;
+            setActiveSecret({
+              password: '[Void Secure File]',
+              metadata: { filename: fileName },
+              rawBody: '',
+            });
+            setBinaryBase64(b64);
+            setBinaryError(null);
+            setBinaryLoading(false);
+            setShowPassword(false);
+            setSecretWaitingForTouch(false);
+            setSecretLoadError(null);
+            setSecretLoadState('loaded');
+            return;
+          } catch (binErr) {
+            const binMsg = binErr instanceof Error ? binErr.message : String(binErr ?? '');
+            if (!/not found|ENOENT/i.test(binMsg)) {
+              throw binErr;
+            }
+          }
+        }
         const entry = await window.vault.getEntry(dataSourceVault.id, entryId);
         if (selectSecretSeqRef.current !== requestId) return;
         if (secretTouchTimerRef.current) {
@@ -2859,7 +2985,7 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
               cancelPendingSecretLoad({ clearSelection: true });
               setSelectedStore(nextStore);
               setSelectedFolder(null);
-              loadSecretsList(nextStore);
+              loadSecretsList(nextStore, vaultsRef.current, { allowLockedIndex: true });
             }}
             SelectProps={{
               native: true,
@@ -2929,6 +3055,46 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
             )}
           </Box>
         )}
+
+        {/* Locked encrypted-index vault notice inside sidebar */}
+        {dataSourceVault &&
+          (vaultIndexState === 'locked' ||
+            vaultIndexState === 'unlocking' ||
+            vaultIndexState === 'error') && (
+            <Box
+              data-testid="vault-locked-sidebar-card"
+              sx={{
+                mx: 2,
+                mb: 1.25,
+                p: 1.25,
+                borderRadius: '10px',
+                border: '1px solid var(--color-surface-variant)',
+                backgroundColor: 'rgba(103, 80, 164, 0.06)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 0.75,
+              }}
+            >
+              <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                {vaultIndexState === 'unlocking'
+                  ? `Unlocking ${dataSourceVault.alias}…`
+                  : `${dataSourceVault.alias} is locked`}
+              </Typography>
+              <Button
+                size="small"
+                variant="contained"
+                disabled={vaultIndexState === 'unlocking'}
+                onClick={() =>
+                  void loadSecretsList(dataSourceVault.id, vaultsRef.current, {
+                    allowLockedIndex: true,
+                  })
+                }
+                sx={{ textTransform: 'none', borderRadius: '8px', py: 0.35 }}
+              >
+                {vaultIndexState === 'unlocking' ? 'Unlocking…' : 'Unlock'}
+              </Button>
+            </Box>
+          )}
 
         <Box sx={{ padding: '0 16px 12px 16px', display: 'flex', gap: 0.75, alignItems: 'center' }}>
           <TextField
@@ -3769,6 +3935,31 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                       <CircularProgress size={32} sx={{ color: 'var(--color-primary)' }} />
                       <Typography variant="caption" color="text.secondary">Loading preview...</Typography>
                     </Box>
+                  ) : binaryError ? (
+                    <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5, py: 4, width: '100%' }}>
+                      <Alert
+                        severity="warning"
+                        data-testid="binary-preview-error"
+                        sx={{ maxWidth: 480, width: '100%', borderRadius: '12px' }}
+                      >
+                        <Typography variant="caption" sx={{ wordBreak: 'break-word', display: 'block' }}>
+                          {binaryError}
+                        </Typography>
+                      </Alert>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        data-testid="retry-binary-preview-btn"
+                        onClick={() => {
+                          binaryLoadedPathRef.current = null;
+                          setBinaryError(null);
+                          setBinaryRetryTick((t) => t + 1);
+                        }}
+                        sx={{ textTransform: 'none', borderRadius: '8px' }}
+                      >
+                        Retry Preview
+                      </Button>
+                    </Box>
                   ) : (
                     binaryBase64 && (
                       <Box sx={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, mt: 1 }}>
@@ -4066,6 +4257,95 @@ export default function Dashboard({ config, setConfig }: DashboardProps) {
                 onNotify={(msg) => showToast(msg)}
               />
             )}
+          </Box>
+        ) : dataSourceVault &&
+          (vaultIndexState === 'locked' ||
+            vaultIndexState === 'unlocking' ||
+            vaultIndexState === 'error') ? (
+          <Box
+            data-testid="vault-locked-panel"
+            sx={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: 2,
+              padding: '32px',
+            }}
+          >
+            <Box
+              sx={{
+                position: 'relative',
+                width: 64,
+                height: 64,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {vaultIndexState === 'unlocking' ? (
+                <>
+                  <VoidSingularity
+                    variant="singularity-pulse"
+                    size={64}
+                    isDarkMode={isDarkMode}
+                    label="Waiting for YubiKey touch"
+                  />
+                  <TouchAppIcon
+                    sx={{
+                      position: 'absolute',
+                      fontSize: 26,
+                      color: '#f59e0b',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                </>
+              ) : (
+                <KeyIcon sx={{ fontSize: 40, color: 'var(--color-primary)' }} />
+              )}
+            </Box>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 420 }}>
+              <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                {vaultIndexState === 'unlocking'
+                  ? 'Unlocking vault…'
+                  : `${dataSourceVault.alias} is locked`}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {vaultIndexState === 'unlocking'
+                  ? 'Enter your PIN in Gatekeeper and touch your YubiKey to load your folder index into RAM.'
+                  : 'Your encrypted vault index stays locked until you unlock it once per session with your YubiKey PIN and touch.'}
+              </Typography>
+            </Box>
+            {vaultIndexState === 'error' && vaultIndexError && (
+              <Alert
+                severity="warning"
+                sx={{ maxWidth: 460, width: '100%', borderRadius: '12px', textAlign: 'left' }}
+              >
+                <Typography variant="caption" sx={{ wordBreak: 'break-word', display: 'block' }}>
+                  {vaultIndexError}
+                </Typography>
+              </Alert>
+            )}
+            <Button
+              variant="contained"
+              color="primary"
+              data-testid="unlock-vault-index-btn"
+              disabled={vaultIndexState === 'unlocking'}
+              onClick={() =>
+                void loadSecretsList(dataSourceVault.id, vaultsRef.current, {
+                  allowLockedIndex: true,
+                })
+              }
+              sx={{ textTransform: 'none', borderRadius: '10px', px: 3 }}
+            >
+              {vaultIndexState === 'unlocking'
+                ? 'Waiting for YubiKey…'
+                : vaultIndexState === 'error'
+                  ? 'Retry Unlock'
+                  : `Unlock ${dataSourceVault.alias}`}
+            </Button>
           </Box>
         ) : (
           <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', padding: '32px' }}>

@@ -490,6 +490,7 @@ export class VoidNativeBackend implements VaultBackend {
   private readonly now: () => number;
 
   private cachedIndex: VoidNativeIndex | null = null;
+  private inFlightIndexLoad: Promise<VoidNativeIndex> | null = null;
   private readonly trustedPolicies = new Map<string, BrokerPolicy>();
   private trustedPoliciesLoaded = false;
   private trustedPoliciesLoadPromise: Promise<void> | null = null;
@@ -1222,7 +1223,27 @@ export class VoidNativeBackend implements VaultBackend {
     }
     this.activeBuffers.clear();
     this.cachedIndex = null;
+    this.inFlightIndexLoad = null;
     this.lastMergeConflicts = [];
+  }
+
+  hasCachedIndex(): boolean {
+    return this.cachedIndex !== null;
+  }
+
+  getCachedEntryPolicy(id: string): BrokerPolicy | undefined {
+    if (!this.cachedIndex) {
+      return undefined;
+    }
+    const uuid = this.resolveEntryUuid(this.cachedIndex, id);
+    if (!uuid) {
+      return undefined;
+    }
+    const indexEntry = this.cachedIndex.entries[uuid];
+    if (!indexEntry) {
+      return undefined;
+    }
+    return this.resolveActivePolicy(uuid, indexEntry);
   }
 
   getPendingPolicyEscalations(): PolicyEscalation[] {
@@ -1419,9 +1440,21 @@ export class VoidNativeBackend implements VaultBackend {
     if (this.cachedIndex) {
       return this.cachedIndex;
     }
-    const index = await this.readIndexFromDisk(ctx);
-    this.cachedIndex = index;
-    return index;
+    if (this.inFlightIndexLoad) {
+      return this.inFlightIndexLoad;
+    }
+    const loadPromise = this.readIndexFromDisk(ctx)
+      .then((index) => {
+        this.cachedIndex = index;
+        return index;
+      })
+      .finally(() => {
+        if (this.inFlightIndexLoad === loadPromise) {
+          this.inFlightIndexLoad = null;
+        }
+      });
+    this.inFlightIndexLoad = loadPromise;
+    return loadPromise;
   }
 
   private async readIndexFromDisk(ctx: AccessContext): Promise<VoidNativeIndex> {
