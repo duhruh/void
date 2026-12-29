@@ -696,5 +696,95 @@ describe('migrationWizard', () => {
       expect(versionCheck?.severity).toBe('fail');
       expect(versionCheck?.actionToolId).toBe('age');
     });
+
+    it('includes sourceFolders and sourceTouchAssessment when sourceYubiKeyPolicies is provided', async () => {
+      const source = createInMemoryBackend('legacy-gpg', 'gopass', [
+        { id: 'work/a', path: 'work/a', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: '1', metadata: {}, body: '' },
+        { id: 'work/b', path: 'work/b', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: '2', metadata: {}, body: '' },
+        { id: 'personal/c', path: 'personal/c', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: '3', metadata: {}, body: '' },
+        { id: 'root-item', path: 'root-item', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: '4', metadata: {}, body: '' },
+        { id: 'work/d', path: 'work/d', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: '5', metadata: {}, body: '' },
+        { id: 'work/e', path: 'work/e', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: '6', metadata: {}, body: '' },
+      ]);
+      const res = await runMigrationPreflight({
+        source,
+        targetPath: '/tmp/fresh-void-vault',
+        recipients: [PQ_RECIPIENT_1, PQ_RECIPIENT_2],
+        sourceYubiKeyPolicies: {
+          dec: 'on',
+          sig: 'on',
+          aut: 'on',
+          detected: true,
+          ykmanAvailable: true,
+        },
+        fsDeps: { readdir: vi.fn().mockResolvedValue([]) },
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.sourceFolders).toEqual(['(root)', 'personal', 'work']);
+      expect(res.sourceTouchAssessment?.decPolicy).toBe('on');
+      expect(res.sourceTouchAssessment?.recommendedStrategy).toBe('auto-cache');
+      expect(res.checks.some((c) => c.id === 'source-yubikey-touch' && c.severity === 'info')).toBe(true);
+    });
+  });
+
+  describe('two-phase batch pipeline', () => {
+    it('decrypts all source entries in Phase 1 before calling target.put in Phase 2', async () => {
+      const callOrder: string[] = [];
+      const entries: VaultEntry[] = [
+        { id: 'a', path: 'a', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: 'sa', metadata: {}, body: '' },
+        { id: 'b', path: 'b', type: 'login', tags: [], updatedAt: 2, brokerable: false, secret: 'sb', metadata: {}, body: '' },
+        { id: 'c', path: 'c', type: 'login', tags: [], updatedAt: 3, brokerable: false, secret: 'sc', metadata: {}, body: '' },
+      ];
+      const source = createInMemoryBackend('legacy-gpg', 'gopass', entries);
+      const origGet = source.get.bind(source);
+      source.get = async (id, ctx) => {
+        callOrder.push(`decrypt:${id}`);
+        return origGet(id, ctx);
+      };
+      const target = createInMemoryBackend('target-pq', 'void-native');
+      const origPut = target.put.bind(target);
+      target.put = async (entry, ctx) => {
+        callOrder.push(`put:${entry.path}`);
+        return origPut(entry, ctx);
+      };
+
+      const res = await runVaultMigration({ source, target });
+      expect(res.ok).toBe(true);
+      expect(callOrder.slice(0, 3)).toEqual(['decrypt:a', 'decrypt:b', 'decrypt:c']);
+      expect(callOrder.slice(3)).toEqual(['put:a', 'put:b', 'put:c']);
+    });
+
+    it('filters entries by folderPrefixes and flushes bounded batches without double-decrypting gopass binaries', async () => {
+      const binPayload = Buffer.alloc(64, 0xab);
+      const source = createInMemoryBackend(
+        'legacy-gpg',
+        'gopass',
+        [
+          { id: 'work/one', path: 'work/one', type: 'login', tags: [], updatedAt: 1, brokerable: false, secret: 's1', metadata: {}, body: '' },
+          { id: 'work/file.pdf', path: 'work/file.pdf', type: 'binary', tags: [], updatedAt: 2, brokerable: false, secret: '', metadata: {}, body: '' },
+          { id: 'personal/skip', path: 'personal/skip', type: 'login', tags: [], updatedAt: 3, brokerable: false, secret: 's3', metadata: {}, body: '' },
+        ],
+        { 'work/file.pdf': binPayload }
+      );
+      const getSpy = vi.spyOn(source, 'get');
+      const target = createInMemoryBackend('target-pq', 'void-native');
+
+      const res = await runVaultMigration({
+        source,
+        target,
+        folderPrefixes: ['work'],
+        batchMaxBytes: 10, // Force flush between items
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.totalEntries).toBe(2);
+      expect(res.migratedEntries).toBe(2);
+      expect(res.binaryEntries).toBe(1);
+      // Binary gopass entry must NOT call source.get (avoids double decrypt)
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith('work/one', expect.anything());
+      expect(target.entries.has('personal/skip')).toBe(false);
+    });
   });
 });

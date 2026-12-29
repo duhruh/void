@@ -103,6 +103,7 @@ export interface VoidNativeBackendOptions {
   resolveIdentity?: (ctx: AccessContext) => Promise<IdentityRef> | IdentityRef;
   getRecipients?: () => Promise<RecipientInfo[]> | RecipientInfo[];
   preferredVcs?: VcsKind;
+  autoCommit?: boolean;
   deviceId?: string;
   generateUuid?: () => string;
   maxBinarySizeBytes?: number;
@@ -468,6 +469,7 @@ export class VoidNativeBackend implements VaultBackend {
   private readonly resolveIdentityFn?: (ctx: AccessContext) => Promise<IdentityRef> | IdentityRef;
   private readonly getRecipientsFn?: () => Promise<RecipientInfo[]> | RecipientInfo[];
   private readonly preferredVcs: VcsKind;
+  private readonly autoCommit: boolean;
   private readonly deviceId?: string;
   private readonly generateUuid: () => string;
   private readonly maxBinarySizeBytes: number;
@@ -505,6 +507,7 @@ export class VoidNativeBackend implements VaultBackend {
     this.resolveIdentityFn = options.resolveIdentity;
     this.getRecipientsFn = options.getRecipients;
     this.preferredVcs = options.preferredVcs ?? 'jj';
+    this.autoCommit = options.autoCommit ?? true;
     this.deviceId = options.deviceId;
     this.generateUuid = options.generateUuid ?? (() => randomUUID());
     this.maxBinarySizeBytes = options.maxBinarySizeBytes ?? DEFAULT_MAX_BINARY_SIZE_BYTES;
@@ -721,7 +724,16 @@ export class VoidNativeBackend implements VaultBackend {
       await this.persistTrustedPolicies();
     }
 
-    await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.put);
+    if (this.autoCommit) {
+      await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.put);
+    }
+  }
+
+  /**
+   * Commit accumulated changes after a batch write sequence (when `autoCommit: false`).
+   */
+  async commitBatch(message: string = OPAQUE_COMMIT_MESSAGES.put): Promise<void> {
+    await this.vcsAdapter.commit(this.repoPath, message);
   }
 
   async delete(id: string, ctx: AccessContext): Promise<void> {
@@ -1045,7 +1057,9 @@ export class VoidNativeBackend implements VaultBackend {
       await this.writeEncryptedIndex(index, recipients);
       this.cachedIndex = index;
 
-      await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.binary);
+      if (this.autoCommit) {
+        await this.vcsAdapter.commit(this.repoPath, OPAQUE_COMMIT_MESSAGES.binary);
+      }
     } finally {
       this.activeStreamAborters.delete(abortWrite);
       for (const chunk of chunks) {

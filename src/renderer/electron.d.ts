@@ -254,6 +254,9 @@ declare global {
       runMigrationPreflight?(req: MigrationPreflightIpcRequest): Promise<MigrationPreflightSummary>;
       runMigration?(req: MigrationRunIpcRequest): Promise<MigrationRunIpcResponse>;
       cancelMigration?(): Promise<boolean>;
+      restoreMigrationYubiKeyTouch?(req?: {
+        adminPin?: string;
+      }): Promise<{ ok: boolean; policy?: string; error?: string }>;
       onMigrationProgress?(callback: (progress: MigrationProgress) => void): () => void;
       listYubiKeySlots?(): Promise<YubiKeyListResult>;
       useExistingYubiKeySlot?(req: YubiKeyUseExistingRequest): Promise<YubiKeyUseExistingResult>;

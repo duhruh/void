@@ -3,6 +3,8 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Readable } from 'stream';
 import { identifyRecipientPlugin } from '../crypto/agePlugins';
+import type { YubiKeyTouchPolicies } from '../securityPosture';
+import { assessSourceMigrationTouch } from './migrationTouchManager';
 import type {
   AccessContext,
   AgePluginSummary,
@@ -13,13 +15,16 @@ import type {
   MigrationPreflightSummary,
   MigrationProgress,
   MigrationResult,
+  MigrationSourceTouchAssessment,
   RecipientInfo,
   VaultBackend,
   VaultEntry,
+  VaultEntrySummary,
   VcsKind,
 } from './types';
 
 export const DEFAULT_MIGRATION_MAX_BINARY_BYTES = 50 * 1024 * 1024; // 50 MiB
+export const DEFAULT_MIGRATION_BATCH_MAX_BYTES = 32 * 1024 * 1024; // 32 MiB
 
 export const HNDL_FRESH_REPO_EXPLANATION =
   'Migrating into a fresh jj/Git repository is strongly recommended over in-place migration. ' +
@@ -65,6 +70,7 @@ export interface MigrationPreflightRequest {
   inPlaceRequested?: boolean;
   ageStatus?: MigrationAgeStatusInput;
   identityCheck?: MigrationIdentityCheckInput;
+  sourceYubiKeyPolicies?: YubiKeyTouchPolicies | null;
   fsDeps?: Partial<MigrationFsDeps>;
 }
 
@@ -79,6 +85,10 @@ export interface MigrationRequest {
   ctx?: AccessContext;
   fsDeps?: Partial<MigrationFsDeps>;
   maxBinaryBytes?: number;
+  /** Optional top-level folder prefixes to migrate incrementally. */
+  folderPrefixes?: string[];
+  /** Maximum in-RAM bytes buffered in Phase 1 before flushing Phase 2. */
+  batchMaxBytes?: number;
 }
 
 function isErrnoCode(err: unknown, code: string): boolean {
@@ -311,10 +321,20 @@ export async function runMigrationPreflight(
   // 1. Source vault readability & entry count
   let sourceEntryCount = 0;
   let sourceBinaryCount = 0;
+  const sourceFolderSet = new Set<string>();
   try {
     const summaries = await req.source.list();
     sourceEntryCount = summaries.length;
     sourceBinaryCount = summaries.filter((s) => s.type === 'binary').length;
+    for (const s of summaries) {
+      const p = (s.path || s.id).replace(/^\/+/, '');
+      const slashIdx = p.indexOf('/');
+      if (slashIdx > 0) {
+        sourceFolderSet.add(p.slice(0, slashIdx));
+      } else {
+        sourceFolderSet.add('(root)');
+      }
+    }
     checks.push({
       id: 'source-readable',
       severity: 'pass',
@@ -326,6 +346,24 @@ export async function runMigrationPreflight(
     }`;
     checks.push({ id: 'source-readable', severity: 'fail', message });
     blockers.push(message);
+  }
+  const sourceFolders = Array.from(sourceFolderSet).sort((a, b) => a.localeCompare(b));
+
+  // 1b. Source YubiKey OpenPGP touch assessment (non-blocking — Step 2 offers Fast-Track / Backup Key / Folder batches)
+  let sourceTouchAssessment: MigrationSourceTouchAssessment | undefined;
+  if (req.source.kind === 'gopass' && req.sourceYubiKeyPolicies !== undefined) {
+    sourceTouchAssessment = assessSourceMigrationTouch(req.sourceYubiKeyPolicies, sourceEntryCount);
+    if (
+      sourceTouchAssessment.hardwareCardDetected &&
+      (sourceTouchAssessment.decPolicy === 'on' || sourceTouchAssessment.decPolicy === 'fixed') &&
+      sourceEntryCount > 5
+    ) {
+      checks.push({
+        id: 'source-yubikey-touch',
+        severity: sourceTouchAssessment.decPolicy === 'fixed' ? 'warn' : 'info',
+        message: sourceTouchAssessment.summary,
+      });
+    }
   }
 
   // 2. Fresh repository check, nested-path rejection & HNDL guidance
@@ -567,17 +605,94 @@ export async function runMigrationPreflight(
     targetPathEmpty,
     recommendFreshRepo: true,
     hndlExplanation: HNDL_FRESH_REPO_EXPLANATION,
+    ...(sourceTouchAssessment ? { sourceTouchAssessment } : {}),
+    ...(sourceFolders.length > 0 ? { sourceFolders } : {}),
     checks,
     warnings,
     blockers,
   };
 }
 
+const BINARY_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
+  '.weba': 'audio/webm',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.ogv': 'video/ogg',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.txt': 'text/plain',
+  '.log': 'text/plain',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+};
+
+function synthesizeGopassBinaryEntry(
+  summary: VaultEntrySummary,
+  targetVaultId: string
+): VaultEntry {
+  const entryPath = summary.path || summary.id;
+  const filename = path.basename(entryPath);
+  const ext = path.extname(entryPath).toLowerCase();
+  const mimeType = BINARY_MIME_BY_EXT[ext] || 'application/octet-stream';
+  return {
+    id: summary.id,
+    path: entryPath,
+    type: 'binary',
+    tags: [...(summary.tags ?? [])],
+    updatedAt: summary.updatedAt || 0,
+    brokerable: false,
+    vaultId: targetVaultId,
+    secret: '[Void Secure File]',
+    metadata: {
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      mimeType,
+      filename,
+    },
+    body: '',
+  };
+}
+
+function getSummaryTopFolder(summary: VaultEntrySummary): string {
+  const p = (summary.path || summary.id).replace(/^\/+/, '');
+  const slashIdx = p.indexOf('/');
+  return slashIdx > 0 ? p.slice(0, slashIdx) : '(root)';
+}
+
+interface DecryptedMigrationItem {
+  summary: VaultEntrySummary;
+  entryPath: string;
+  normalizedEntry: VaultEntry;
+  sourceEntryHash: string;
+  isBinary: boolean;
+  sourceBytes: Buffer | null;
+  sourceBinaryHash: string | null;
+}
+
 /**
- * Re-encrypts every entry and binary attachment from `source` to `target` strictly in RAM.
+ * Re-encrypts every entry and binary attachment from `source` to `target` strictly in RAM
+ * using a chunked two-phase pipeline:
+ * - Phase 1: Tight sequential GPG decrypt burst into RAM (maximizes YubiKey 15s cached touch windows).
+ * - Phase 2: Encrypt to Age PQ + SHA-256 parity verification (0 YubiKey taps), then zeroize buffers.
  * - Zero plaintext temp files are written to disk.
- * - Binary buffers are zeroized immediately after transfer and parity verification.
- * - Verifies deterministic SHA-256 parity per entry and aggregate digest.
  * - Leaves `source` completely untouched on success, failure, or cancellation.
  */
 export async function runVaultMigration(req: MigrationRequest): Promise<MigrationResult> {
@@ -586,6 +701,7 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     ...(req.signal ? { signal: req.signal } : {}),
   };
   const maxBinaryBytes = req.maxBinaryBytes ?? DEFAULT_MIGRATION_MAX_BINARY_BYTES;
+  const batchMaxBytes = Math.max(1, req.batchMaxBytes ?? DEFAULT_MIGRATION_BATCH_MAX_BYTES);
 
   const sourceDigests: Array<{ path: string; hash: string }> = [];
   const targetDigests: Array<{ path: string; hash: string }> = [];
@@ -628,7 +744,7 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     };
   }
 
-  let summaries;
+  let summaries: VaultEntrySummary[];
   try {
     summaries = await req.source.list();
   } catch (err) {
@@ -656,6 +772,13 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     };
   }
 
+  if (req.folderPrefixes && req.folderPrefixes.length > 0) {
+    const allowedFolders = new Set(req.folderPrefixes.map((f) => f.trim()).filter(Boolean));
+    if (allowedFolders.size > 0) {
+      summaries = summaries.filter((s) => allowedFolders.has(getSummaryTopFolder(s)));
+    }
+  }
+
   totalEntries = summaries.length;
   emitProgress({
     total: totalEntries,
@@ -664,68 +787,37 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
     failed: 0,
     binaryEntries: 0,
     status: 'migrating',
+    phase: 'Preparing migration batch…',
+    phaseKind: 'preparing',
   });
 
-  for (const summary of summaries) {
-    if (req.signal?.aborted) {
-      cancelled = true;
-      break;
-    }
+  const flushBatch = async (batch: DecryptedMigrationItem[]): Promise<void> => {
+    for (const item of batch) {
+      if (req.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
 
-    const logicalPath = summary.path || summary.id;
-    emitProgress({
-      total: totalEntries,
-      completed: migratedEntries,
-      currentPath: logicalPath,
-      failed: errors.length,
-      binaryEntries,
-      status: 'migrating',
-      phase: 'Decrypting from GPG…',
-    });
+      const { summary, entryPath, normalizedEntry, sourceEntryHash, isBinary, sourceBytes, sourceBinaryHash } =
+        item;
+      let targetBytes: Buffer | null = null;
 
-    try {
-      const sourceEntry = await req.source.get(summary.id, ctx);
-      const entryPath = sourceEntry.path || logicalPath;
-      const normalizedEntry: VaultEntry = {
-        ...sourceEntry,
-        path: entryPath,
-        vaultId: req.target.id,
-      };
+      try {
+        emitProgress({
+          total: totalEntries,
+          completed: migratedEntries,
+          currentPath: entryPath,
+          failed: errors.length,
+          binaryEntries,
+          status: 'migrating',
+          phase: 'Re-encrypting entry to Age PQ (0 YubiKey taps)…',
+          phaseKind: 'encrypting',
+        });
+        await req.target.put(normalizedEntry, ctx);
 
-      const sourceEntryHash = computeEntryParityHash(normalizedEntry);
-      let sourceBinaryHash: string | null = null;
-      let targetBinaryHash: string | null = null;
-
-      emitProgress({
-        total: totalEntries,
-        completed: migratedEntries,
-        currentPath: entryPath,
-        failed: errors.length,
-        binaryEntries,
-        status: 'migrating',
-        phase: 'Re-encrypting entry to Age PQ…',
-      });
-      await req.target.put(normalizedEntry, ctx);
-
-      const isBinary = sourceEntry.type === 'binary' || Boolean(sourceEntry.attachmentRef);
-      if (isBinary) {
-        binaryEntries += 1;
-        let sourceBytes: Buffer | null = null;
-        let targetBytes: Buffer | null = null;
-        try {
-          emitProgress({
-            total: totalEntries,
-            completed: migratedEntries,
-            currentPath: entryPath,
-            failed: errors.length,
-            binaryEntries,
-            status: 'migrating',
-            phase: 'Reading binary attachment from GPG…',
-          });
-          const sourceStream = await req.source.readBinaryStream(summary.id, ctx);
-          sourceBytes = await readStreamIntoBuffer(sourceStream, maxBinaryBytes, req.signal);
-          sourceBinaryHash = computeBinaryParityHash(sourceBytes);
-
+        let targetBinaryHash: string | null = null;
+        if (isBinary && sourceBytes) {
+          binaryEntries += 1;
           emitProgress({
             total: totalEntries,
             completed: migratedEntries,
@@ -734,6 +826,7 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
             binaryEntries,
             status: 'migrating',
             phase: 'Encrypting binary attachment to Age PQ…',
+            phaseKind: 'encrypting',
           });
           // Copy buffer slice for stream ingestion while preserving sourceBytes for zeroization.
           const uploadCopy = Buffer.from(sourceBytes);
@@ -752,69 +845,190 @@ export async function runVaultMigration(req: MigrationRequest): Promise<Migratio
             binaryEntries,
             status: 'verifying',
             phase: 'Verifying binary SHA-256 parity…',
+            phaseKind: 'verifying',
           });
           const targetStream = await req.target.readBinaryStream(entryPath, ctx);
           targetBytes = await readStreamIntoBuffer(targetStream, maxBinaryBytes, req.signal);
           targetBinaryHash = computeBinaryParityHash(targetBytes);
-        } finally {
-          zeroize(sourceBytes);
-          zeroize(targetBytes);
         }
-      }
 
-      emitProgress({
-        total: totalEntries,
-        completed: migratedEntries,
-        currentPath: entryPath,
-        failed: errors.length,
-        binaryEntries,
-        status: 'verifying',
-        phase: 'Verifying entry SHA-256 parity…',
-      });
+        emitProgress({
+          total: totalEntries,
+          completed: migratedEntries,
+          currentPath: entryPath,
+          failed: errors.length,
+          binaryEntries,
+          status: 'verifying',
+          phase: 'Verifying entry SHA-256 parity…',
+          phaseKind: 'verifying',
+        });
 
-      const targetEntry = await req.target.get(entryPath, ctx);
-      const targetEntryHash = computeEntryParityHash(targetEntry);
+        const targetEntry = await req.target.get(entryPath, ctx);
+        const targetEntryHash = computeEntryParityHash(targetEntry);
 
-      const combinedSourceHash = sourceBinaryHash
-        ? createHash('sha256').update(`${sourceEntryHash}:${sourceBinaryHash}`, 'utf8').digest('hex')
-        : sourceEntryHash;
-      const combinedTargetHash = targetBinaryHash
-        ? createHash('sha256').update(`${targetEntryHash}:${targetBinaryHash}`, 'utf8').digest('hex')
-        : targetEntryHash;
+        const combinedSourceHash = sourceBinaryHash
+          ? createHash('sha256').update(`${sourceEntryHash}:${sourceBinaryHash}`, 'utf8').digest('hex')
+          : sourceEntryHash;
+        const combinedTargetHash = targetBinaryHash
+          ? createHash('sha256').update(`${targetEntryHash}:${targetBinaryHash}`, 'utf8').digest('hex')
+          : targetEntryHash;
 
-      sourceDigests.push({ path: entryPath, hash: combinedSourceHash });
-      targetDigests.push({ path: entryPath, hash: combinedTargetHash });
+        sourceDigests.push({ path: entryPath, hash: combinedSourceHash });
+        targetDigests.push({ path: entryPath, hash: combinedTargetHash });
 
-      if (sourceEntryHash !== targetEntryHash) {
-        mismatches.push({
+        if (sourceEntryHash !== targetEntryHash) {
+          mismatches.push({
+            id: summary.id,
+            path: entryPath,
+            sourceHash: sourceEntryHash,
+            targetHash: targetEntryHash,
+            reason: 'Entry metadata/secret content digest mismatch after re-encryption.',
+          });
+        } else if (sourceBinaryHash && targetBinaryHash && sourceBinaryHash !== targetBinaryHash) {
+          mismatches.push({
+            id: summary.id,
+            path: entryPath,
+            sourceHash: sourceBinaryHash,
+            targetHash: targetBinaryHash,
+            reason: 'Binary stream SHA-256 digest mismatch after transfer.',
+          });
+        }
+
+        migratedEntries += 1;
+      } catch (err) {
+        if (req.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        errors.push({
           id: summary.id,
           path: entryPath,
-          sourceHash: sourceEntryHash,
-          targetHash: targetEntryHash,
-          reason: 'Entry metadata/secret content digest mismatch after re-encryption.',
+          message: err instanceof Error ? err.message : String(err),
         });
-      } else if (sourceBinaryHash && targetBinaryHash && sourceBinaryHash !== targetBinaryHash) {
-        mismatches.push({
-          id: summary.id,
-          path: entryPath,
-          sourceHash: sourceBinaryHash,
-          targetHash: targetBinaryHash,
-          reason: 'Binary stream SHA-256 digest mismatch after transfer.',
-        });
+      } finally {
+        zeroize(sourceBytes);
+        zeroize(targetBytes);
+        item.sourceBytes = null;
       }
+    }
+  };
 
-      migratedEntries += 1;
-    } catch (err) {
+  let decryptedBatch: DecryptedMigrationItem[] = [];
+  let bufferedBytes = 0;
+  let decryptedSoFar = 0;
+
+  try {
+    for (let i = 0; i < summaries.length; i += 1) {
       if (req.signal?.aborted) {
         cancelled = true;
         break;
       }
-      errors.push({
-        id: summary.id,
-        path: logicalPath,
-        message: err instanceof Error ? err.message : String(err),
+
+      const summary = summaries[i];
+      const logicalPath = summary.path || summary.id;
+
+      // Phase 1: Tight sequential GPG decrypt burst into RAM
+      emitProgress({
+        total: totalEntries,
+        completed: decryptedSoFar,
+        currentPath: logicalPath,
+        failed: errors.length,
+        binaryEntries,
+        status: 'migrating',
+        phase: 'Decrypting from GPG (fast batch)…',
+        phaseKind: 'decrypting',
       });
+
+      try {
+        let normalizedEntry: VaultEntry;
+        let isBinary = summary.type === 'binary';
+
+        // Avoid double-decrypting known gopass binary files (gopass show triggers a wasted decrypt before cat).
+        if (req.source.kind === 'gopass' && summary.type === 'binary') {
+          normalizedEntry = synthesizeGopassBinaryEntry(summary, req.target.id);
+        } else {
+          const sourceEntry = await req.source.get(summary.id, ctx);
+          const entryPath = sourceEntry.path || logicalPath;
+          normalizedEntry = {
+            ...sourceEntry,
+            path: entryPath,
+            vaultId: req.target.id,
+          };
+          isBinary = sourceEntry.type === 'binary' || Boolean(sourceEntry.attachmentRef);
+        }
+
+        const entryPath = normalizedEntry.path || logicalPath;
+        const sourceEntryHash = computeEntryParityHash(normalizedEntry);
+        let sourceBytes: Buffer | null = null;
+        let sourceBinaryHash: string | null = null;
+
+        if (isBinary) {
+          emitProgress({
+            total: totalEntries,
+            completed: decryptedSoFar,
+            currentPath: entryPath,
+            failed: errors.length,
+            binaryEntries,
+            status: 'migrating',
+            phase: 'Reading binary attachment from GPG (fast batch)…',
+            phaseKind: 'decrypting',
+          });
+          const sourceStream = await req.source.readBinaryStream(summary.id, ctx);
+          sourceBytes = await readStreamIntoBuffer(sourceStream, maxBinaryBytes, req.signal);
+          sourceBinaryHash = computeBinaryParityHash(sourceBytes);
+        }
+
+        const itemSize =
+          (sourceBytes ? sourceBytes.byteLength : 0) +
+          Buffer.byteLength(normalizedEntry.secret || '', 'utf8') +
+          Buffer.byteLength(normalizedEntry.body || '', 'utf8');
+
+        decryptedBatch.push({
+          summary,
+          entryPath,
+          normalizedEntry,
+          sourceEntryHash,
+          isBinary,
+          sourceBytes,
+          sourceBinaryHash,
+        });
+        bufferedBytes += itemSize;
+        decryptedSoFar += 1;
+
+        if (bufferedBytes >= batchMaxBytes) {
+          const toFlush = decryptedBatch;
+          decryptedBatch = [];
+          bufferedBytes = 0;
+          await flushBatch(toFlush);
+          if (cancelled) break;
+        }
+      } catch (err) {
+        if (req.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        errors.push({
+          id: summary.id,
+          path: logicalPath,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
+
+    // Phase 2: Flush any remaining decrypted entries (re-encrypt to Age PQ + verify parity)
+    if (!cancelled && decryptedBatch.length > 0) {
+      const toFlush = decryptedBatch;
+      decryptedBatch = [];
+      bufferedBytes = 0;
+      await flushBatch(toFlush);
+    }
+  } finally {
+    // Always zeroize any remaining RAM buffers on cancellation or unexpected failure.
+    for (const item of decryptedBatch) {
+      zeroize(item.sourceBytes);
+      item.sourceBytes = null;
+    }
+    decryptedBatch.length = 0;
   }
 
   const sourceDigest = computeAggregateDigest(sourceDigests);

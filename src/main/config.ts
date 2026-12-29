@@ -267,6 +267,37 @@ export interface VoidDropIceServer {
   credential?: string;
 }
 
+export interface PendingMigrationTouchRestore {
+  slot: 'dec';
+  previousPolicy: 'on';
+  downgradedAt: number;
+  method?: 'ykman' | 'scdaemon';
+}
+
+export function sanitizePendingMigrationTouchRestore(
+  raw: unknown
+): PendingMigrationTouchRestore | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.slot !== 'dec' || obj.previousPolicy !== 'on') {
+    return null;
+  }
+  if (typeof obj.downgradedAt !== 'number' || !Number.isFinite(obj.downgradedAt)) {
+    return null;
+  }
+  const clean: PendingMigrationTouchRestore = {
+    slot: 'dec',
+    previousPolicy: 'on',
+    downgradedAt: obj.downgradedAt,
+  };
+  if (obj.method === 'ykman' || obj.method === 'scdaemon') {
+    clean.method = obj.method;
+  }
+  return clean;
+}
+
 export interface VoidDropSignalingConfig {
   mode: 'default' | 'self-hosted';
   custom_url?: string;
@@ -337,6 +368,7 @@ export interface AppConfig {
   };
   void_drop_signaling?: VoidDropSignalingConfig;
   ai?: AiConfig;
+  pending_migration_touch_restore?: PendingMigrationTouchRestore | null;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -557,6 +589,13 @@ export function loadConfig(configFilePath?: string): AppConfig {
             : {}),
         },
         ai: sanitizeAiConfig(loaded.ai),
+        ...(loaded.pending_migration_touch_restore !== undefined
+          ? {
+              pending_migration_touch_restore: sanitizePendingMigrationTouchRestore(
+                loaded.pending_migration_touch_restore
+              ),
+            }
+          : {}),
       };
 
       // Immediately scrub legacy plaintext Void Drop secrets from disk on startup
@@ -612,6 +651,13 @@ export function saveConfig(config: AppConfig, configFilePath?: string): void {
         : {}),
       ...(config.ai !== undefined
         ? { ai: sanitizeAiConfig(config.ai) }
+        : {}),
+      ...(config.pending_migration_touch_restore !== undefined
+        ? {
+            pending_migration_touch_restore: sanitizePendingMigrationTouchRestore(
+              config.pending_migration_touch_restore
+            ),
+          }
         : {}),
       void_drops: sanitizeVoidDropsForDisk(config.void_drops),
     };

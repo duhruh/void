@@ -1279,4 +1279,55 @@ describe('VoidNativeBackend', () => {
     expect(afterOverwrite.secret).toBe('pw-one');
     await expect(backend.get(takenId, {})).rejects.toThrow(EntryNotFoundError);
   });
+
+  it('defers VCS commits when autoCommit is false and commits once via commitBatch', async () => {
+    const crypto = createMockAgeCryptoProvider();
+    const vcs = createMockVcsAdapter('jj');
+    const backend = new VoidNativeBackend({
+      id: 'batch-vault',
+      repoPath: tmpDir,
+      cryptoProvider: crypto,
+      vcsAdapter: vcs,
+      autoCommit: false,
+      getRecipients: () => TEST_RECIPIENTS,
+    });
+    await backend.init();
+    const commitsAfterInit = vcs.commits.length;
+
+    await backend.put(
+      {
+        id: '',
+        path: 'a/one',
+        type: 'login',
+        tags: [],
+        updatedAt: 1000,
+        brokerable: false,
+        secret: 's1',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+    await backend.put(
+      {
+        id: '',
+        path: 'a/two',
+        type: 'binary',
+        tags: [],
+        updatedAt: 1001,
+        brokerable: false,
+        secret: '',
+        metadata: {},
+        body: '',
+      },
+      {}
+    );
+    await backend.writeBinaryStream('a/two', Readable.from([Buffer.from('bin')]), {});
+
+    expect(vcs.commits.length).toBe(commitsAfterInit);
+
+    await backend.commitBatch('void: migrate entries from GPG to Age PQ');
+    expect(vcs.commits.length).toBe(commitsAfterInit + 1);
+    expect(vcs.commits.at(-1)).toBe('void: migrate entries from GPG to Age PQ');
+  });
 });
