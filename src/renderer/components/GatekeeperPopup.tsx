@@ -761,10 +761,32 @@ export default function GatekeeperPopup({
 
   const handleSubmitAgeSecret = async () => {
     if (submitting || !req || req.mode !== 'age-plugin') return;
+    const stats = pinKeystrokeStatsRef.current;
+    const durationMs =
+      stats.keyCount > 1 ? Math.max(0, stats.lastKeyAt - stats.firstKeyAt) : 0;
+    if (
+      isLikelyYubicoOtpInput(pin, {
+        keyCount: stats.keyCount,
+        durationMs,
+        hadPaste: stats.hadPaste,
+      })
+    ) {
+      setPin('');
+      resetPinKeystrokeStats();
+      setLocalError(
+        'YubiKey touch input detected in the PIN field. Enter your PIN first, then touch your YubiKey when prompted.'
+      );
+      setShakeKey((k) => k + 1);
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 20);
+      return;
+    }
     setSubmitting(true);
     const submittedSecret = pin;
     setPin('');
     setRepeatPin('');
+    resetPinKeystrokeStats();
     await sendResponse({
       ok: true,
       decision: 'approved',
@@ -1409,12 +1431,27 @@ export default function GatekeeperPopup({
                   <TouchAppIcon
                     sx={{
                       position: 'absolute',
-                      fontSize: 22,
-                      color: isDarkMode ? '#F1EEF8' : '#E2E8F0',
+                      fontSize: 26,
+                      color: '#f59e0b',
                       pointerEvents: 'none',
                     }}
                   />
                 </Box>
+                {ageReq.afterPinAccepted && (
+                  <Chip
+                    size="small"
+                    label="PIN accepted — waiting for physical touch"
+                    data-testid="age-touch-pin-accepted"
+                    sx={{
+                      height: 22,
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      backgroundColor: 'rgba(34, 197, 94, 0.14)',
+                      color: 'var(--color-success)',
+                      border: '1px solid rgba(34, 197, 94, 0.35)',
+                    }}
+                  />
+                )}
                 <Typography
                   variant="subtitle1"
                   sx={{ fontWeight: 600, fontSize: '0.98rem', color: 'var(--color-on-surface)' }}
@@ -1422,7 +1459,7 @@ export default function GatekeeperPopup({
                   {ageReq.message || 'Touch your YubiKey…'}
                 </Typography>
                 <Typography variant="caption" sx={{ color: 'var(--color-on-surface-variant)', fontSize: '0.78rem' }}>
-                  Waiting for physical presence confirmation on your hardware key.
+                  Tap the metal contact on your hardware key to confirm decryption.
                 </Typography>
                 <Button
                   variant="outlined"
@@ -1454,6 +1491,27 @@ export default function GatekeeperPopup({
                 <Typography variant="body2" sx={{ color: 'var(--color-on-surface)', fontSize: '0.88rem', lineHeight: 1.4 }}>
                   {ageReq.message}
                 </Typography>
+                {displayedError && (
+                  <Box
+                    role="alert"
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1,
+                      px: 1.25,
+                      py: 0.75,
+                      borderRadius: '10px',
+                      backgroundColor: 'rgba(186, 26, 26, 0.14)',
+                      border: '1px solid rgba(186, 26, 26, 0.35)',
+                      color: '#ff6b6b',
+                    }}
+                  >
+                    <ErrorOutlineIcon fontSize="small" sx={{ flexShrink: 0 }} />
+                    <Typography variant="caption" sx={{ fontWeight: 500, fontSize: '0.78rem' }}>
+                      {displayedError}
+                    </Typography>
+                  </Box>
+                )}
                 <TextField
                   inputRef={inputRef}
                   fullWidth
@@ -1462,9 +1520,28 @@ export default function GatekeeperPopup({
                   label={ageReq.secretLabel || 'PIN / Passphrase'}
                   type={showPin ? 'text' : 'password'}
                   value={pin}
-                  onChange={(e) => setPin(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (nextVal === '') {
+                      resetPinKeystrokeStats();
+                    }
+                    setPin(nextVal);
+                    if (localError) setLocalError('');
+                  }}
+                  onPaste={() => {
+                    pinKeystrokeStatsRef.current.hadPaste = true;
+                  }}
                   onKeyDown={(e) => {
                     if (e.getModifierState) setCapsLock(e.getModifierState('CapsLock'));
+                    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                      const now = Date.now();
+                      const stats = pinKeystrokeStatsRef.current;
+                      if (stats.keyCount === 0) {
+                        stats.firstKeyAt = now;
+                      }
+                      stats.lastKeyAt = now;
+                      stats.keyCount += 1;
+                    }
                   }}
                   onKeyUp={(e) => {
                     if (e.getModifierState) setCapsLock(e.getModifierState('CapsLock'));
@@ -1725,9 +1802,8 @@ export default function GatekeeperPopup({
               }}
             >
               <VoidSingularity
-                variant="aurora-tide"
+                variant="singularity-pulse"
                 size={68}
-                speed="crisp"
                 isDarkMode={isDarkMode}
                 label="Waiting for YubiKey touch"
               />

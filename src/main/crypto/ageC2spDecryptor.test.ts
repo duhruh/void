@@ -284,5 +284,188 @@ describe('ageC2spDecryptor', () => {
         })
       ).rejects.toThrow(/Wrong PIN/i);
     });
+
+    it('shows synthetic post-PIN touch prompt when plugin stays silent after PIN and auto-dismisses on file-key', async () => {
+      const plaintext = Buffer.from('silent post-pin touch', 'utf8');
+      const { fileKey, ciphertext } = buildAgeFile(plaintext);
+      const promptsSeen: Array<{ prompt: AgePromptRequest; abortedLater: boolean }> = [];
+      let state: 'init' | 'await-pin' | 'await-key-ack' = 'init';
+
+      const spawnPlugin = vi.fn(() => {
+        return new MockPluginProcess((stanza, proc) => {
+          if (state === 'init' && stanza.tag === 'done') {
+            state = 'await-pin';
+            proc.send(formatC2spStanza('request-secret', [], 'Enter PIN'));
+          } else if (state === 'await-pin' && stanza.tag === 'ok') {
+            // Plugin silently blocks on YubiKey touch without sending `-> msg`.
+            state = 'await-key-ack';
+            setTimeout(() => {
+              proc.send(formatC2spStanza('file-key', ['0'], fileKey));
+            }, 60);
+          } else if (state === 'await-key-ack' && stanza.tag === 'ok') {
+            proc.send(formatC2spStanza('done'));
+            proc.finish(0);
+          }
+        });
+      });
+
+      const decrypted = await decryptWithAgePluginC2sp({
+        ciphertext,
+        identityFilePath: '/managed/yubikey.agekey',
+        postPinTouchDelayMs: 25,
+        prePinTouchDelayMs: 200,
+        readFile: async () => Buffer.from('AGE-PLUGIN-YUBIKEY-1QPZRY9X8\n', 'utf8'),
+        spawnPlugin,
+        promptHandler: async (req, sig) => {
+          const entry = { prompt: req, abortedLater: false };
+          promptsSeen.push(entry);
+          if (req.kind === 'request-secret') {
+            return { accepted: true, secret: '654321' };
+          }
+          if (req.kind === 'touch') {
+            sig?.addEventListener(
+              'abort',
+              () => {
+                entry.abortedLater = true;
+              },
+              { once: true }
+            );
+          }
+          return { accepted: true };
+        },
+      });
+
+      expect(Buffer.from(decrypted).toString('utf8')).toBe('silent post-pin touch');
+      expect(promptsSeen).toHaveLength(2);
+      expect(promptsSeen[0].prompt.kind).toBe('request-secret');
+      expect(promptsSeen[1].prompt).toMatchObject({
+        kind: 'touch',
+        plugin: 'yubikey',
+        afterPinAccepted: true,
+      });
+      expect(promptsSeen[1].abortedLater).toBe(true);
+    });
+
+    it('does not show synthetic post-PIN touch prompt when plugin sends file-key immediately', async () => {
+      const plaintext = Buffer.from('fast decrypt', 'utf8');
+      const { fileKey, ciphertext } = buildAgeFile(plaintext);
+      const kindsSeen: string[] = [];
+      let state: 'init' | 'await-pin' | 'await-key-ack' = 'init';
+
+      const spawnPlugin = vi.fn(() => {
+        return new MockPluginProcess((stanza, proc) => {
+          if (state === 'init' && stanza.tag === 'done') {
+            state = 'await-pin';
+            proc.send(formatC2spStanza('request-secret', [], 'Enter PIN'));
+          } else if (state === 'await-pin' && stanza.tag === 'ok') {
+            state = 'await-key-ack';
+            proc.send(formatC2spStanza('file-key', ['0'], fileKey));
+          } else if (state === 'await-key-ack' && stanza.tag === 'ok') {
+            proc.send(formatC2spStanza('done'));
+            proc.finish(0);
+          }
+        });
+      });
+
+      const decrypted = await decryptWithAgePluginC2sp({
+        ciphertext,
+        identityFilePath: '/managed/yubikey.agekey',
+        postPinTouchDelayMs: 60,
+        prePinTouchDelayMs: 200,
+        readFile: async () => Buffer.from('AGE-PLUGIN-YUBIKEY-1QPZRY9X8\n', 'utf8'),
+        spawnPlugin,
+        promptHandler: async (req) => {
+          kindsSeen.push(req.kind);
+          if (req.kind === 'request-secret') {
+            return { accepted: true, secret: '123456' };
+          }
+          return { accepted: true };
+        },
+      });
+
+      expect(Buffer.from(decrypted).toString('utf8')).toBe('fast decrypt');
+      expect(kindsSeen).toEqual(['request-secret']);
+    });
+
+    it('shows synthetic pre-PIN touch prompt when plugin waits silently without requesting PIN', async () => {
+      const plaintext = Buffer.from('cached pin touch', 'utf8');
+      const { fileKey, ciphertext } = buildAgeFile(plaintext);
+      const promptsSeen: Array<{ prompt: AgePromptRequest; abortedLater: boolean }> = [];
+      let state: 'init' | 'await-key-ack' = 'init';
+
+      const spawnPlugin = vi.fn(() => {
+        return new MockPluginProcess((stanza, proc) => {
+          if (state === 'init' && stanza.tag === 'done') {
+            state = 'await-key-ack';
+            setTimeout(() => {
+              proc.send(formatC2spStanza('file-key', ['0'], fileKey));
+            }, 60);
+          } else if (state === 'await-key-ack' && stanza.tag === 'ok') {
+            proc.send(formatC2spStanza('done'));
+            proc.finish(0);
+          }
+        });
+      });
+
+      const decrypted = await decryptWithAgePluginC2sp({
+        ciphertext,
+        identityFilePath: '/managed/yubikey.agekey',
+        postPinTouchDelayMs: 25,
+        prePinTouchDelayMs: 25,
+        readFile: async () => Buffer.from('AGE-PLUGIN-YUBIKEY-1QPZRY9X8\n', 'utf8'),
+        spawnPlugin,
+        promptHandler: async (req, sig) => {
+          const entry = { prompt: req, abortedLater: false };
+          promptsSeen.push(entry);
+          if (req.kind === 'touch') {
+            sig?.addEventListener(
+              'abort',
+              () => {
+                entry.abortedLater = true;
+              },
+              { once: true }
+            );
+          }
+          return { accepted: true };
+        },
+      });
+
+      expect(Buffer.from(decrypted).toString('utf8')).toBe('cached pin touch');
+      expect(promptsSeen).toHaveLength(1);
+      expect(promptsSeen[0].prompt.kind).toBe('touch');
+      expect(promptsSeen[0].prompt.plugin).toBe('yubikey');
+      expect(promptsSeen[0].prompt.afterPinAccepted).toBeFalsy();
+      expect(promptsSeen[0].abortedLater).toBe(true);
+    });
+
+    it('kills plugin process and rejects cleanly when user cancels an active touch prompt', async () => {
+      const { ciphertext } = buildAgeFile(Buffer.from('cancel-touch', 'utf8'));
+      let procRef: MockPluginProcess | null = null;
+
+      const spawnPlugin = vi.fn(() => {
+        procRef = new MockPluginProcess(() => {
+          // Stay silent waiting for hardware touch
+        });
+        return procRef;
+      });
+
+      await expect(
+        decryptWithAgePluginC2sp({
+          ciphertext,
+          identityFilePath: '/managed/yubikey.agekey',
+          prePinTouchDelayMs: 25,
+          readFile: async () => Buffer.from('AGE-PLUGIN-YUBIKEY-1QPZRY9X8\n', 'utf8'),
+          spawnPlugin,
+          promptHandler: async (req) => {
+            if (req.kind === 'touch') {
+              setTimeout(() => req.onTouchCancelled?.(), 10);
+            }
+            return { accepted: true };
+          },
+        })
+      ).rejects.toThrow(/cancelled.*touch/i);
+
+      expect(procRef?.killed).toBe(true);
+    });
   });
 });

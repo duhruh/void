@@ -63,6 +63,7 @@ function buildPayload(request: AgePromptRequest): AgePluginPromptPayload {
       message,
       title: `Touch your ${displayName}…`,
       allowDismiss: true,
+      ...(request.afterPinAccepted ? { afterPinAccepted: true } : {}),
     };
   }
 
@@ -247,10 +248,16 @@ export class AgePluginGatekeeperBridge {
 
       // Fire-and-observe: resolve immediately once dispatched so decrypt never hangs on UI.
       Promise.resolve()
-        .then(() => this.requestPrompt(promptRequest, touchController.signal))
+        .then(() => {
+          if (touchController.signal.aborted) {
+            return { id, ok: false, decision: 'cancelled' } as GatekeeperPromptResponse;
+          }
+          return this.requestPrompt(promptRequest, touchController.signal);
+        })
         .then((response) => {
           if (!isApprovedResponse(response) && !touchController.signal.aborted) {
             this.onTouchCancelled?.(id, response);
+            request.onTouchCancelled?.();
           }
         })
         .catch(() => {

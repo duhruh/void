@@ -718,6 +718,19 @@ function recordAuditEvent(input: AuditLogInput): void {
 let lastYubiKeyTouchProbeAt = 0;
 let inFlightYubiKeyTouchProbe: Promise<void> | null = null;
 let activeTouchHintPromptId: string | null = null;
+let touchAttentionFlashing = false;
+
+function setTouchAttentionFlash(active: boolean): void {
+  if (process.env.VITEST === 'true' || process.env.E2E_TEST === 'true') return;
+  if (active === touchAttentionFlashing) return;
+  touchAttentionFlashing = active;
+  if (dashboardWindow && !dashboardWindow.isDestroyed() && typeof dashboardWindow.flashFrame === 'function') {
+    dashboardWindow.flashFrame(active);
+  }
+  if (active && process.platform === 'darwin' && typeof app.dock?.bounce === 'function') {
+    app.dock.bounce('informational');
+  }
+}
 
 const hardwareTouchController = new HardwareTouchHintController({
   initialPolicy: 'unknown',
@@ -795,6 +808,7 @@ function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): 
     if (typeof win.moveTop === 'function') {
       win.moveTop();
     }
+    setTouchAttentionFlash(true);
   };
   if (win.webContents.isLoading && win.webContents.isLoading()) {
     win.webContents.once('did-finish-load', deliver);
@@ -806,6 +820,7 @@ function showHardwareTouchHint(secretLabel: string, afterPinAccepted: boolean): 
 function hideHardwareTouchHint(): void {
   const hintId = activeTouchHintPromptId;
   activeTouchHintPromptId = null;
+  setTouchAttentionFlash(false);
   if (pinentryWindow && !pinentryWindow.isDestroyed() && !pendingGatekeeperResolve) {
     pinentryWindow.webContents.send('gatekeeper:dismiss', hintId ? { id: hintId } : {});
     pinentryWindow.hide();
@@ -2131,6 +2146,7 @@ function resolveActiveGatekeeperPrompt(response: GatekeeperPromptResponse) {
   const activeId = reqSnapshot?.id;
   pendingGatekeeperResolve = null;
   clearActiveGatekeeperState();
+  setTouchAttentionFlash(false);
   if (pinentryWindow && !pinentryWindow.isDestroyed()) {
     pinentryWindow.hide();
   }
@@ -2421,6 +2437,12 @@ async function showGatekeeperPrompt(
         win.setAlwaysOnTop(true, 'screen-saver');
       } catch {
         win.setAlwaysOnTop(true);
+      }
+      if (typeof win.moveTop === 'function') {
+        win.moveTop();
+      }
+      if (req.mode === 'age-plugin' && req.payload.kind === 'touch') {
+        setTouchAttentionFlash(true);
       }
     };
 
@@ -4053,17 +4075,45 @@ function setupIpcHandlers() {
     return vaultRegistry.listEntries(vaultId);
   });
 
+  const activeRendererGetAbortBySender = new Map<number, AbortController>();
+
+  ipcMain.handle('vault:cancel-pending-get', async (event): Promise<boolean> => {
+    const senderId = event?.sender?.id;
+    if (senderId === undefined) return false;
+    const existing = activeRendererGetAbortBySender.get(senderId);
+    if (!existing) return false;
+    activeRendererGetAbortBySender.delete(senderId);
+    existing.abort();
+    return true;
+  });
+
   ipcMain.handle('vault:get', async (event, vaultId: string, id: string) => {
     assertNonEmptyString(vaultId, 'vaultId');
     assertNonEmptyString(id, 'entry id');
     const ctx = buildRendererAccessContext(event);
-    if (getVaultKindSafe(vaultId) === 'gopass') {
-      const tracked = await withGpgDecryptTracking(id, () =>
-        vaultRegistry.getEntry(vaultId, id, ctx)
-      );
-      return tracked.value;
+    const senderId = event?.sender?.id;
+    const controller = new AbortController();
+    if (senderId !== undefined) {
+      const previous = activeRendererGetAbortBySender.get(senderId);
+      if (previous) {
+        previous.abort();
+      }
+      activeRendererGetAbortBySender.set(senderId, controller);
     }
-    return vaultRegistry.getEntry(vaultId, id, ctx);
+    const getCtx = { ...ctx, signal: controller.signal };
+    try {
+      if (getVaultKindSafe(vaultId) === 'gopass') {
+        const tracked = await withGpgDecryptTracking(id, () =>
+          vaultRegistry.getEntry(vaultId, id, getCtx)
+        );
+        return tracked.value;
+      }
+      return await vaultRegistry.getEntry(vaultId, id, getCtx);
+    } finally {
+      if (senderId !== undefined && activeRendererGetAbortBySender.get(senderId) === controller) {
+        activeRendererGetAbortBySender.delete(senderId);
+      }
+    }
   });
 
   ipcMain.handle('vault:put', async (event, vaultId: string, entry: VaultEntry) => {

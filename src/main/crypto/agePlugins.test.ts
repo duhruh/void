@@ -140,7 +140,13 @@ describe('agePlugins', () => {
     expect(parseAgePluginPromptLine('   ')).toBeNull();
     expect(parseAgePluginPromptLine('unrelated log line')).toBeNull();
     expect(isTouchPrompt('Please tap your security key')).toBe(true);
+    expect(isTouchPrompt('Waiting for YubiKey...')).toBe(true);
+    expect(isTouchPrompt('Waiting on the hardware key')).toBe(true);
+    expect(isTouchPrompt('Please tap your YubiKey')).toBe(true);
+    expect(isTouchPrompt('Tap the YubiKey')).toBe(true);
     expect(isTouchPrompt('Regular status output')).toBe(false);
+    expect(isTouchPrompt('Wrong PIN')).toBe(false);
+    expect(isTouchPrompt('Using slot 1')).toBe(false);
   });
 
   it('round-trips C2SP age-plugin multi-line stanzas and ok/fail responses', () => {

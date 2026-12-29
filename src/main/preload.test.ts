@@ -110,6 +110,9 @@ describe('Preload Bridge', () => {
     await vaultExposed.getEntry('work', 'e1');
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:get', 'work', 'e1');
 
+    await vaultExposed.cancelPendingGet();
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:cancel-pending-get');
+
     const mockEntry = { id: 'e1', path: 'a/b' };
     await vaultExposed.putEntry('work', mockEntry);
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('vault:put', 'work', mockEntry);

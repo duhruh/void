@@ -628,15 +628,50 @@ input, textarea, button {
   background-color: var(--color-titlebar-bg);
   border-bottom: 1px solid var(--specular-edge);
   -webkit-app-region: drag;
+  app-region: drag;
   justify-content: space-between;
-  z-index: 10;
+  z-index: 30;
   position: relative;
+  flex-shrink: 0;
+}
+
+.window-titlebar.window-titlebar--menu-open,
+.window-titlebar.window-titlebar--menu-open .window-titlebar-drag-region,
+.window-titlebar.window-titlebar--menu-open .window-titlebar-center {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.window-titlebar-drag-region {
+  flex: 1;
+  height: 100%;
+  min-width: 16px;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.window-titlebar-center {
+  -webkit-app-region: drag;
+  app-region: drag;
 }
 
 .window-titlebar-left {
   display: flex;
   align-items: center;
   gap: 8px;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  flex-shrink: 0;
+}
+
+.window-titlebar-right {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  flex-shrink: 0;
 }
 
 .window-titlebar-title {
@@ -651,6 +686,7 @@ input, textarea, button {
   align-items: stretch;
   height: 100%;
   -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 .window-titlebar-btn {

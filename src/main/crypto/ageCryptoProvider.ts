@@ -1049,7 +1049,10 @@ export class AgeCryptoProvider implements CryptoProvider {
     transientCiphertext.set(ciphertext);
 
     const abortController = new AbortController();
+    const touchAbortController = new AbortController();
     const onCallerAbort = (): void => abortController.abort();
+    const onAbortForTouch = (): void => touchAbortController.abort();
+    abortController.signal.addEventListener('abort', onAbortForTouch, { once: true });
     if (ctx.signal) {
       ctx.signal.addEventListener('abort', onCallerAbort, { once: true });
     }
@@ -1108,7 +1111,10 @@ export class AgeCryptoProvider implements CryptoProvider {
 
       promptChain = promptChain.then(async () => {
         try {
-          await this.promptHandler!(parsedPrompt, abortController.signal);
+          await this.promptHandler!(
+            parsedPrompt,
+            parsedPrompt.kind === 'touch' ? touchAbortController.signal : abortController.signal
+          );
         } catch (err) {
           promptError = err;
           abortController.abort();
@@ -1187,6 +1193,8 @@ export class AgeCryptoProvider implements CryptoProvider {
 
       return result.stdout;
     } finally {
+      touchAbortController.abort();
+      abortController.signal.removeEventListener('abort', onAbortForTouch);
       if (ctx.signal) {
         ctx.signal.removeEventListener('abort', onCallerAbort);
       }
