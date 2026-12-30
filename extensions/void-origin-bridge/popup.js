@@ -13,6 +13,7 @@ function formatRelativeTime(ts) {
 }
 
 function renderStatus(snapshot) {
+  const shell = document.getElementById('popup-shell');
   const badge = document.getElementById('status-badge');
   const statusText = document.getElementById('status-text');
   const originEl = document.getElementById('origin-value');
@@ -21,24 +22,32 @@ function renderStatus(snapshot) {
   const extIdEl = document.getElementById('ext-id');
 
   const connected = Boolean(snapshot && snapshot.connected);
+  if (shell) {
+    shell.dataset.state = connected ? 'connected' : 'disconnected';
+  }
   badge.classList.toggle('connected', connected);
   badge.classList.toggle('disconnected', !connected);
   statusText.textContent = connected ? 'Connected' : 'Not Connected';
 
   if (snapshot && snapshot.lastTabNonWeb) {
     originEl.textContent = 'Non-web tab — nothing sent';
+    originEl.classList.add('is-muted');
   } else if (snapshot && snapshot.lastOrigin) {
     originEl.textContent = snapshot.lastOrigin;
+    originEl.classList.remove('is-muted');
   } else {
     originEl.textContent = 'Waiting for active web tab…';
+    originEl.classList.add('is-muted');
   }
 
   syncEl.textContent = formatRelativeTime(snapshot && snapshot.lastReportedAt);
 
   if (snapshot && snapshot.extensionId) {
     extIdEl.textContent = snapshot.extensionId;
+    extIdEl.title = snapshot.extensionId;
   } else if (extApi.runtime && extApi.runtime.id) {
     extIdEl.textContent = extApi.runtime.id;
+    extIdEl.title = extApi.runtime.id;
   }
 
   if (!connected && snapshot && snapshot.lastError) {
@@ -74,20 +83,33 @@ document.addEventListener('DOMContentLoaded', () => {
   const refreshBtn = document.getElementById('refresh-btn');
   refreshBtn.addEventListener('click', () => {
     refreshBtn.disabled = true;
+    refreshBtn.classList.add('is-spinning');
     sendMessage({ type: 'ping-now' }, (res) => {
       refreshBtn.disabled = false;
+      refreshBtn.classList.remove('is-spinning');
       renderStatus(res);
     });
   });
 
   const copyIdBtn = document.getElementById('copy-id-btn');
+  const copyIdLabel = copyIdBtn.querySelector('.btn-label');
   copyIdBtn.addEventListener('click', () => {
     const idText = document.getElementById('ext-id').textContent || '';
     if (!idText || idText === '—') return;
     navigator.clipboard.writeText(idText).then(() => {
-      copyIdBtn.textContent = 'Copied';
+      copyIdBtn.classList.add('is-copied');
+      if (copyIdLabel) {
+        copyIdLabel.textContent = 'Copied';
+      } else {
+        copyIdBtn.textContent = 'Copied';
+      }
       setTimeout(() => {
-        copyIdBtn.textContent = 'Copy';
+        copyIdBtn.classList.remove('is-copied');
+        if (copyIdLabel) {
+          copyIdLabel.textContent = 'Copy';
+        } else {
+          copyIdBtn.textContent = 'Copy';
+        }
       }, 1500);
     }).catch(() => {});
   });

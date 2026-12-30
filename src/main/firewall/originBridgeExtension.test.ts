@@ -32,4 +32,26 @@ describe('Void Origin Bridge extension package', () => {
     expect(backgroundJs).toContain('#10B981');
     expect(backgroundJs).toContain('{ ping: true }');
   });
+
+  it('uses a rounded Void-aligned popup shell with auto light/dark theme and zero external URLs', () => {
+    const popupHtml = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
+    const popupJs = fs.readFileSync(path.join(extDir, 'popup.js'), 'utf8');
+
+    expect(popupHtml).toContain('border-radius: 16px');
+    expect(popupHtml).toContain('prefers-color-scheme: light');
+    for (const id of [
+      'popup-shell',
+      'status-badge',
+      'origin-value',
+      'sync-value',
+      'refresh-btn',
+      'copy-id-btn',
+      'ext-id',
+      'error-hint',
+    ]) {
+      expect(popupHtml).toContain(`id="${id}"`);
+    }
+    expect(popupHtml).not.toMatch(/https?:\/\//i);
+    expect(popupJs).toContain('dataset.state');
+  });
 });
