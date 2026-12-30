@@ -7,178 +7,559 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b0a10;
-      --card: #161420;
-      --border: rgba(181, 153, 255, 0.22);
-      --text: #f3f1ff;
-      --muted: #9e97b8;
-      --violet: #b599ff;
-      --emerald: #10b981;
-      --amber: #f59e0b;
+      --canvas: #0b0a10;
+      --surface: #111018;
+      --surface-elevated: #161420;
+      --well: #0d0c14;
+      --text: #f2eff9;
+      --text-secondary: rgba(226, 220, 242, 0.72);
+      --text-muted: rgba(226, 220, 242, 0.46);
+      --specular-edge: rgba(255, 255, 255, 0.08);
+      --specular-edge-strong: rgba(255, 255, 255, 0.14);
+      --divider: rgba(255, 255, 255, 0.06);
+      --primary: #b599ff;
+      --spectral-gradient: linear-gradient(90deg, #7c3aed 0%, #b599ff 34%, #38bdf8 68%, #3cd3c1 100%);
+      --spectral-glow: radial-gradient(ellipse 85% 55% at 50% -10%, rgba(124, 58, 237, 0.18), rgba(56, 189, 248, 0.07) 55%, transparent 100%);
+      --alert-gradient: linear-gradient(90deg, #f59e0b 0%, #fb7185 100%);
+      --alert-glow: radial-gradient(ellipse 85% 55% at 50% -10%, rgba(245, 158, 11, 0.15), rgba(251, 113, 133, 0.07) 55%, transparent 100%);
+      --alert-bg: rgba(245, 158, 11, 0.10);
+      --alert-border: rgba(251, 113, 133, 0.30);
+      --alert-text: #fde68a;
+      --verified-text: #6ee7b7;
+      --verified-dot: #34d399;
+      --verified-bg: rgba(52, 211, 153, 0.12);
+      --verified-border: rgba(52, 211, 153, 0.30);
+      --disconnected-text: #fcd34d;
+      --disconnected-dot: #f59e0b;
+      --disconnected-bg: rgba(245, 158, 11, 0.12);
+      --disconnected-border: rgba(245, 158, 11, 0.32);
+      --checking-gradient: linear-gradient(90deg, rgba(181, 153, 255, 0.45), rgba(56, 189, 248, 0.45));
+      --btn-bg: rgba(255, 255, 255, 0.045);
+      --btn-hover-bg: rgba(181, 153, 255, 0.14);
+      --btn-hover-border: rgba(181, 153, 255, 0.32);
+      --shadow-shell: 0 8px 24px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.32);
+      --mark-ring-0: #e11d48;
+      --mark-ring-1: #fb7185;
+      --mark-ring-2: #b599ff;
+      --mark-ring-3: #38bdf8;
+      --mark-orbit: #fb7185;
+      --mark-beacon-stroke: #08070d;
+      --mark-abyss-end: #fb7185;
+      --mark-abyss-end-opacity: 0.38;
+      --mark-glow-opacity: 0.42;
+      --mark-caustic-opacity: 0.52;
     }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --canvas: #f4f1fa;
+        --surface: #ffffff;
+        --surface-elevated: #faf9fd;
+        --well: #f4f1fa;
+        --text: #171426;
+        --text-secondary: rgba(34, 27, 58, 0.72);
+        --text-muted: rgba(34, 27, 58, 0.48);
+        --specular-edge: rgba(74, 59, 117, 0.14);
+        --specular-edge-strong: rgba(74, 59, 117, 0.24);
+        --divider: rgba(74, 59, 117, 0.10);
+        --primary: #6d28d9;
+        --spectral-gradient: linear-gradient(90deg, #5b21b6 0%, #7c3aed 34%, #0284c7 68%, #0d9488 100%);
+        --spectral-glow: radial-gradient(ellipse 85% 55% at 50% -10%, rgba(109, 40, 217, 0.09), rgba(2, 132, 199, 0.05) 55%, transparent 100%);
+        --alert-gradient: linear-gradient(90deg, #d97706 0%, #e11d48 100%);
+        --alert-glow: radial-gradient(ellipse 85% 55% at 50% -10%, rgba(217, 119, 6, 0.10), rgba(225, 29, 72, 0.05) 55%, transparent 100%);
+        --alert-bg: rgba(217, 119, 6, 0.08);
+        --alert-border: rgba(225, 29, 72, 0.24);
+        --alert-text: #92400e;
+        --verified-text: #065f46;
+        --verified-dot: #059669;
+        --verified-bg: rgba(5, 150, 105, 0.10);
+        --verified-border: rgba(5, 150, 105, 0.28);
+        --disconnected-text: #92400e;
+        --disconnected-dot: #d97706;
+        --disconnected-bg: rgba(217, 119, 6, 0.10);
+        --disconnected-border: rgba(217, 119, 6, 0.28);
+        --checking-gradient: linear-gradient(90deg, rgba(109, 40, 217, 0.35), rgba(2, 132, 199, 0.35));
+        --btn-bg: rgba(74, 59, 117, 0.05);
+        --btn-hover-bg: rgba(109, 40, 217, 0.10);
+        --btn-hover-border: rgba(109, 40, 217, 0.28);
+        --shadow-shell: 0 6px 20px rgba(30, 27, 46, 0.09), 0 1px 3px rgba(30, 27, 46, 0.06);
+        --mark-ring-0: #9f1239;
+        --mark-ring-1: #e11d48;
+        --mark-ring-2: #7c3aed;
+        --mark-ring-3: #0284c7;
+        --mark-orbit: #e11d48;
+        --mark-beacon-stroke: #faf9fd;
+        --mark-abyss-end: #070510;
+        --mark-abyss-end-opacity: 1;
+        --mark-glow-opacity: 0.3;
+        --mark-caustic-opacity: 0.45;
+      }
+    }
+
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
-      padding: 14px;
-      width: 310px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background:
-        radial-gradient(circle at 0% 0%, rgba(124, 58, 237, 0.20), transparent 55%),
-        radial-gradient(circle at 100% 100%, rgba(56, 189, 248, 0.14), transparent 55%),
-        var(--bg);
+      padding: 6px;
+      width: 324px;
+      background: var(--canvas);
       color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
+
+    .shell {
+      position: relative;
+      overflow: hidden;
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1px solid var(--specular-edge);
+      box-shadow: inset 0 1px 0 var(--specular-edge-strong), var(--shadow-shell);
+    }
+
+    .shell::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--checking-gradient);
+      z-index: 2;
+      transition: background 220ms ease;
+    }
+
+    .shell[data-state="connected"]::before {
+      background: var(--spectral-gradient);
+    }
+
+    .shell[data-state="disconnected"]::before {
+      background: var(--alert-gradient);
+    }
+
+    .shell::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 88px;
+      pointer-events: none;
+      background: transparent;
+      z-index: 0;
+      transition: background 220ms ease;
+    }
+
+    .shell[data-state="connected"]::after {
+      background: var(--spectral-glow);
+    }
+
+    .shell[data-state="disconnected"]::after {
+      background: var(--alert-glow);
+    }
+
+    .content {
+      position: relative;
+      z-index: 1;
+      padding: 14px 14px 12px;
+    }
+
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      margin-bottom: 12px;
+      margin-bottom: 14px;
     }
+
     .brand {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 9px;
+      min-width: 0;
     }
-    .brand img {
-      width: 24px;
-      height: 24px;
-      border-radius: 6px;
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      flex-shrink: 0;
+      display: block;
     }
+
+    .mark-ring-stop-0 { stop-color: var(--mark-ring-0); }
+    .mark-ring-stop-1 { stop-color: var(--mark-ring-1); }
+    .mark-ring-stop-2 { stop-color: var(--mark-ring-2); }
+    .mark-ring-stop-3 { stop-color: var(--mark-ring-3); }
+    .mark-abyss-end {
+      stop-color: var(--mark-abyss-end);
+      stop-opacity: var(--mark-abyss-end-opacity);
+    }
+    .mark-glow-ring { stroke-opacity: var(--mark-glow-opacity); }
+    .mark-caustic-ring { stroke-opacity: var(--mark-caustic-opacity); }
+    .mark-orbit { stroke: var(--mark-orbit); }
+    .mark-beacon { stroke: var(--mark-beacon-stroke); }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+      min-width: 0;
+    }
+
     .title {
       font-size: 13.5px;
       font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .subtitle {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-muted);
       letter-spacing: -0.01em;
     }
+
     .badge {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 3px 8px;
+      padding: 4px 9px;
       border-radius: 999px;
       font-size: 10.5px;
-      font-weight: 700;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.05);
+      font-weight: 600;
+      border: 1px solid var(--specular-edge);
+      background: var(--btn-bg);
+      color: var(--text-secondary);
       white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
     }
+
     .badge.connected {
-      color: #6ee7b7;
-      border-color: rgba(16, 185, 129, 0.45);
-      background: rgba(16, 185, 129, 0.14);
+      color: var(--verified-text);
+      border-color: var(--verified-border);
+      background: var(--verified-bg);
     }
+
     .badge.disconnected {
-      color: #fcd34d;
-      border-color: rgba(245, 158, 11, 0.45);
-      background: rgba(245, 158, 11, 0.14);
+      color: var(--disconnected-text);
+      border-color: var(--disconnected-border);
+      background: var(--disconnected-bg);
     }
+
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 6.5px;
+      height: 6.5px;
       border-radius: 50%;
       background: currentColor;
+      flex-shrink: 0;
     }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 10px 12px;
-      margin-bottom: 10px;
+
+    .badge.connected .dot {
+      background: var(--verified-dot);
+      box-shadow: 0 0 0 3px var(--verified-bg);
     }
-    .label {
+
+    .badge.disconnected .dot {
+      background: var(--disconnected-dot);
+    }
+
+    .section-label {
       font-size: 10px;
       text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-bottom: 4px;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
       font-weight: 600;
+      margin-bottom: 6px;
     }
+
+    .origin-well {
+      background: var(--well);
+      border: 1px solid var(--specular-edge);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px;
       word-break: break-all;
+    }
+
+    .origin-value {
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.4;
       color: var(--text);
     }
-    .row {
+
+    .origin-value.is-muted {
+      color: var(--text-secondary);
+      font-weight: 400;
+    }
+
+    .hint {
+      font-size: 11px;
+      line-height: 1.42;
+      color: var(--alert-text);
+      background: var(--alert-bg);
+      border: 1px solid var(--alert-border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-top: 8px;
+    }
+
+    .sync-row {
+      margin-top: 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
-    button {
-      border: 1px solid var(--border);
-      background: rgba(124, 58, 237, 0.18);
-      color: var(--text);
-      border-radius: 7px;
-      padding: 4px 10px;
+
+    .sync-meta {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .sync-label {
+      color: var(--text-muted);
+    }
+
+    .sync-value {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .divider {
+      height: 1px;
+      background: var(--divider);
+      margin: 12px 0 10px;
+    }
+
+    .utility-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .utility-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .utility-info .section-label {
+      margin-bottom: 2px;
+    }
+
+    .ext-id {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      word-break: normal;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--specular-edge);
+      background: var(--btn-bg);
+      color: var(--text-secondary);
+      font-family: inherit;
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
     }
-    button:hover { background: rgba(124, 58, 237, 0.30); }
-    .hint {
-      font-size: 11px;
-      line-height: 1.4;
-      color: #fcd34d;
-      margin-top: 6px;
+
+    .pill-btn:hover:not(:disabled) {
+      background: var(--btn-hover-bg);
+      border-color: var(--btn-hover-border);
+      color: var(--text);
     }
-    .muted {
-      font-size: 10.5px;
-      color: var(--muted);
-      line-height: 1.4;
+
+    .pill-btn:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
     }
+
+    .pill-btn:disabled {
+      opacity: 0.65;
+      cursor: default;
+    }
+
+    .pill-btn svg {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+    }
+
+    .pill-btn .icon-check {
+      display: none;
+    }
+
+    .pill-btn.is-copied {
+      color: var(--verified-text);
+      border-color: var(--verified-border);
+      background: var(--verified-bg);
+    }
+
+    .pill-btn.is-copied .icon-copy {
+      display: none;
+    }
+
+    .pill-btn.is-copied .icon-check {
+      display: block;
+    }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .pill-btn.is-spinning .icon-refresh {
+      animation: spin 750ms linear infinite;
+    }
+
     .footer {
+      position: relative;
+      z-index: 1;
+      background: var(--surface-elevated);
+      border-top: 1px solid var(--divider);
+      padding: 8px 14px;
       font-size: 10px;
-      color: var(--muted);
+      font-weight: 500;
+      color: var(--text-muted);
       text-align: center;
-      line-height: 1.35;
-      padding-top: 2px;
+      letter-spacing: 0.01em;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .shell::before,
+      .shell::after,
+      .badge,
+      .pill-btn {
+        transition: none;
+      }
+
+      .pill-btn.is-spinning .icon-refresh {
+        animation: none;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="brand">
-      <img src="icons/icon-32.png" alt="Void" />
-      <span class="title">Void Origin Bridge</span>
-    </div>
-    <span id="status-badge" class="badge disconnected">
-      <span class="dot"></span>
-      <span id="status-text">Checking</span>
-    </span>
-  </div>
+  <main id="popup-shell" class="shell" data-state="checking">
+    <div class="content">
+      <header class="header">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 128 128" role="img" aria-label="Void Origin Bridge">
+            <defs>
+              <radialGradient id="vob-abyss" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#020105" />
+                <stop offset="48%" stop-color="#020105" />
+                <stop offset="78%" stop-color="#0D0920" />
+                <stop offset="94%" stop-color="#221647" />
+                <stop offset="100%" class="mark-abyss-end" />
+              </radialGradient>
+              <radialGradient id="vob-silver" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.96" />
+                <stop offset="24%" stop-color="#CBD5E1" stop-opacity="0.72" />
+                <stop offset="56%" stop-color="#64748B" stop-opacity="0.34" />
+                <stop offset="100%" stop-color="#020105" stop-opacity="0" />
+              </radialGradient>
+              <linearGradient id="vob-ring" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" class="mark-ring-stop-0" />
+                <stop offset="34%" class="mark-ring-stop-1" />
+                <stop offset="68%" class="mark-ring-stop-2" />
+                <stop offset="100%" class="mark-ring-stop-3" />
+              </linearGradient>
+              <linearGradient id="vob-caustic" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#FFE4E6" stop-opacity="0.65" />
+                <stop offset="50%" stop-color="#E0D4FF" stop-opacity="0.4" />
+                <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.6" />
+              </linearGradient>
+            </defs>
+            <circle class="mark-glow-ring" cx="64" cy="64" r="34" fill="none" stroke="url(#vob-ring)" stroke-width="8.5" />
+            <circle cx="64" cy="64" r="32.8" fill="url(#vob-abyss)" />
+            <circle cx="64" cy="64" r="25" fill="url(#vob-silver)" />
+            <circle cx="64" cy="64" r="34" fill="none" stroke="url(#vob-ring)" stroke-width="5.8" />
+            <circle class="mark-caustic-ring" cx="64" cy="64" r="32.8" fill="none" stroke="url(#vob-caustic)" stroke-width="1.5" />
+            <g transform="rotate(-24 64 64)">
+              <ellipse class="mark-orbit" cx="64" cy="64" rx="56" ry="20" fill="none" stroke-width="3.6" />
+              <circle class="mark-beacon" cx="111" cy="49.5" r="6" fill="#FFE4E6" stroke-width="2.2" />
+            </g>
+          </svg>
+          <div class="brand-text">
+            <span class="title">Void</span>
+            <span class="subtitle">Origin Bridge</span>
+          </div>
+        </div>
+        <span id="status-badge" class="badge">
+          <span class="dot"></span>
+          <span id="status-text">Checking</span>
+        </span>
+      </header>
 
-  <div class="card">
-    <div class="label">Active Tab Origin</div>
-    <div id="origin-value" class="mono">Checking…</div>
-    <div id="error-hint" class="hint" hidden></div>
-  </div>
+      <section aria-label="Active tab origin">
+        <div class="section-label">Active Tab Origin</div>
+        <div class="origin-well">
+          <div id="origin-value" class="mono origin-value is-muted">Checking…</div>
+        </div>
+        <div id="error-hint" class="hint" hidden></div>
+      </section>
 
-  <div class="card">
-    <div class="row">
-      <div>
-        <div class="label">Last Sync</div>
-        <div id="sync-value" class="muted">Not synced yet</div>
+      <div class="sync-row">
+        <div class="sync-meta">
+          <span class="sync-label">Last sync</span>
+          <span id="sync-value" class="sync-value">Not synced yet</span>
+        </div>
+        <button id="refresh-btn" class="pill-btn" type="button">
+          <svg class="icon-refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5" />
+            <path d="M13.5 2.5v3h-3" />
+          </svg>
+          <span class="btn-label">Refresh</span>
+        </button>
       </div>
-      <button id="refresh-btn" type="button">Refresh</button>
-    </div>
-  </div>
 
-  <div class="card">
-    <div class="row">
-      <div style="min-width: 0; flex: 1;">
-        <div class="label">Extension ID</div>
-        <div id="ext-id" class="mono" style="font-size: 10px; color: var(--muted);">—</div>
+      <div class="divider"></div>
+
+      <div class="utility-row">
+        <div class="utility-info">
+          <div class="section-label">Extension ID</div>
+          <div id="ext-id" class="mono ext-id">—</div>
+        </div>
+        <button id="copy-id-btn" class="pill-btn" type="button">
+          <svg class="icon-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5.5" y="5.5" width="8" height="8" rx="1.75" />
+            <path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
+          </svg>
+          <svg class="icon-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.2 8.4 6.5 11.7 12.8 4.6" />
+          </svg>
+          <span class="btn-label">Copy</span>
+        </button>
       </div>
-      <button id="copy-id-btn" type="button">Copy</button>
     </div>
-  </div>
 
-  <div class="footer">
-    Sends domain name only over local IPC.<br />
-    Zero access to pages, forms, or passwords.
-  </div>
+    <footer class="footer">Origin only · Local IPC · Zero page access</footer>
+  </main>
 
   <script src="popup.js"></script>
 </body>
