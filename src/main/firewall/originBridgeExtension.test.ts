@@ -33,11 +33,13 @@ describe('Void Origin Bridge extension package', () => {
     expect(backgroundJs).toContain('{ ping: true }');
   });
 
-  it('uses a rounded Void-aligned popup shell with auto light/dark theme and zero external URLs', () => {
+  it('uses a flush Void-aligned popup shell with auto light/dark theme and zero external URLs', () => {
     const popupHtml = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
     const popupJs = fs.readFileSync(path.join(extDir, 'popup.js'), 'utf8');
 
-    expect(popupHtml).toContain('border-radius: 16px');
+    expect(popupHtml).toContain('padding: 0;');
+    expect(popupHtml).toContain('border-radius: 12px');
+    expect(popupHtml).toContain('border-radius: 999px');
     expect(popupHtml).toContain('prefers-color-scheme: light');
     for (const id of [
       'popup-shell',

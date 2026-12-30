@@ -7,7 +7,6 @@
   <style>
     :root {
       color-scheme: dark;
-      --canvas: #0b0a10;
       --surface: #111018;
       --surface-elevated: #161420;
       --well: #0d0c14;
@@ -15,7 +14,6 @@
       --text-secondary: rgba(226, 220, 242, 0.72);
       --text-muted: rgba(226, 220, 242, 0.46);
       --specular-edge: rgba(255, 255, 255, 0.08);
-      --specular-edge-strong: rgba(255, 255, 255, 0.14);
       --divider: rgba(255, 255, 255, 0.06);
       --primary: #b599ff;
       --spectral-gradient: linear-gradient(90deg, #7c3aed 0%, #b599ff 34%, #38bdf8 68%, #3cd3c1 100%);
@@ -37,7 +35,6 @@
       --btn-bg: rgba(255, 255, 255, 0.045);
       --btn-hover-bg: rgba(181, 153, 255, 0.14);
       --btn-hover-border: rgba(181, 153, 255, 0.32);
-      --shadow-shell: 0 8px 24px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.32);
       --mark-ring-0: #e11d48;
       --mark-ring-1: #fb7185;
       --mark-ring-2: #b599ff;
@@ -53,7 +50,6 @@
     @media (prefers-color-scheme: light) {
       :root {
         color-scheme: light;
-        --canvas: #f4f1fa;
         --surface: #ffffff;
         --surface-elevated: #faf9fd;
         --well: #f4f1fa;
@@ -61,7 +57,6 @@
         --text-secondary: rgba(34, 27, 58, 0.72);
         --text-muted: rgba(34, 27, 58, 0.48);
         --specular-edge: rgba(74, 59, 117, 0.14);
-        --specular-edge-strong: rgba(74, 59, 117, 0.24);
         --divider: rgba(74, 59, 117, 0.10);
         --primary: #6d28d9;
         --spectral-gradient: linear-gradient(90deg, #5b21b6 0%, #7c3aed 34%, #0284c7 68%, #0d9488 100%);
@@ -83,7 +78,6 @@
         --btn-bg: rgba(74, 59, 117, 0.05);
         --btn-hover-bg: rgba(109, 40, 217, 0.10);
         --btn-hover-border: rgba(109, 40, 217, 0.28);
-        --shadow-shell: 0 6px 20px rgba(30, 27, 46, 0.09), 0 1px 3px rgba(30, 27, 46, 0.06);
         --mark-ring-0: #9f1239;
         --mark-ring-1: #e11d48;
         --mark-ring-2: #7c3aed;
@@ -99,11 +93,14 @@
 
     * { box-sizing: border-box; }
 
-    body {
+    html, body {
       margin: 0;
-      padding: 6px;
-      width: 324px;
-      background: var(--canvas);
+      padding: 0;
+      background: var(--surface);
+    }
+
+    body {
+      width: 316px;
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -112,10 +109,7 @@
     .shell {
       position: relative;
       overflow: hidden;
-      border-radius: 16px;
       background: var(--surface);
-      border: 1px solid var(--specular-edge);
-      box-shadow: inset 0 1px 0 var(--specular-edge-strong), var(--shadow-shell);
     }
 
     .shell::before {
