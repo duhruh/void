@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "void-signaling-proxy",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-31",
+  "vars": {
+    "UPSTREAM_RTDB_ORIGIN": "https://void-52b64-default-rtdb.firebaseio.com"
+  },
+  "routes": [
+    {
+      "pattern": "signal.void.duhruh.dev",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

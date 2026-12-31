@@ -168,7 +168,7 @@ async function capture() {
       const url = route.request().url();
       if (url.includes('fonts.googleapis.com') || url.includes('fonts.gstatic.com')) {
         route.abort();
-      } else if (url.includes('firebaseio.com')) {
+      } else if (url.includes('firebaseio.com') || url.includes('signal.void.duhruh.dev')) {
         const accept = route.request().headers()['accept'] || '';
         if (accept.includes('text/event-stream')) {
           route.fulfill({
@@ -409,7 +409,7 @@ async function capture() {
             size: 245,
             created: mockNow - 600000,
             expiresAt: mockNow + 3000000,
-            url: 'https://duhruh.me/void/drop.html#void-52b64-default-rtdb.firebaseio.com.session-active-1.aeskey',
+            url: 'https://duhruh.me/void/drop.html#signal.void.duhruh.dev.session-active-1.aeskey',
             status: 'pending',
             envelopeVersion: 3,
             recipientEncryptionMode: 'age-pq',
