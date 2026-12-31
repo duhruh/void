@@ -20,7 +20,7 @@ import javax.crypto.spec.SecretKeySpec
  * RFC 0001 Envelope v3 (`AES-256-GCM` + `SHA-256` manifest digest, RAM-only).
  */
 object VoidDropCrypto {
-    const val DEFAULT_SIGNALING_URL = "https://void-52b64-default-rtdb.firebaseio.com/"
+    const val DEFAULT_SIGNALING_URL = "https://signal.void.duhruh.dev/"
     const val DEFAULT_DROP_PAGE_URL = "https://duhruh.me/void/drop.html"
     private const val GCM_TAG_BITS = 128
     private const val IV_BYTES = 12

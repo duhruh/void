@@ -3,6 +3,7 @@ import {
   buildVoidDropUrl,
   parseVoidDropHash,
   normalizeSignalingUrl,
+  isFirebaseDatabaseHost,
   validateIceServers,
   resolveActiveSignalingConfig,
   FirebaseAnonAuth,
@@ -38,6 +39,27 @@ describe('voidDropSignaling', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it('uses signal.void.duhruh.dev as the default Firebase-backed signaling URL and round-trips drop links', () => {
+    expect(DEFAULT_SIGNALING_URL).toBe('https://signal.void.duhruh.dev/');
+    expect(isFirebaseDatabaseHost('signal.void.duhruh.dev')).toBe(true);
+    expect(new SignalingClient({ databaseUrl: DEFAULT_SIGNALING_URL }).mode).toBe('default');
+
+    const url = buildVoidDropUrl(
+      DEFAULT_SIGNALING_URL,
+      '0123456789abcdef0123456789abcdef',
+      'c'.repeat(64)
+    );
+    expect(url).toBe(
+      `https://duhruh.me/void/drop.html#signal.void.duhruh.dev.0123456789abcdef0123456789abcdef.${'c'.repeat(64)}`
+    );
+    expect(parseVoidDropHash(new URL(url).hash)).toEqual({
+      dbHost: 'signal.void.duhruh.dev',
+      sessionId: '0123456789abcdef0123456789abcdef',
+      aesKeyHex: 'c'.repeat(64),
+      apiKey: undefined,
+    });
   });
 
   it('builds and parses Void Drop URLs with and without API key', () => {

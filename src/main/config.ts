@@ -405,6 +405,12 @@ export interface AppConfig {
   pending_migration_touch_restore?: PendingMigrationTouchRestore | null;
 }
 
+const DEFAULT_SIGNALING_DATABASE_URL = 'https://signal.void.duhruh.dev/';
+const LEGACY_SIGNALING_DATABASE_URLS = new Set([
+  'https://void-52b64-default-rtdb.firebaseio.com',
+  'https://void-52b64-default-rtdb.firebaseio.com/',
+]);
+
 const DEFAULT_CONFIG: AppConfig = {
   $schema: 'https://gopass.pw/schemas/desktop-config.v1.json',
   version: '1.0.0',
@@ -473,7 +479,7 @@ const DEFAULT_CONFIG: AppConfig = {
     simulate_updates: false,
     enable_screenshots: false,
     preview_holiday: 'auto',
-    signaling_database_url: 'https://void-52b64-default-rtdb.firebaseio.com/',
+    signaling_database_url: DEFAULT_SIGNALING_DATABASE_URL,
     signaling_api_key: '',
   },
   void_drops: [],
@@ -576,6 +582,17 @@ export function loadConfig(configFilePath?: string): AppConfig {
       const rawHomeView = loaded.application?.default_home_view;
       const defaultHomeView: 'briefing' | 'vault' =
         rawHomeView === 'vault' ? 'vault' : 'briefing';
+      const mergedDeveloper = {
+        ...DEFAULT_CONFIG.developer,
+        ...(loaded.developer || {}),
+        preview_holiday: 'auto',
+      };
+      if (
+        typeof mergedDeveloper.signaling_database_url === 'string' &&
+        LEGACY_SIGNALING_DATABASE_URLS.has(mergedDeveloper.signaling_database_url.trim())
+      ) {
+        mergedDeveloper.signaling_database_url = DEFAULT_SIGNALING_DATABASE_URL;
+      }
       // Merge with defaults to ensure missing properties are filled
       const config: AppConfig = {
         ...DEFAULT_CONFIG,
@@ -599,11 +616,7 @@ export function loadConfig(configFilePath?: string): AppConfig {
             dark: { ...DEFAULT_CONFIG.theme.custom_profile_seed.dark, ...(loaded.theme?.custom_profile_seed?.dark || {}) },
           },
         },
-        developer: {
-          ...DEFAULT_CONFIG.developer,
-          ...(loaded.developer || {}),
-          preview_holiday: 'auto',
-        },
+        developer: mergedDeveloper,
         void_drops: sanitizeVoidDropsForDisk(loaded.void_drops),
         void_drop_security: {
           ...DEFAULT_CONFIG.void_drop_security,

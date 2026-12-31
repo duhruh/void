@@ -59,6 +59,7 @@ class VoidDropAndSeasonalTest {
         assertNotNull(parsed)
         assertEquals(sid, parsed?.sessionId)
         assertEquals(keyHex, parsed?.keyHex)
+        assertEquals("https://signal.void.duhruh.dev", parsed?.signalingUrl)
 
         val customUrl = "https://drop.example.org/drop.html?db=https%3A%2F%2Frelay.example.org#s=$sid&k=$keyHex"
         val customParsed = VoidDropCrypto.parseDropUrl(customUrl)

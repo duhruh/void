@@ -74,10 +74,40 @@ describe('Config Manager', () => {
       expect(config.version).toBe('1.0.0');
       expect(config.application.clipboard_purge_delay_seconds).toBe(30);
       expect(config.gopass_core.executable_path).toBe('gopass');
+      expect(config.developer?.signaling_database_url).toBe('https://signal.void.duhruh.dev/');
       expect(config.void_drop_security).toEqual({
         strict_ram_only: false,
         purge_on_lock_or_suspend: false,
       });
+    });
+
+    it('should auto-migrate legacy default signaling URLs while preserving custom URLs', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+
+      for (const legacyUrl of [
+        'https://void-52b64-default-rtdb.firebaseio.com/',
+        'https://void-52b64-default-rtdb.firebaseio.com',
+      ]) {
+        vi.mocked(fs.readFileSync).mockReturnValue(
+          JSON.stringify({
+            developer: {
+              signaling_database_url: legacyUrl,
+            },
+          })
+        );
+        const migrated = loadConfig('/some/path');
+        expect(migrated.developer?.signaling_database_url).toBe('https://signal.void.duhruh.dev/');
+      }
+
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({
+          developer: {
+            signaling_database_url: 'https://custom-rtdb.example.com/',
+          },
+        })
+      );
+      const custom = loadConfig('/some/path');
+      expect(custom.developer?.signaling_database_url).toBe('https://custom-rtdb.example.com/');
     });
 
     it('should merge loaded config with default config', () => {

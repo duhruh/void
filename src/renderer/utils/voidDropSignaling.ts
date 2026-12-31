@@ -1,7 +1,8 @@
 import { generateSecureId } from './voidDropCrypto';
 import type { AppConfig, VoidDropIceServer } from '../../main/config';
 
-export const DEFAULT_SIGNALING_URL = 'https://void-52b64-default-rtdb.firebaseio.com/';
+export const LEGACY_DEFAULT_SIGNALING_URL = 'https://void-52b64-default-rtdb.firebaseio.com/';
+export const DEFAULT_SIGNALING_URL = 'https://signal.void.duhruh.dev/';
 export const DEFAULT_DROP_PAGE_URL = 'https://duhruh.me/void/drop.html';
 
 function buildRecommendedFirebaseRules(requireAuth: boolean): string {
@@ -155,7 +156,11 @@ function isLoopbackHostname(hostname: string): boolean {
 
 export function isFirebaseDatabaseHost(host: string): boolean {
   const hostname = host.split(':')[0].toLowerCase();
-  return hostname.endsWith('.firebaseio.com') || hostname.endsWith('.firebasedatabase.app');
+  return (
+    hostname === 'signal.void.duhruh.dev' ||
+    hostname.endsWith('.firebaseio.com') ||
+    hostname.endsWith('.firebasedatabase.app')
+  );
 }
 
 export function normalizeSignalingUrl(rawUrl?: string): { baseUrl: string; host: string } {
