@@ -132,7 +132,7 @@ jobs:
             exit 0
           fi
 
-          NON_VERSION_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^(package\.json|package-lock\.json)$' || true)"
+          NON_VERSION_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^(package\.json|package-lock\.json|extensions/void-origin-bridge/manifest\.json)$' || true)"
           if [[ -z "$NON_VERSION_FILES" && ( "${{ github.event_name }}" == "pull_request" || "${{ github.event_name }}" == "push" ) ]]; then
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
               HEAD_SHA="${{ github.event.pull_request.head.sha }}"
@@ -157,8 +157,10 @@ jobs:
               .filter(Boolean)
           )];
 
+          const EXT_MANIFEST = 'extensions/void-origin-bridge/manifest.json';
           const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-          const ALLOWED = new Set(['package.json', 'package-lock.json']);
+          const MANIFEST_VERSION_RE = /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){0,3}$/;
+          const ALLOWED = new Set(['package.json', 'package-lock.json', EXT_MANIFEST]);
 
           function fail(reason) {
             console.error(`Version-only check failed closed: ${reason}`);
@@ -167,6 +169,24 @@ jobs:
 
           function isPlainObject(value) {
             return value !== null && typeof value === 'object' && !Array.isArray(value);
+          }
+
+          function isValidManifestVersion(value) {
+            if (typeof value !== 'string' || !MANIFEST_VERSION_RE.test(value)) {
+              return false;
+            }
+            return value.split('.').every((part) => Number(part) <= 65535);
+          }
+
+          function toManifestVersion(semverVersion) {
+            if (typeof semverVersion !== 'string' || !SEMVER_RE.test(semverVersion)) {
+              fail(`invalid semver for manifest conversion: ${JSON.stringify(semverVersion)}`);
+            }
+            const core = semverVersion.replace(/[-+].*$/, '');
+            if (!isValidManifestVersion(core)) {
+              fail(`semver ${JSON.stringify(semverVersion)} yields invalid manifest version: ${JSON.stringify(core)}`);
+            }
+            return core;
           }
 
           function fetchJson(file, ref) {
@@ -193,12 +213,21 @@ jobs:
                 fail(`${file} is not a JSON object in both base and head`);
               }
 
-              if (typeof baseObj.version !== 'string' || !SEMVER_RE.test(baseObj.version)) {
-                fail(`${file} base version is missing or invalid semver: ${JSON.stringify(baseObj.version)}`);
-              }
+              if (file === EXT_MANIFEST) {
+                if (!isValidManifestVersion(baseObj.version)) {
+                  fail(`${file} base version is missing or invalid MV3 version: ${JSON.stringify(baseObj.version)}`);
+                }
+                if (!isValidManifestVersion(headObj.version)) {
+                  fail(`${file} head version is missing or invalid MV3 version: ${JSON.stringify(headObj.version)}`);
+                }
+              } else {
+                if (typeof baseObj.version !== 'string' || !SEMVER_RE.test(baseObj.version)) {
+                  fail(`${file} base version is missing or invalid semver: ${JSON.stringify(baseObj.version)}`);
+                }
 
-              if (typeof headObj.version !== 'string' || !SEMVER_RE.test(headObj.version)) {
-                fail(`${file} head version is missing or invalid semver: ${JSON.stringify(headObj.version)}`);
+                if (typeof headObj.version !== 'string' || !SEMVER_RE.test(headObj.version)) {
+                  fail(`${file} head version is missing or invalid semver: ${JSON.stringify(headObj.version)}`);
+                }
               }
 
               headVersions[file] = headObj.version;
@@ -229,12 +258,31 @@ jobs:
               }
             }
 
-            if (
-              Object.prototype.hasOwnProperty.call(headVersions, 'package.json') &&
-              Object.prototype.hasOwnProperty.call(headVersions, 'package-lock.json') &&
-              headVersions['package.json'] !== headVersions['package-lock.json']
-            ) {
+            // Always verify all three version files are in lock-step at headSha
+            for (const requiredFile of ALLOWED) {
+              if (!Object.prototype.hasOwnProperty.call(headVersions, requiredFile)) {
+                const headObj = fetchJson(requiredFile, headSha);
+                if (!isPlainObject(headObj)) {
+                  fail(`${requiredFile} is not a JSON object at head`);
+                }
+                if (requiredFile === EXT_MANIFEST) {
+                  if (!isValidManifestVersion(headObj.version)) {
+                    fail(`${requiredFile} head version is missing or invalid MV3 version: ${JSON.stringify(headObj.version)}`);
+                  }
+                } else if (typeof headObj.version !== 'string' || !SEMVER_RE.test(headObj.version)) {
+                  fail(`${requiredFile} head version is missing or invalid semver: ${JSON.stringify(headObj.version)}`);
+                }
+                headVersions[requiredFile] = headObj.version;
+              }
+            }
+
+            if (headVersions['package.json'] !== headVersions['package-lock.json']) {
               fail(`version mismatch: package.json=${headVersions['package.json']} vs package-lock.json=${headVersions['package-lock.json']}`);
+            }
+
+            const expectedManifestVersion = toManifestVersion(headVersions['package.json']);
+            if (headVersions[EXT_MANIFEST] !== expectedManifestVersion) {
+              fail(`version mismatch: ${EXT_MANIFEST}=${headVersions[EXT_MANIFEST]} vs expected=${expectedManifestVersion}`);
             }
 
             console.log(`Verified version-only bump: ${JSON.stringify(headVersions)}`);
@@ -250,7 +298,7 @@ jobs:
                 echo "version_only=true" >> "$GITHUB_OUTPUT"
                 exit 0
               else
-                echo "package.json/package-lock.json diff includes non-version changes or could not be verified — running full build and tests."
+                echo "package.json/package-lock.json/extension manifest diff includes non-version changes, version mismatch, or could not be verified — running full build and tests."
               fi
             else
               echo "Could not resolve base/head SHAs for version-only check — failing closed and running full build and tests."

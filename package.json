@@ -17,6 +17,8 @@
     "build:pinentry": "node scripts/build-pinentry.js",
     "generate:brand": "node scripts/generate-brand-assets.js",
     "generate:icons": "node scripts/generate-icons.js",
+    "sync:extension-version": "node scripts/sync-extension-version.js",
+    "version": "node scripts/sync-extension-version.js",
     "start": "electron . --post-update",
     "test": "vitest run",
     "test:watch": "vitest",
