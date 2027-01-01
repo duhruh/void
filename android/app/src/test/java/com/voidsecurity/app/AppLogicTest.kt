@@ -1,6 +1,7 @@
 package com.voidsecurity.app
 
 import com.voidsecurity.app.data.AppScreen
+import com.voidsecurity.app.data.GatekeeperRequest
 import com.voidsecurity.app.data.OpenPgpKeyFetcher
 import com.voidsecurity.app.data.PersistedVaultConfig
 import com.voidsecurity.app.data.VaultConfigStore
@@ -110,5 +111,27 @@ class AppLogicTest {
         assertEquals("ABCD1234EF567890", OpenPgpKeyFetcher.normalizeFingerprint("0xabcd 1234:ef56 7890"))
         assertNull(OpenPgpKeyFetcher.normalizeFingerprint("   "))
         assertNull(OpenPgpKeyFetcher.normalizeFingerprint("not-hex!"))
+    }
+
+    @Test
+    fun gatekeeperRequestDefaultsAndEarlyTapHintCopyTransitions() {
+        val base = GatekeeperRequest(
+            entryTitle = "github.com",
+            entryPath = "websites/github.com/alex",
+            applet = AppletKind.PIV,
+            vaultKindLabel = "void-native",
+            slotOrFingerprint = "Slot 82",
+            remainingPinAttempts = 3,
+            biometricReady = false,
+        )
+        assertNull(base.earlyTapHint)
+        assertEquals(false, base.isListeningForYubiKey)
+
+        val hinted = base.copy(earlyTapHint = "Enter your PIN first, then tap again.")
+        assertEquals("Enter your PIN first, then tap again.", hinted.earlyTapHint)
+
+        val listening = hinted.copy(isListeningForYubiKey = true, earlyTapHint = null)
+        assertEquals(true, listening.isListeningForYubiKey)
+        assertNull(listening.earlyTapHint)
     }
 }

@@ -94,11 +94,14 @@ fun OnboardingScreen(
     importedGpgKey: ImportedOpenPgpKey? = null,
     gpgImportBusy: Boolean = false,
     gpgImportMessage: String? = null,
+    isListeningForYubiKey: Boolean = false,
+    nfcHint: String? = null,
     onDismiss: () -> Unit = {},
     onConnectGitHub: (remoteUrl: String) -> Unit,
     onCopySshKey: () -> Unit,
     onOpenGitHubKeyPage: (remoteUrl: String) -> Unit,
     onTapYubiKeyDiscover: () -> Unit,
+    onCancelYubiKeyDiscovery: () -> Unit = {},
     onFetchGpgFromGitHub: (username: String, expectedFp: String?) -> Unit = { _, _ -> },
     onFetchGpgFromKeyserver: (fingerprint: String) -> Unit = {},
     onFetchGpgFromCardUrl: (url: String, expectedFp: String?) -> Unit = { _, _ -> },
@@ -496,14 +499,68 @@ fun OnboardingScreen(
                             )
                         }
                     } else {
-                        OutlinedButton(
-                            onClick = onTapYubiKeyDiscover,
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Tap YubiKey to Discover Applets")
+                        if (isListeningForYubiKey) {
+                            Button(
+                                onClick = onCancelYubiKeyDiscovery,
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VoidColors.VioletCore,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Listening for YubiKey… (Tap to Cancel)")
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(VoidColors.CyanHorizon.copy(alpha = 0.14f))
+                                    .border(1.dp, VoidColors.CyanHorizon.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.Nfc, contentDescription = null, tint = VoidColors.CyanHorizon, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "NFC & USB-C active — hold your YubiKey flat against the back of your phone.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VoidColors.ObsidianTextPrimary,
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onTapYubiKeyDiscover,
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Tap YubiKey to Discover Applets")
+                            }
+                            if (!nfcHint.isNullOrBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(VoidColors.CyanHorizon.copy(alpha = 0.14f))
+                                        .border(1.dp, VoidColors.CyanHorizon.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Outlined.Nfc, contentDescription = null, tint = VoidColors.CyanHorizon, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = nfcHint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = VoidColors.ObsidianTextPrimary,
+                                    )
+                                }
+                            }
                         }
                         if (yubiKeyDiscovery != null) {
                             val decFp = yubiKeyDiscovery.openPgp?.decFingerprintHex

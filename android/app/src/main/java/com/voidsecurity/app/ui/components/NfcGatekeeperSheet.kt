@@ -69,12 +69,18 @@ fun NfcGatekeeperSheetContent(
     onBiometricUnlock: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    pinValue: String? = null,
+    onPinValueChange: ((String) -> Unit)? = null,
+    rememberInRamValue: Boolean? = null,
+    onRememberInRamChange: ((Boolean) -> Unit)? = null,
 ) {
     val tokens = LocalVoidTokens.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var manualPin by remember { mutableStateOf("") }
+    var localManualPin by remember { mutableStateOf("") }
     var showPin by remember { mutableStateOf(false) }
-    var rememberInRam by remember { mutableStateOf(true) }
+    var localRememberInRam by remember { mutableStateOf(true) }
+    val effectivePin = pinValue ?: localManualPin
+    val effectiveRemember = rememberInRamValue ?: localRememberInRam
     val lockoutDanger = request.remainingPinAttempts <= 1
 
     LaunchedEffect(request.isListeningForYubiKey) {
@@ -91,7 +97,11 @@ fun NfcGatekeeperSheetContent(
             .background(Color(0xFF100E18))
             .border(
                 width = 1.dp,
-                color = if (lockoutDanger) VoidColors.AlertRose.copy(alpha = 0.55f) else tokens.borderStrong,
+                color = when {
+                    lockoutDanger -> VoidColors.AlertRose.copy(alpha = 0.55f)
+                    request.isListeningForYubiKey -> VoidColors.CyanHorizon.copy(alpha = 0.65f)
+                    else -> tokens.borderStrong
+                },
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             )
             .verticalScroll(rememberScrollState())
@@ -107,6 +117,43 @@ fun NfcGatekeeperSheetContent(
                 .background(tokens.borderStrong),
         )
         Spacer(Modifier.height(14.dp))
+
+        // Prominent step indicator pill distinguishing Phase 1 (Enter PIN) vs Phase 2 (NFC Active)
+        if (request.isListeningForYubiKey) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(VoidColors.CyanHorizon.copy(alpha = 0.16f))
+                    .border(1.dp, VoidColors.CyanHorizon.copy(alpha = 0.55f), RoundedCornerShape(50))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Nfc,
+                    contentDescription = null,
+                    tint = VoidColors.CyanHorizon,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = if (request.isDecrypting) {
+                        "YUBIKEY CONNECTED · DECRYPTING"
+                    } else {
+                        "STEP 2 OF 2 · NFC ACTIVE — TAP NOW"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VoidColors.CyanHorizon,
+                )
+            }
+        } else {
+            StatusPill(
+                text = "STEP 1 OF 2 · ENTER PIN",
+                color = tokens.textSoft,
+                background = tokens.glassBg,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
 
         // Crypto & retry badges
         Row(
@@ -132,7 +179,7 @@ fun NfcGatekeeperSheetContent(
 
         Spacer(Modifier.height(16.dp))
         VoidAnimatedLogo(
-            size = if (request.isListeningForYubiKey || request.isDecrypting) 92.dp else 64.dp,
+            size = if (request.isListeningForYubiKey || request.isDecrypting) 96.dp else 52.dp,
             variant = when {
                 request.isDecrypting -> VoidSingularityVariant.GRAVITATIONAL_PULL
                 request.isListeningForYubiKey -> VoidSingularityVariant.SINGULARITY_PULSE
@@ -163,15 +210,42 @@ fun NfcGatekeeperSheetContent(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = if (request.isListeningForYubiKey) {
-                request.statusText ?: "NFC & USB-C active. Hold your YubiKey steady against the back of your phone."
-            } else {
-                "Step 1 of 2 · Enter your PIN, then tap Next to activate NFC/USB."
+            text = when {
+                request.isListeningForYubiKey -> {
+                    request.statusText ?: "NFC & USB-C active. Hold your YubiKey steady against the back of your phone."
+                }
+                effectivePin.isNotBlank() -> {
+                    "Tap Next or hold your YubiKey to the back of your phone now."
+                }
+                else -> {
+                    "Enter your PIN first before tapping your YubiKey."
+                }
             },
             style = MaterialTheme.typography.bodySmall,
             color = tokens.textSoft,
             textAlign = TextAlign.Center,
         )
+
+        if (!request.isListeningForYubiKey && !request.earlyTapHint.isNullOrBlank() && request.errorText.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(VoidColors.CyanHorizon.copy(alpha = 0.14f))
+                    .border(1.dp, VoidColors.CyanHorizon.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Nfc, contentDescription = null, tint = VoidColors.CyanHorizon, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = request.earlyTapHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VoidColors.ObsidianTextPrimary,
+                )
+            }
+        }
 
         if (!request.errorText.isNullOrBlank()) {
             Spacer(Modifier.height(12.dp))
@@ -277,8 +351,11 @@ fun NfcGatekeeperSheetContent(
             }
 
             OutlinedTextField(
-                value = manualPin,
-                onValueChange = { manualPin = it },
+                value = effectivePin,
+                onValueChange = { next ->
+                    localManualPin = next
+                    onPinValueChange?.invoke(next)
+                },
                 label = { Text("${request.applet.badgeText} PIN") },
                 visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -296,9 +373,9 @@ fun NfcGatekeeperSheetContent(
                 ),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        if (manualPin.isNotBlank()) {
+                        if (effectivePin.isNotBlank()) {
                             keyboardController?.hide()
-                            request.onStartListening(manualPin, rememberInRam)
+                            request.onStartListening(effectivePin, effectiveRemember)
                         }
                     },
                 ),
@@ -312,13 +389,20 @@ fun NfcGatekeeperSheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { rememberInRam = !rememberInRam }
+                    .clickable {
+                        val next = !effectiveRemember
+                        localRememberInRam = next
+                        onRememberInRamChange?.invoke(next)
+                    }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(
-                    checked = rememberInRam,
-                    onCheckedChange = { rememberInRam = it },
+                    checked = effectiveRemember,
+                    onCheckedChange = { next ->
+                        localRememberInRam = next
+                        onRememberInRamChange?.invoke(next)
+                    },
                     colors = CheckboxDefaults.colors(checkedColor = VoidColors.VioletCore),
                 )
                 Text(
@@ -342,9 +426,9 @@ fun NfcGatekeeperSheetContent(
                 Button(
                     onClick = {
                         keyboardController?.hide()
-                        request.onStartListening(manualPin, rememberInRam)
+                        request.onStartListening(effectivePin, effectiveRemember)
                     },
-                    enabled = manualPin.isNotBlank(),
+                    enabled = effectivePin.isNotBlank(),
                     modifier = Modifier.weight(1.4f).height(48.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
