@@ -30,6 +30,7 @@ data class VaultRefreshDiff(
     val addedIds: Set<String>,
     val removedIds: Set<String>,
     val notices: List<String> = emptyList(),
+    val lockedVaultIds: Set<String> = emptySet(),
 )
 
 object VaultSyncFormatter {

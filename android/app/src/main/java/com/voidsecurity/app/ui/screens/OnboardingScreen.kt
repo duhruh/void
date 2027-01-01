@@ -509,8 +509,13 @@ fun OnboardingScreen(
                             val decFp = yubiKeyDiscovery.openPgp?.decFingerprintHex
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val hasPqPiv = yubiKeyDiscovery.pivSlots.any { it.mlkem768PubKeyHex != null }
                                 StatusPill(
-                                    "PIV: ${yubiKeyDiscovery.pivSlots.size} slot(s)",
+                                    if (hasPqPiv) {
+                                        "PIV: ${yubiKeyDiscovery.pivSlots.size} slot(s) · PQ"
+                                    } else {
+                                        "PIV: ${yubiKeyDiscovery.pivSlots.size} slot(s)"
+                                    },
                                     VoidColors.VioletSoft,
                                     VoidColors.VioletCore.copy(alpha = 0.16f),
                                 )

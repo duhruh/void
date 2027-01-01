@@ -660,36 +660,45 @@ internal interface UniffiCallbackInterfaceHardwareTransportMethod1 : com.sun.jna
     fun callback(`uniffiHandle`: Long,`slot`: Byte,`pin`: RustBuffer.ByValue,`peerPublicKeySec1`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHardwareTransportMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`rpId`: RustBuffer.ByValue,`credentialId`: RustBuffer.ByValue,`salt`: RustBuffer.ByValue,`pin`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`objectId`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHardwareTransportMethod3 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`rpId`: RustBuffer.ByValue,`credentialId`: RustBuffer.ByValue,`salt`: RustBuffer.ByValue,`pin`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHardwareTransportMethod4 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`apdu`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-@Structure.FieldOrder("getPinAttempts", "pivCalculateSecret", "fido2HmacSecret", "openpgpTransceive", "uniffiFree")
+@Structure.FieldOrder("getPinAttempts", "pivCalculateSecret", "pivGetObject", "fido2HmacSecret", "openpgpTransceive", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceHardwareTransport(
     @JvmField internal var `getPinAttempts`: UniffiCallbackInterfaceHardwareTransportMethod0? = null,
     @JvmField internal var `pivCalculateSecret`: UniffiCallbackInterfaceHardwareTransportMethod1? = null,
-    @JvmField internal var `fido2HmacSecret`: UniffiCallbackInterfaceHardwareTransportMethod2? = null,
-    @JvmField internal var `openpgpTransceive`: UniffiCallbackInterfaceHardwareTransportMethod3? = null,
+    @JvmField internal var `pivGetObject`: UniffiCallbackInterfaceHardwareTransportMethod2? = null,
+    @JvmField internal var `fido2HmacSecret`: UniffiCallbackInterfaceHardwareTransportMethod3? = null,
+    @JvmField internal var `openpgpTransceive`: UniffiCallbackInterfaceHardwareTransportMethod4? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
     class UniffiByValue(
         `getPinAttempts`: UniffiCallbackInterfaceHardwareTransportMethod0? = null,
         `pivCalculateSecret`: UniffiCallbackInterfaceHardwareTransportMethod1? = null,
-        `fido2HmacSecret`: UniffiCallbackInterfaceHardwareTransportMethod2? = null,
-        `openpgpTransceive`: UniffiCallbackInterfaceHardwareTransportMethod3? = null,
+        `pivGetObject`: UniffiCallbackInterfaceHardwareTransportMethod2? = null,
+        `fido2HmacSecret`: UniffiCallbackInterfaceHardwareTransportMethod3? = null,
+        `openpgpTransceive`: UniffiCallbackInterfaceHardwareTransportMethod4? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceHardwareTransport(`getPinAttempts`,`pivCalculateSecret`,`fido2HmacSecret`,`openpgpTransceive`,`uniffiFree`,), Structure.ByValue
+    ): UniffiVTableCallbackInterfaceHardwareTransport(`getPinAttempts`,`pivCalculateSecret`,`pivGetObject`,`fido2HmacSecret`,`openpgpTransceive`,`uniffiFree`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceHardwareTransport) {
         `getPinAttempts` = other.`getPinAttempts`
         `pivCalculateSecret` = other.`pivCalculateSecret`
+        `pivGetObject` = other.`pivGetObject`
         `fido2HmacSecret` = other.`fido2HmacSecret`
         `openpgpTransceive` = other.`openpgpTransceive`
         `uniffiFree` = other.`uniffiFree`
     }
 
 }
+
+
+
 
 
 
@@ -848,6 +857,8 @@ fun uniffi_void_core_checksum_func_encrypt_age_piv(
 ): Short
 fun uniffi_void_core_checksum_func_encrypt_age_software(
 ): Short
+fun uniffi_void_core_checksum_func_extract_tagpq_mlkem_pubkey(
+): Short
 fun uniffi_void_core_checksum_func_generate_age_pq_keypair(
 ): Short
 fun uniffi_void_core_checksum_func_generate_age_x25519_keypair(
@@ -891,6 +902,8 @@ fun uniffi_void_core_checksum_func_void_core_version(
 fun uniffi_void_core_checksum_method_hardwaretransport_get_pin_attempts(
 ): Short
 fun uniffi_void_core_checksum_method_hardwaretransport_piv_calculate_secret(
+): Short
+fun uniffi_void_core_checksum_method_hardwaretransport_piv_get_object(
 ): Short
 fun uniffi_void_core_checksum_method_hardwaretransport_fido2_hmac_secret(
 ): Short
@@ -963,6 +976,8 @@ fun uniffi_void_core_fn_func_detect_vault(`repoPath`: RustBuffer.ByValue,uniffi_
 fun uniffi_void_core_fn_func_encrypt_age_piv(`plaintext`: RustBuffer.ByValue,`recipientPubkeySec1`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_void_core_fn_func_encrypt_age_software(`plaintext`: RustBuffer.ByValue,`recipients`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_void_core_fn_func_extract_tagpq_mlkem_pubkey(`recipient`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_void_core_fn_func_generate_age_pq_keypair(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1160,6 +1175,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_void_core_checksum_func_encrypt_age_software() != 26303.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_void_core_checksum_func_extract_tagpq_mlkem_pubkey() != 36988.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_void_core_checksum_func_generate_age_pq_keypair() != 17185.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1226,10 +1244,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_void_core_checksum_method_hardwaretransport_piv_calculate_secret() != 7897.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_void_core_checksum_method_hardwaretransport_fido2_hmac_secret() != 29388.toShort()) {
+    if (lib.uniffi_void_core_checksum_method_hardwaretransport_piv_get_object() != 14677.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_void_core_checksum_method_hardwaretransport_openpgp_transceive() != 17506.toShort()) {
+    if (lib.uniffi_void_core_checksum_method_hardwaretransport_fido2_hmac_secret() != 50458.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_void_core_checksum_method_hardwaretransport_openpgp_transceive() != 25839.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1765,6 +1786,7 @@ data class FfiPivIdentity (
     var `slot`: kotlin.UByte, 
     var `recipientTagB64`: kotlin.String, 
     var `recipientPublicKeySec1`: kotlin.ByteArray, 
+    var `mlkem768PublicKey`: kotlin.ByteArray?, 
     var `allowLastPinAttempt`: kotlin.Boolean
 ) {
     
@@ -1781,6 +1803,7 @@ public object FfiConverterTypeFfiPivIdentity: FfiConverterRustBuffer<FfiPivIdent
             FfiConverterUByte.read(buf),
             FfiConverterString.read(buf),
             FfiConverterByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
             FfiConverterBoolean.read(buf),
         )
     }
@@ -1790,6 +1813,7 @@ public object FfiConverterTypeFfiPivIdentity: FfiConverterRustBuffer<FfiPivIdent
             FfiConverterUByte.allocationSize(value.`slot`) +
             FfiConverterString.allocationSize(value.`recipientTagB64`) +
             FfiConverterByteArray.allocationSize(value.`recipientPublicKeySec1`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`mlkem768PublicKey`) +
             FfiConverterBoolean.allocationSize(value.`allowLastPinAttempt`)
     )
 
@@ -1798,6 +1822,7 @@ public object FfiConverterTypeFfiPivIdentity: FfiConverterRustBuffer<FfiPivIdent
             FfiConverterUByte.write(value.`slot`, buf)
             FfiConverterString.write(value.`recipientTagB64`, buf)
             FfiConverterByteArray.write(value.`recipientPublicKeySec1`, buf)
+            FfiConverterOptionalByteArray.write(value.`mlkem768PublicKey`, buf)
             FfiConverterBoolean.write(value.`allowLastPinAttempt`, buf)
     }
 }
@@ -2533,6 +2558,12 @@ public interface HardwareTransport {
     fun `pivCalculateSecret`(`slot`: kotlin.UByte, `pin`: kotlin.ByteArray, `peerPublicKeySec1`: kotlin.ByteArray): kotlin.ByteArray
     
     /**
+     * Read a PIV data object by its 24-bit object ID (e.g., `0x5fa182` for C2SP piv-data,
+     * `0x5fc121` for the PIN-protected Iris sealing key). Returns `Ok(None)` if not found.
+     */
+    fun `pivGetObject`(`objectId`: kotlin.UInt): kotlin.ByteArray?
+    
+    /**
      * Execute CTAP2 `getAssertion` with the `hmac-secret` extension for `age-plugin-fido2-hmac`.
      * Returns the 32-byte HMAC secret output.
      */
@@ -2587,7 +2618,24 @@ internal object uniffiCallbackInterfaceHardwareTransport {
             )
         }
     }
-    internal object `fido2HmacSecret`: UniffiCallbackInterfaceHardwareTransportMethod2 {
+    internal object `pivGetObject`: UniffiCallbackInterfaceHardwareTransportMethod2 {
+        override fun callback(`uniffiHandle`: Long,`objectId`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHardwareTransport.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`pivGetObject`(
+                    FfiConverterUInt.lift(`objectId`),
+                )
+            }
+            val writeReturn = { value: kotlin.ByteArray? -> uniffiOutReturn.setValue(FfiConverterOptionalByteArray.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: HardwareException -> FfiConverterTypeHardwareError.lower(e) }
+            )
+        }
+    }
+    internal object `fido2HmacSecret`: UniffiCallbackInterfaceHardwareTransportMethod3 {
         override fun callback(`uniffiHandle`: Long,`rpId`: RustBuffer.ByValue,`credentialId`: RustBuffer.ByValue,`salt`: RustBuffer.ByValue,`pin`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHardwareTransport.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -2607,7 +2655,7 @@ internal object uniffiCallbackInterfaceHardwareTransport {
             )
         }
     }
-    internal object `openpgpTransceive`: UniffiCallbackInterfaceHardwareTransportMethod3 {
+    internal object `openpgpTransceive`: UniffiCallbackInterfaceHardwareTransportMethod4 {
         override fun callback(`uniffiHandle`: Long,`apdu`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHardwareTransport.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -2634,6 +2682,7 @@ internal object uniffiCallbackInterfaceHardwareTransport {
     internal var vtable = UniffiVTableCallbackInterfaceHardwareTransport.UniffiByValue(
         `getPinAttempts`,
         `pivCalculateSecret`,
+        `pivGetObject`,
         `fido2HmacSecret`,
         `openpgpTransceive`,
         uniffiFree,
@@ -3051,6 +3100,15 @@ public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.Str
     uniffiRustCallWithError(VoidCoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_void_core_fn_func_encrypt_age_software(
         FfiConverterByteArray.lower(`plaintext`),FfiConverterSequenceString.lower(`recipients`),_status)
+}
+    )
+    }
+    
+ fun `extractTagpqMlkemPubkey`(`recipient`: kotlin.String): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_void_core_fn_func_extract_tagpq_mlkem_pubkey(
+        FfiConverterString.lower(`recipient`),_status)
 }
     )
     }

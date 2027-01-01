@@ -4,9 +4,9 @@ pub mod openpgp_engine;
 
 pub use age_engine::{
     decrypt_with_hardware, decrypt_with_software_identities, encrypt_to_age_recipients,
-    encrypt_to_piv_p256, generate_pq_keypair, generate_x25519_keypair, inspect_age_header,
-    parse_age_envelope, piv_p256_tag, AgeError, AgeHeaderInspection, AgeStanza, Fido2IdentitySpec,
-    PivIdentitySpec,
+    encrypt_to_piv_p256, extract_tagpq_mlkem_pubkey, generate_pq_keypair, generate_x25519_keypair,
+    inspect_age_header, parse_age_envelope, piv_p256_tag, AgeError, AgeHeaderInspection, AgeStanza,
+    Fido2IdentitySpec, PivIdentitySpec,
 };
 pub use hardware::{enforce_pin_lockout_guard, CardApplet, HardwareError, HardwareTransport};
 pub use openpgp_engine::{

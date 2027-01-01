@@ -3304,13 +3304,18 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "void-core"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "age",
+ "age-core",
  "base64 0.22.1",
+ "bech32",
  "chacha20poly1305 0.10.1",
  "data-encoding",
  "hex",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "hpke",
+ "ml-kem",
  "p256 0.13.2",
  "pgp",
  "rand",
@@ -3319,6 +3324,8 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "sha3",
+ "subtle",
  "tempfile",
  "thiserror 2.0.24",
  "uniffi",

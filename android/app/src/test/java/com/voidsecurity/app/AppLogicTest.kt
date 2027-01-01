@@ -88,6 +88,14 @@ class AppLogicTest {
         val encoded = VaultConfigStore.encodeVaultList(original)
         val decoded = VaultConfigStore.decodeVaultList(encoded)
         assertEquals(original, decoded)
+
+        // Legacy persisted JSON without yubiKeyMlKem768PubKeyHex must deserialize cleanly with null default.
+        val legacyJson = """
+            [{"id":"v-old","alias":"Legacy","kind":"VOID_NATIVE","localPath":"/files/vaults/v-old","remoteUrl":"git@github.com:a/b.git","useYubiKey":true,"yubiKeyApplet":"PIV","yubiKeySlot":130}]
+        """.trimIndent()
+        val legacyDecoded = VaultConfigStore.decodeVaultList(legacyJson)
+        assertEquals(1, legacyDecoded.size)
+        assertNull(legacyDecoded[0].yubiKeyMlKem768PubKeyHex)
     }
 
     @Test

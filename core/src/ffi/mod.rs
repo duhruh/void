@@ -1,9 +1,10 @@
 use crate::crypto::{
     decrypt_openpgp_message_with_card, decrypt_with_hardware, decrypt_with_software_identities,
     encrypt_openpgp_message, encrypt_to_age_recipients, encrypt_to_piv_p256,
-    generate_pq_keypair, generate_x25519_keypair, inspect_age_header,
-    inspect_openpgp_public_keys, openpgp_card_decipher, piv_p256_tag, probe_openpgp_card,
-    Fido2IdentitySpec, HardwareTransport, PivIdentitySpec,
+    extract_tagpq_mlkem_pubkey as core_extract_tagpq_mlkem_pubkey, generate_pq_keypair,
+    generate_x25519_keypair, inspect_age_header, inspect_openpgp_public_keys,
+    openpgp_card_decipher, piv_p256_tag, probe_openpgp_card, Fido2IdentitySpec, HardwareTransport,
+    PivIdentitySpec,
 };
 use crate::model::{
     build_quick_create_secret, generate_passphrase, generate_password, generate_pin,
@@ -102,6 +103,7 @@ pub struct FfiPivIdentity {
     pub slot: u8,
     pub recipient_tag_b64: String,
     pub recipient_public_key_sec1: Vec<u8>,
+    pub mlkem768_public_key: Option<Vec<u8>>,
     pub allow_last_pin_attempt: bool,
 }
 
@@ -220,6 +222,11 @@ pub fn compute_piv_recipient_tag(pubkey_sec1: Vec<u8>) -> Result<String, VoidCor
 }
 
 #[uniffi::export]
+pub fn extract_tagpq_mlkem_pubkey(recipient: String) -> Option<Vec<u8>> {
+    core_extract_tagpq_mlkem_pubkey(&recipient)
+}
+
+#[uniffi::export]
 pub fn inspect_age_ciphertext(ciphertext: Vec<u8>) -> Result<FfiHeaderInfo, VoidCoreError> {
     let info = inspect_age_header(&ciphertext)
         .map_err(|e| VoidCoreError::Crypto { detail: e.to_string() })?;
@@ -274,6 +281,7 @@ pub fn decrypt_age_hardware(
             slot: p.slot,
             recipient_tag_b64: p.recipient_tag_b64,
             recipient_public_key_sec1: p.recipient_public_key_sec1,
+            mlkem768_public_key: p.mlkem768_public_key,
             allow_last_pin_attempt: p.allow_last_pin_attempt,
         })
         .collect();

@@ -60,6 +60,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.voidsecurity.app.ui.theme.LocalVoidTokens
 import com.voidsecurity.app.ui.theme.VoidColors
@@ -410,18 +411,23 @@ internal fun decodeQrLuminance(
     reader: MultiFormatReader,
 ): String? {
     if (width <= 0 || height <= 0 || luminance.size < width * height) return null
+    val source = PlanarYUVLuminanceSource(
+        luminance,
+        width,
+        height,
+        0,
+        0,
+        width,
+        height,
+        false,
+    )
     return try {
-        val source = PlanarYUVLuminanceSource(
-            luminance,
-            width,
-            height,
-            0,
-            0,
-            width,
-            height,
-            false,
-        )
-        reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        try {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        } catch (_: Throwable) {
+            runCatching { reader.reset() }
+            reader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source))).text
+        }
     } catch (_: Throwable) {
         null
     } finally {

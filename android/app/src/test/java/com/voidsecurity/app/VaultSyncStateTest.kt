@@ -19,6 +19,10 @@ class VaultSyncStateTest {
         )
         assertEquals(setOf("d", "e"), diff.addedIds)
         assertEquals(setOf("a"), diff.removedIds)
+        assertTrue(diff.lockedVaultIds.isEmpty())
+
+        val lockedDiff = diff.copy(lockedVaultIds = setOf("v-12345678"))
+        assertEquals(setOf("v-12345678"), lockedDiff.lockedVaultIds)
     }
 
     @Test

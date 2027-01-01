@@ -43,6 +43,7 @@ data class DiscoveredPivSlot(
     val slotName: String,
     val recipientTagB64: String,
     val publicKeySec1Hex: String,
+    val mlkem768PubKeyHex: String? = null,
 )
 
 /** Discovered OpenPGP smartcard summary (`0x6E` / `0xC4` / `0x5F50`). */

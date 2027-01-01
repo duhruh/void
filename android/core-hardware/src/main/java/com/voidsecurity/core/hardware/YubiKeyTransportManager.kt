@@ -25,6 +25,7 @@ import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPublicKeySpec
@@ -140,28 +141,7 @@ class YubiKeyTransportManager(context: Context) {
                         val piv = PivSession(conn)
                         serial = runCatching { piv.serialNumber.toLong() }.getOrNull() ?: serial
                         pivPinRetries = runCatching { piv.pinAttempts }.getOrNull()
-
-                        val retiredSlots = listOf(
-                            Slot.RETIRED1, Slot.RETIRED2, Slot.RETIRED3, Slot.RETIRED4, Slot.RETIRED5,
-                            Slot.RETIRED6, Slot.RETIRED7, Slot.RETIRED8, Slot.RETIRED9, Slot.RETIRED10,
-                            Slot.RETIRED11, Slot.RETIRED12, Slot.RETIRED13, Slot.RETIRED14, Slot.RETIRED15,
-                            Slot.RETIRED16, Slot.RETIRED17, Slot.RETIRED18, Slot.RETIRED19, Slot.RETIRED20,
-                        )
-                        for (slot in retiredSlots) {
-                            val cert = runCatching { piv.getCertificate(slot) }.getOrNull() ?: continue
-                            val ecPub = cert.publicKey as? ECPublicKey ?: continue
-                            val compressed = encodeCompressedP256(ecPub)
-                            val uncompressed = encodeUncompressedP256(ecPub)
-                            val tagBytes = MessageDigest.getInstance("SHA-256").digest(compressed).copyOf(4)
-                            val tagB64 = Base64.getEncoder().withoutPadding().encodeToString(tagBytes)
-                            pivSlots += DiscoveredPivSlot(
-                                serial = serial ?: 0L,
-                                slotByte = slot.value,
-                                slotName = slot.name,
-                                recipientTagB64 = tagB64,
-                                publicKeySec1Hex = uncompressed.joinToString("") { "%02x".format(it) },
-                            )
-                        }
+                        pivSlots.addAll(discoverPivSlots(piv, serial))
                     } catch (_: ApplicationNotAvailableException) {
                         diagnostics += "PIV applet unavailable on this key"
                     } catch (e: Exception) {
@@ -222,6 +202,39 @@ class YubiKeyTransportManager(context: Context) {
     }
 
     /**
+     * Scans retired PIV slots (`0x82..=0x95`) on an already-open [PivSession], including
+     * optional C2SP `piv-hybrid` ML-KEM-768 public key extension extraction.
+     */
+    fun discoverPivSlots(piv: PivSession, knownSerial: Long? = null): List<DiscoveredPivSlot> {
+        val serial = knownSerial ?: runCatching { piv.serialNumber.toLong() }.getOrNull() ?: 0L
+        val retiredSlots = listOf(
+            Slot.RETIRED1, Slot.RETIRED2, Slot.RETIRED3, Slot.RETIRED4, Slot.RETIRED5,
+            Slot.RETIRED6, Slot.RETIRED7, Slot.RETIRED8, Slot.RETIRED9, Slot.RETIRED10,
+            Slot.RETIRED11, Slot.RETIRED12, Slot.RETIRED13, Slot.RETIRED14, Slot.RETIRED15,
+            Slot.RETIRED16, Slot.RETIRED17, Slot.RETIRED18, Slot.RETIRED19, Slot.RETIRED20,
+        )
+        val out = mutableListOf<DiscoveredPivSlot>()
+        for (slot in retiredSlots) {
+            val cert = runCatching { piv.getCertificate(slot) }.getOrNull() ?: continue
+            val ecPub = cert.publicKey as? ECPublicKey ?: continue
+            val compressed = encodeCompressedP256(ecPub)
+            val uncompressed = encodeUncompressedP256(ecPub)
+            val tagBytes = MessageDigest.getInstance("SHA-256").digest(compressed).copyOf(4)
+            val tagB64 = Base64.getEncoder().withoutPadding().encodeToString(tagBytes)
+            val mlkemHex = extractMlKem768PubKeyFromCert(cert)?.joinToString("") { "%02x".format(it) }
+            out += DiscoveredPivSlot(
+                serial = serial,
+                slotByte = slot.value,
+                slotName = slot.name,
+                recipientTagB64 = tagB64,
+                publicKeySec1Hex = uncompressed.joinToString("") { "%02x".format(it) },
+                mlkem768PubKeyHex = mlkemHex,
+            )
+        }
+        return out
+    }
+
+    /**
      * Execute a lockout-guarded PIV P-256 ECDH over an already-open [SmartCardConnection].
      */
     fun pivCalculateSecret(
@@ -230,8 +243,19 @@ class YubiKeyTransportManager(context: Context) {
         pin: CharArray,
         peerPublicKeySec1: ByteArray,
         allowLastAttempt: Boolean = false,
+    ): ByteArray = pivCalculateSecret(PivSession(conn), slotByte, pin, peerPublicKeySec1, allowLastAttempt)
+
+    /**
+     * Execute a lockout-guarded PIV P-256 ECDH on an already-open [PivSession] so PIN
+     * verification state is preserved for subsequent operations (e.g., reading Iris `0x5fc121`).
+     */
+    fun pivCalculateSecret(
+        piv: PivSession,
+        slotByte: Int,
+        pin: CharArray,
+        peerPublicKeySec1: ByteArray,
+        allowLastAttempt: Boolean = false,
     ): ByteArray {
-        val piv = PivSession(conn)
         val remaining = piv.pinAttempts
         when (val check = PinLockoutPolicy.evaluate(AppletKind.PIV, remaining, allowLastAttempt)) {
             is LockoutCheckResult.Blocked -> throw SecurityException(
@@ -273,6 +297,48 @@ class YubiKeyTransportManager(context: Context) {
 
     companion object {
         private const val MAX_CHAINED_CHUNK_BYTES = 254
+        const val PIV_HYBRID_PUBKEY_EXTENSION_OID = "1.3.6.1.4.1.64829.3.1"
+        private const val MLKEM768_EK_LEN = 1184
+        private val MLKEM768_SPKI_PREFIX = byteArrayOf(
+            0x30, 0x82.toByte(), 0x04, 0xB2.toByte(),
+            0x30, 0x0B, 0x06, 0x09,
+            0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02,
+            0x03, 0x82.toByte(), 0x04, 0xA1.toByte(), 0x00,
+        )
+
+        /**
+         * Extracts the raw 1184-byte ML-KEM-768 encapsulation key from the DER-wrapped value
+         * returned by [X509Certificate.getExtensionValue] for OID `1.3.6.1.4.1.64829.3.1`.
+         */
+        fun extractMlKem768PubKeyFromExtensionValue(extValueDer: ByteArray): ByteArray? {
+            if (extValueDer.size < 2 || extValueDer[0] != 0x04.toByte()) return null
+            val firstLen = extValueDer[1].toInt() and 0xFF
+            val (contentOffset, contentLen) = when {
+                firstLen < 0x80 -> 2 to firstLen
+                firstLen == 0x81 -> {
+                    if (extValueDer.size < 3) return null
+                    3 to (extValueDer[2].toInt() and 0xFF)
+                }
+                firstLen == 0x82 -> {
+                    if (extValueDer.size < 4) return null
+                    val len = ((extValueDer[2].toInt() and 0xFF) shl 8) or (extValueDer[3].toInt() and 0xFF)
+                    4 to len
+                }
+                else -> return null
+            }
+            if (contentOffset + contentLen != extValueDer.size) return null
+            val spki = extValueDer.copyOfRange(contentOffset, extValueDer.size)
+            if (spki.size != MLKEM768_SPKI_PREFIX.size + MLKEM768_EK_LEN) return null
+            for (i in MLKEM768_SPKI_PREFIX.indices) {
+                if (spki[i] != MLKEM768_SPKI_PREFIX[i]) return null
+            }
+            return spki.copyOfRange(MLKEM768_SPKI_PREFIX.size, spki.size)
+        }
+
+        fun extractMlKem768PubKeyFromCert(cert: X509Certificate): ByteArray? {
+            val extValue = cert.getExtensionValue(PIV_HYBRID_PUBKEY_EXTENSION_OID) ?: return null
+            return extractMlKem768PubKeyFromExtensionValue(extValue)
+        }
 
         fun isExtendedLengthApdu(apdu: ByteArray): Boolean =
             apdu.size > 261 && apdu.size >= 7 && apdu[4] == 0.toByte()
