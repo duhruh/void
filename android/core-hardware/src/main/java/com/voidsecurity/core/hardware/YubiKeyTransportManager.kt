@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.nfc.NfcAdapter
 import android.os.Build
+import android.os.SystemClock
 import com.yubico.yubikit.android.YubiKitManager
 import com.yubico.yubikit.android.transport.nfc.NfcConfiguration
 import com.yubico.yubikit.android.transport.nfc.NfcNotAvailable
@@ -47,35 +48,116 @@ class YubiKeyTransportManager(context: Context) {
     private val _statusMessage = MutableStateFlow("Tap your YubiKey or connect via USB-C")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
+    @Volatile
+    private var nfcGuardActive: Boolean = false
+    @Volatile
+    private var usbDiscoveryActive: Boolean = false
+    @Volatile
+    private var activeHandler: ((YubiKeyDevice, String) -> Unit)? = null
+    @Volatile
+    private var idleTapHandler: ((YubiKeyDevice) -> Unit)? = null
+    @Volatile
+    private var suppressIdleUntilMs: Long = 0L
+
     val isNfcAvailable: Boolean get() = nfcAdapter != null
     val isNfcEnabled: Boolean get() = nfcAdapter?.isEnabled == true
 
     /**
-     * Begin listening simultaneously over NFC and USB-C. Calls [onDevice] on a background thread.
+     * Keep NFC Reader Mode (`FLAG_READER_SKIP_NDEF_CHECK`) active for the entire time an Activity
+     * is in the foreground so Android's NFC Service never hijacks YubiKey taps with its NDEF URL
+     * prompt. Does NOT restart NFC discovery if it is already active (avoids killing IsoDep).
      */
-    fun startListening(activity: Activity, onDevice: (YubiKeyDevice, String) -> Unit) {
-        _statusMessage.value = "Waiting for YubiKey (NFC / USB-C)…"
-        try {
-            val nfcConfig = NfcConfiguration()
-                .timeout(15_000)
-                .skipNdefCheck(true)
-            yubiKit.startNfcDiscovery(nfcConfig, activity) { device ->
-                _statusMessage.value = "YubiKey connected via NFC — hold steady…"
-                onDevice(device, "NFC")
+    fun startForegroundNfcGuard(activity: Activity, onIdleTap: ((YubiKeyDevice) -> Unit)? = null) {
+        idleTapHandler = onIdleTap
+        if (!nfcGuardActive) {
+            try {
+                val nfcConfig = NfcConfiguration()
+                    .timeout(15_000)
+                    .skipNdefCheck(true)
+                    .disableNfcDiscoverySound(true)
+                yubiKit.startNfcDiscovery(nfcConfig, activity) { device ->
+                    handleNfcDevice(device)
+                }
+                nfcGuardActive = true
+            } catch (_: NfcNotAvailable) {
+                nfcGuardActive = false
             }
-        } catch (_: NfcNotAvailable) {
-            _statusMessage.value = "NFC unavailable — connect YubiKey via USB-C"
         }
-
-        yubiKit.startUsbDiscovery(UsbConfiguration()) { device ->
-            _statusMessage.value = "YubiKey connected via USB-C"
-            onDevice(device, "USB-C")
+        if (activeHandler != null && !usbDiscoveryActive) {
+            startUsbDiscoveryLocked()
         }
     }
 
-    fun stopListening(activity: Activity) {
-        runCatching { yubiKit.stopNfcDiscovery(activity) }
-        runCatching { yubiKit.stopUsbDiscovery() }
+    /**
+     * Release foreground NFC Reader Mode and USB-C discovery (call from `onPause()` / `onDestroy()`).
+     */
+    fun stopForegroundNfcGuard(activity: Activity, clearHandlers: Boolean = false) {
+        if (nfcGuardActive) {
+            runCatching { yubiKit.stopNfcDiscovery(activity) }
+            nfcGuardActive = false
+        }
+        if (usbDiscoveryActive) {
+            runCatching { yubiKit.stopUsbDiscovery() }
+            usbDiscoveryActive = false
+        }
+        if (clearHandlers) {
+            activeHandler = null
+            idleTapHandler = null
+            suppressIdleUntilMs = 0L
+        }
+    }
+
+    /**
+     * Begin listening simultaneously over NFC (reusing the foreground guard) and USB-C.
+     * Calls [onDevice] on a background thread.
+     */
+    fun startListening(activity: Activity, onDevice: (YubiKeyDevice, String) -> Unit) {
+        _statusMessage.value = "Waiting for YubiKey (NFC / USB-C)…"
+        activeHandler = onDevice
+        if (!nfcGuardActive) {
+            startForegroundNfcGuard(activity, idleTapHandler)
+        }
+        if (!nfcGuardActive) {
+            _statusMessage.value = "NFC unavailable — connect YubiKey via USB-C"
+        }
+        startUsbDiscoveryLocked()
+    }
+
+    /**
+     * Disarm the active YubiKey operation and stop USB-C discovery while intentionally keeping
+     * foreground NFC Reader Mode active so lifting the key away never triggers Android's NDEF prompt.
+     */
+    fun stopListening(activity: Activity, applyCooldown: Boolean = true) {
+        activeHandler = null
+        if (applyCooldown) {
+            suppressIdleUntilMs = SystemClock.elapsedRealtime() + NfcGuardPolicy.DEFAULT_POST_COMPLETION_COOLDOWN_MS
+        }
+        if (usbDiscoveryActive) {
+            runCatching { yubiKit.stopUsbDiscovery() }
+            usbDiscoveryActive = false
+        }
+    }
+
+    private fun startUsbDiscoveryLocked() {
+        yubiKit.startUsbDiscovery(UsbConfiguration()) { device ->
+            _statusMessage.value = "YubiKey connected via USB-C"
+            activeHandler?.invoke(device, "USB-C")
+        }
+        usbDiscoveryActive = true
+    }
+
+    private fun handleNfcDevice(device: YubiKeyDevice) {
+        val handler = activeHandler
+        when (NfcGuardPolicy.evaluateTap(handler != null, SystemClock.elapsedRealtime(), suppressIdleUntilMs)) {
+            NfcTapDisposition.DISPATCH_ARMED -> {
+                _statusMessage.value = "YubiKey connected via NFC — hold steady…"
+                handler?.invoke(device, "NFC")
+            }
+            NfcTapDisposition.SUPPRESS_COOLDOWN -> return
+            NfcTapDisposition.NOTIFY_IDLE_TAP -> {
+                idleTapHandler?.invoke(device)
+            }
+        }
     }
 
     /**

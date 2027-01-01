@@ -159,4 +159,63 @@ class HardwarePolicyTest {
             YubiKeyTransportManager.extractMlKem768PubKeyFromExtensionValue(extVal.copyOfRange(0, extVal.size - 1)),
         )
     }
+
+    @Test
+    fun nfcGuardPolicyEvaluatesArmedCooldownAndIdleTaps() {
+        // Armed handler always dispatches even inside cooldown window
+        assertEquals(
+            NfcTapDisposition.DISPATCH_ARMED,
+            NfcGuardPolicy.evaluateTap(
+                hasArmedHandler = true,
+                nowElapsedMs = 1_000L,
+                suppressIdleUntilMs = 5_000L,
+            ),
+        )
+        assertEquals(
+            NfcTapDisposition.DISPATCH_ARMED,
+            NfcGuardPolicy.evaluateTap(
+                hasArmedHandler = true,
+                nowElapsedMs = 5_000L,
+                suppressIdleUntilMs = 0L,
+            ),
+        )
+
+        // Unarmed within cooldown is silently suppressed
+        assertEquals(
+            NfcTapDisposition.SUPPRESS_COOLDOWN,
+            NfcGuardPolicy.evaluateTap(
+                hasArmedHandler = false,
+                nowElapsedMs = 4_999L,
+                suppressIdleUntilMs = 5_000L,
+            ),
+        )
+
+        // Unarmed at exact cooldown boundary and after notifies idle UI
+        assertEquals(
+            NfcTapDisposition.NOTIFY_IDLE_TAP,
+            NfcGuardPolicy.evaluateTap(
+                hasArmedHandler = false,
+                nowElapsedMs = 5_000L,
+                suppressIdleUntilMs = 5_000L,
+            ),
+        )
+        assertEquals(
+            NfcTapDisposition.NOTIFY_IDLE_TAP,
+            NfcGuardPolicy.evaluateTap(
+                hasArmedHandler = false,
+                nowElapsedMs = 6_500L,
+                suppressIdleUntilMs = 5_000L,
+            ),
+        )
+
+        // Unarmed with no cooldown set (0L) notifies idle UI
+        assertEquals(
+            NfcTapDisposition.NOTIFY_IDLE_TAP,
+            NfcGuardPolicy.evaluateTap(
+                hasArmedHandler = false,
+                nowElapsedMs = 1_000L,
+                suppressIdleUntilMs = 0L,
+            ),
+        )
+    }
 }

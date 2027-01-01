@@ -59,6 +59,7 @@ data class GatekeeperRequest(
     val isDecrypting: Boolean = false,
     val statusText: String? = null,
     val errorText: String? = null,
+    val earlyTapHint: String? = null,
     val waitingForFido2Touch: Boolean = false,
     val transportLabel: String = "NFC / USB-C",
     val onConfirm: (pin: String?) -> Unit = {},

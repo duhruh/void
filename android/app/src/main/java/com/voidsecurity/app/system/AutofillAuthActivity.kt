@@ -17,6 +17,7 @@ import com.voidsecurity.app.data.GatekeeperRequest
 import com.voidsecurity.app.ui.components.NfcGatekeeperSheetContent
 import com.voidsecurity.app.ui.theme.VoidTheme
 import com.voidsecurity.core.hardware.AppletKind
+import com.voidsecurity.core.hardware.YubiKeyTransportManager
 
 /**
  * Lightweight `FLAG_SECURE` overlay launched by `VoidAutofillService` when the user taps
@@ -24,8 +25,11 @@ import com.voidsecurity.core.hardware.AppletKind
  * strictly in RAM, returns the Autofill `Dataset`, and optionally copies TOTP (30s purge).
  */
 class AutofillAuthActivity : FragmentActivity() {
+    private lateinit var transportManager: YubiKeyTransportManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        transportManager = YubiKeyTransportManager(this)
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE,
@@ -75,6 +79,21 @@ class AutofillAuthActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        transportManager.startForegroundNfcGuard(this)
+    }
+
+    override fun onPause() {
+        transportManager.stopForegroundNfcGuard(this, clearHandlers = false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        transportManager.stopForegroundNfcGuard(this, clearHandlers = true)
+        super.onDestroy()
     }
 
     companion object {

@@ -91,3 +91,27 @@ object PinLockoutPolicy {
         }
     }
 }
+
+/** Disposition of an incoming NFC tag while the app holds foreground Reader Mode. */
+enum class NfcTapDisposition {
+    DISPATCH_ARMED,
+    SUPPRESS_COOLDOWN,
+    NOTIFY_IDLE_TAP,
+}
+
+/** Pure policy deciding whether an NFC tap dispatches to an armed flow, suppresses during cooldown, or notifies idle UI. */
+object NfcGuardPolicy {
+    const val DEFAULT_POST_COMPLETION_COOLDOWN_MS: Long = 2_000L
+
+    fun evaluateTap(
+        hasArmedHandler: Boolean,
+        nowElapsedMs: Long,
+        suppressIdleUntilMs: Long,
+    ): NfcTapDisposition {
+        return when {
+            hasArmedHandler -> NfcTapDisposition.DISPATCH_ARMED
+            nowElapsedMs < suppressIdleUntilMs -> NfcTapDisposition.SUPPRESS_COOLDOWN
+            else -> NfcTapDisposition.NOTIFY_IDLE_TAP
+        }
+    }
+}
