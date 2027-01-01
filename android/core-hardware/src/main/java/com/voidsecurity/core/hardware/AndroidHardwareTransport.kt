@@ -1,12 +1,14 @@
 package com.voidsecurity.core.hardware
 
 import com.yubico.yubikit.core.YubiKeyDevice
+import com.yubico.yubikit.core.application.InvalidPinException
 import com.yubico.yubikit.core.fido.FidoConnection
 import com.yubico.yubikit.core.smartcard.ApduException
 import com.yubico.yubikit.core.smartcard.SmartCardConnection
 import com.yubico.yubikit.fido.ctap.ClientPin
 import com.yubico.yubikit.fido.ctap.Ctap2Session
 import com.yubico.yubikit.piv.PivSession
+import com.yubico.yubikit.piv.Slot
 import java.io.IOException
 import java.security.MessageDigest
 import uniffi.void_core.CardApplet
@@ -27,6 +29,7 @@ class AndroidHardwareTransport(
 ) : HardwareTransport {
 
     private var smartCardConn: SmartCardConnection? = null
+    private var pivSession: PivSession? = null
 
     private fun getOrOpenSmartCard(): SmartCardConnection {
         return smartCardConn ?: device.openConnection(SmartCardConnection::class.java).also {
@@ -34,11 +37,17 @@ class AndroidHardwareTransport(
         }
     }
 
+    private fun getOrOpenPiv(): PivSession {
+        return pivSession ?: PivSession(getOrOpenSmartCard()).also {
+            pivSession = it
+        }
+    }
+
     override fun getPinAttempts(applet: CardApplet): UByte {
         return try {
             when (applet) {
                 CardApplet.PIV -> {
-                    PivSession(getOrOpenSmartCard()).pinAttempts.coerceIn(0, 255).toUByte()
+                    getOrOpenPiv().pinAttempts.coerceIn(0, 255).toUByte()
                 }
                 CardApplet.OPEN_PGP -> {
                     val conn = getOrOpenSmartCard()
@@ -71,11 +80,16 @@ class AndroidHardwareTransport(
         val pinChars = String(pin, Charsets.UTF_8).toCharArray()
         return try {
             transportManager.pivCalculateSecret(
-                conn = getOrOpenSmartCard(),
+                piv = getOrOpenPiv(),
                 slotByte = slot.toInt(),
                 pin = pinChars,
                 peerPublicKeySec1 = peerPublicKeySec1,
                 allowLastAttempt = false,
+            )
+        } catch (e: InvalidPinException) {
+            throw HardwareException.WrongPin(
+                CardApplet.PIV,
+                e.attemptsRemaining.coerceIn(0, 255).toUByte(),
             )
         } catch (e: SecurityException) {
             throw HardwareException.PinLockoutImminent(CardApplet.PIV, 1u)
@@ -83,13 +97,48 @@ class AndroidHardwareTransport(
             closeOpenPgpSession()
             throw HardwareException.TagLost()
         } catch (e: ApduException) {
-            throw HardwareException.Transport("PIV APDU error: ${e.sw.toString(16)}")
+            val sw = e.sw.toInt() and 0xFFFF
+            if (sw in 0x63C0..0x63CF) {
+                throw HardwareException.WrongPin(CardApplet.PIV, (sw and 0x0F).toUByte())
+            }
+            throw HardwareException.Transport("PIV APDU error: ${sw.toString(16)}")
         } catch (e: Exception) {
             throw HardwareException.Transport(e.message ?: "PIV ECDH failed")
         } finally {
             pinChars.fill('\u0000')
             pin.fill(0)
         }
+    }
+
+    override fun pivGetObject(objectId: UInt): ByteArray? {
+        return try {
+            getOrOpenPiv().getObject(objectId.toInt())
+        } catch (e: ApduException) {
+            val sw = e.sw.toInt() and 0xFFFF
+            if (sw == 0x6A82) {
+                null
+            } else {
+                throw HardwareException.Transport("PIV GET DATA 0x${objectId.toString(16)} error: ${sw.toString(16)}")
+            }
+        } catch (e: IOException) {
+            closeOpenPgpSession()
+            throw HardwareException.TagLost()
+        } catch (e: Exception) {
+            throw HardwareException.Transport(e.message ?: "PIV GET DATA failed")
+        }
+    }
+
+    fun readPivSlotCertMlKemPubKey(slotByte: Int): ByteArray? {
+        return runCatching {
+            val cert = getOrOpenPiv().getCertificate(Slot.fromValue(slotByte))
+            YubiKeyTransportManager.extractMlKem768PubKeyFromCert(cert)
+        }.getOrNull()
+    }
+
+    fun discoverPivSlotsOnOpenSession(): List<DiscoveredPivSlot> {
+        return runCatching {
+            transportManager.discoverPivSlots(getOrOpenPiv())
+        }.getOrDefault(emptyList())
     }
 
     override fun fido2HmacSecret(
@@ -177,6 +226,7 @@ class AndroidHardwareTransport(
     }
 
     fun closeOpenPgpSession() {
+        pivSession = null
         runCatching { smartCardConn?.close() }
         smartCardConn = null
     }

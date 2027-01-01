@@ -113,7 +113,10 @@ fun VaultHomeScreen(
     isSyncing: Boolean = false,
     statusBanner: StatusBannerState? = null,
     onDismissBanner: () -> Unit = {},
+    onBannerClick: (() -> Unit)? = null,
     recentlyAddedEntryIds: Set<String> = emptySet(),
+    lockedVaults: List<MountedVaultUi> = emptyList(),
+    onUnlockVault: (String) -> Unit = {},
 ) {
     val tokens = LocalVoidTokens.current
     val view = LocalView.current
@@ -314,7 +317,11 @@ fun VaultHomeScreen(
                 statusBanner?.let { banner ->
                     Column {
                         Spacer(Modifier.height(10.dp))
-                        SyncStatusBanner(banner = banner, onDismiss = onDismissBanner)
+                        SyncStatusBanner(
+                            banner = banner,
+                            onDismiss = onDismissBanner,
+                            onClick = onBannerClick,
+                        )
                     }
                 }
             }
@@ -368,57 +375,72 @@ fun VaultHomeScreen(
                     )
                 },
             ) {
-                if (filtered.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(tokens.glassBg)
-                                .border(1.dp, tokens.borderHair, RoundedCornerShape(22.dp))
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            VoidAnimatedLogo(
-                                size = 48.dp,
-                                variant = if (isSyncing) {
-                                    VoidSingularityVariant.GRAVITATIONAL_PULL
-                                } else {
-                                    VoidSingularityVariant.SINGULARITY_PULSE
-                                },
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = if (searchQuery.isNotBlank()) "No matching secrets" else "No secrets yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (searchQuery.isNotBlank()) {
-                                    "Try another search or use /new domain user."
-                                } else {
-                                    "Pull down to sync from your Git remote, or create your first encrypted entry."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textSoft,
-                            )
-                            if (searchQuery.isBlank()) {
+                val visibleLockedVaults = remember(lockedVaults, selectedVaultId) {
+                    if (selectedVaultId == null) {
+                        lockedVaults
+                    } else {
+                        lockedVaults.filter { it.id == selectedVaultId }
+                    }
+                }
+                val primaryLockedVault = if (searchQuery.isBlank()) {
+                    visibleLockedVaults.firstOrNull()
+                } else {
+                    null
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+                ) {
+                    if (filtered.isEmpty() && primaryLockedVault != null) {
+                        item(key = "locked-vault-${primaryLockedVault.id}") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(tokens.glassBg)
+                                    .border(1.dp, VoidColors.VioletSoft.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                VoidAnimatedLogo(
+                                    size = 54.dp,
+                                    variant = if (isSyncing) {
+                                        VoidSingularityVariant.GRAVITATIONAL_PULL
+                                    } else {
+                                        VoidSingularityVariant.SINGULARITY_PULSE
+                                    },
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "Unlock ${primaryLockedVault.alias}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "This vault's encrypted index (index.age) requires your YubiKey to decrypt in RAM.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSoft,
+                                )
                                 Spacer(Modifier.height(16.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
-                                        onClick = { onOpenQuickCreate("", "") },
+                                        onClick = { onUnlockVault(primaryLockedVault.id) },
                                         shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = VoidColors.VioletCore,
                                             contentColor = Color.White,
                                         ),
                                     ) {
-                                        Text("Create Secret")
+                                        Icon(
+                                            Icons.Outlined.Nfc,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Unlock with YubiKey")
                                     }
                                     OutlinedButton(
                                         onClick = onSyncAll,
@@ -440,13 +462,121 @@ fun VaultHomeScreen(
                                 }
                             }
                         }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
-                    ) {
+                    } else if (filtered.isEmpty()) {
+                        item(key = "empty-vault-state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(tokens.glassBg)
+                                    .border(1.dp, tokens.borderHair, RoundedCornerShape(22.dp))
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                VoidAnimatedLogo(
+                                    size = 48.dp,
+                                    variant = if (isSyncing) {
+                                        VoidSingularityVariant.GRAVITATIONAL_PULL
+                                    } else {
+                                        VoidSingularityVariant.SINGULARITY_PULSE
+                                    },
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) "No matching secrets" else "No secrets yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "Try another search or use /new domain user."
+                                    } else {
+                                        "Pull down to sync from your Git remote, or create your first encrypted entry."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSoft,
+                                )
+                                if (searchQuery.isBlank()) {
+                                    Spacer(Modifier.height(16.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(
+                                            onClick = { onOpenQuickCreate("", "") },
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = VoidColors.VioletCore,
+                                                contentColor = Color.White,
+                                            ),
+                                        ) {
+                                            Text("Create Secret")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onSyncAll,
+                                            enabled = !isSyncing,
+                                            shape = RoundedCornerShape(14.dp),
+                                        ) {
+                                            if (isSyncing) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = VoidColors.CyanHorizon,
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Syncing…")
+                                            } else {
+                                                Text("Sync Remote")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if (searchQuery.isBlank() && visibleLockedVaults.isNotEmpty()) {
+                            items(visibleLockedVaults, key = { "locked-banner-${it.id}" }) { locked ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(VoidColors.VioletCore.copy(alpha = 0.16f))
+                                        .border(1.dp, VoidColors.VioletSoft.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                        .clickable { onUnlockVault(locked.id) }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Nfc,
+                                            contentDescription = null,
+                                            tint = VoidColors.VioletSoft,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                text = "Unlock ${locked.alias}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = "Tap YubiKey to decrypt index.age",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSoft,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Unlock",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = VoidColors.CyanHorizon,
+                                    )
+                                }
+                            }
+                        }
                         items(filtered, key = { it.id }) { entry ->
                             VaultEntryRow(
                                 entry = entry,
@@ -465,6 +595,7 @@ fun VaultHomeScreen(
 private fun SyncStatusBanner(
     banner: StatusBannerState,
     onDismiss: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     val tokens = LocalVoidTokens.current
     val accent = when (banner.tone) {
@@ -480,6 +611,7 @@ private fun SyncStatusBanner(
             .clip(RoundedCornerShape(12.dp))
             .background(accent.copy(alpha = 0.14f))
             .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

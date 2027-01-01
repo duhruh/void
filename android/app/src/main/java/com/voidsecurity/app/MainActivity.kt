@@ -47,6 +47,7 @@ import com.voidsecurity.app.data.StatusBannerState
 import com.voidsecurity.app.data.StatusBannerTone
 import com.voidsecurity.app.data.VaultDecryptResult
 import com.voidsecurity.app.data.VaultEntryUi
+import com.voidsecurity.app.data.VaultIndexUnlockResult
 import com.voidsecurity.app.data.VaultKindUi
 import com.voidsecurity.app.data.VaultRefreshDiff
 import com.voidsecurity.app.data.VaultRepositoryManager
@@ -251,6 +252,15 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (pendingHardwareAction.value != null) {
+            transportManager.startListening(this@MainActivity) { device, label ->
+                pendingHardwareAction.value?.invoke(device, label)
+            }
+        }
+    }
+
     override fun onPause() {
         transportManager.stopListening(this)
         super.onPause()
@@ -274,6 +284,19 @@ private fun extractGitHubRepoSlug(remoteUrl: String): String? {
     if (ssh != null) return ssh.groupValues[1]
     val https = Regex("""https://github\.com/([^/]+/[^/]+?)(?:\.git)?/?$""").find(trimmed)
     return https?.groupValues?.get(1)
+}
+
+private fun isPinErrorMessage(msg: String): Boolean {
+    return msg.contains("invalid pin", ignoreCase = true) ||
+        msg.contains("wrong pin", ignoreCase = true) ||
+        msg.contains("pin required", ignoreCase = true) ||
+        msg.contains("lockout", ignoreCase = true) ||
+        msg.contains("63c", ignoreCase = true)
+}
+
+private fun parseRemainingPinAttempts(msg: String): Int? {
+    val match = Regex("""(\d+)\s+attempt""", RegexOption.IGNORE_CASE).find(msg)
+    return match?.groupValues?.get(1)?.toIntOrNull()
 }
 
 @Composable
@@ -311,6 +334,7 @@ private fun VoidRootApp(
     var quickCreateSaving by remember { mutableStateOf(false) }
     var quickCreateError by remember { mutableStateOf<String?>(null) }
     var recentlyAddedEntryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lockedVaultIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(statusBanner) {
         val dismissAfter = statusBanner?.autoDismissMs ?: return@LaunchedEffect
@@ -589,23 +613,146 @@ private fun VoidRootApp(
         val allEntries = mutableListOf<VaultEntryUi>()
         val uiVaults = mutableListOf<MountedVaultUi>()
         val notices = mutableListOf<String>()
+        val locked = mutableSetOf<String>()
         for (cfg in configs) {
             val res = vaultRepo.loadEntries(cfg)
             allEntries.addAll(res.entries)
             uiVaults.add(cfg.toUi(res.entries.size))
+            if (res.indexRequiresYubiKey) locked += cfg.id
             if (res.notice != null) notices += res.notice
         }
         vaults.clear()
         vaults.addAll(uiVaults)
         entries.clear()
         entries.addAll(allEntries)
+        lockedVaultIds = locked
         if (emitNotices && notices.isNotEmpty()) {
             statusBanner = StatusBannerState(message = notices.last(), tone = StatusBannerTone.INFO)
         }
         return VaultSyncFormatter.computeEntryDiff(
             previousIds = previousIds,
             currentIds = allEntries.map { it.id }.toSet(),
-        ).copy(notices = notices)
+        ).copy(notices = notices, lockedVaultIds = locked)
+    }
+
+    fun openVaultIndexUnlockGatekeeper(vault: PersistedVaultConfig) {
+        val applet = vault.yubiKeyApplet ?: AppletKind.PIV
+        val slotLabel = vault.yubiKeySlot?.let { "Slot ${"%02X".format(it)}" } ?: "Hardware Key Slot"
+        fun startListeningForIndexUnlock(pinBytes: ByteArray) {
+            gatekeeperRequest = gatekeeperRequest?.copy(
+                isListeningForYubiKey = true,
+                isDecrypting = false,
+                statusText = "NFC & USB-C listening - hold your YubiKey steady against the back of your phone.",
+                errorText = null,
+            )
+            onStartYubiKeyDecryptListening { device ->
+                scope.launch(Dispatchers.Main.immediate) {
+                    gatekeeperRequest = gatekeeperRequest?.copy(
+                        isListeningForYubiKey = true,
+                        isDecrypting = true,
+                        statusText = "YubiKey detected - unlocking vault index, keep holding steady...",
+                        errorText = null,
+                    )
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+                when (
+                    val unlocked = vaultRepo.unlockVaultIndexWithYubiKeyBlocking(
+                        vault = vault,
+                        device = device,
+                        transportManager = transportManager,
+                        pin = pinBytes.copyOf(),
+                    )
+                ) {
+                    is VaultIndexUnlockResult.Success -> {
+                        scope.launch(Dispatchers.Main.immediate) {
+                            gatekeeperRequest = null
+                            val diff = refreshRealVaults(emitNotices = false)
+                            if (diff.addedIds.isNotEmpty()) {
+                                recentlyAddedEntryIds = diff.addedIds
+                            }
+                            statusBanner = StatusBannerState(
+                                message = "Unlocked ${vault.alias} · ${unlocked.entries.size} ${if (unlocked.entries.size == 1) "entry" else "entries"}",
+                                tone = StatusBannerTone.SUCCESS,
+                                autoDismissMs = 4000L,
+                            )
+                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        }
+                        true
+                    }
+                    is VaultIndexUnlockResult.Failure -> {
+                        val msg = unlocked.message
+                        if (isPinErrorMessage(msg)) {
+                            val remaining = parseRemainingPinAttempts(msg)
+                            scope.launch(Dispatchers.Main.immediate) {
+                                keystore.wipeRamPinCache()
+                                gatekeeperRequest = gatekeeperRequest?.copy(
+                                    isListeningForYubiKey = false,
+                                    isDecrypting = false,
+                                    hasCachedPin = false,
+                                    biometricReady = false,
+                                    remainingPinAttempts = remaining ?: gatekeeperRequest?.remainingPinAttempts ?: 3,
+                                    statusText = null,
+                                    errorText = msg,
+                                )
+                                performErrorHaptic()
+                            }
+                            true
+                        } else {
+                            val alreadyPromptsRetry = msg.contains("retry", ignoreCase = true) ||
+                                msg.contains("hold steady", ignoreCase = true)
+                            val friendlyMsg = if (alreadyPromptsRetry) msg else "$msg — hold steady and tap again."
+                            scope.launch(Dispatchers.Main.immediate) {
+                                gatekeeperRequest = gatekeeperRequest?.copy(
+                                    isListeningForYubiKey = true,
+                                    isDecrypting = false,
+                                    statusText = "NFC & USB-C still listening — tap again to retry.",
+                                    errorText = friendlyMsg,
+                                )
+                            }
+                            false
+                        }
+                    }
+                }
+            }
+        }
+
+        val cachedPin = keystore.getCachedPinFromRam(applet)
+        gatekeeperRequest = GatekeeperRequest(
+            entryTitle = vault.alias,
+            entryPath = "${vault.alias} · index.age",
+            applet = applet,
+            vaultKindLabel = vault.kind.badge,
+            slotOrFingerprint = slotLabel,
+            remainingPinAttempts = 3,
+            biometricReady = cachedPin != null,
+            hasCachedPin = cachedPin != null,
+            isListeningForYubiKey = cachedPin != null,
+            waitingForFido2Touch = applet == AppletKind.FIDO2,
+            onConfirm = { _ ->
+                val pin = keystore.getCachedPinFromRam(applet)
+                if (pin != null) {
+                    startListeningForIndexUnlock(pin)
+                }
+            },
+            onStartListening = { enteredPin, rememberInRam ->
+                val pinBytes = enteredPin.toByteArray(Charsets.UTF_8)
+                if (rememberInRam) {
+                    keystore.cachePinInRam(applet, pinBytes)
+                }
+                startListeningForIndexUnlock(pinBytes)
+            },
+            onBackToPin = {
+                onStopYubiKeyListening()
+                gatekeeperRequest = gatekeeperRequest?.copy(
+                    isListeningForYubiKey = false,
+                    statusText = null,
+                    errorText = null,
+                )
+            },
+        )
+        if (cachedPin != null) {
+            startListeningForIndexUnlock(cachedPin)
+        }
     }
 
     fun launchRefreshRealVaults() {
@@ -654,6 +801,17 @@ private fun VoidRootApp(
                         performErrorHaptic()
                     } else {
                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        val lockedTarget = selectedVaultId
+                            ?.takeIf { it in diff.lockedVaultIds }
+                            ?.let { id -> persistedVaults.firstOrNull { it.id == id } }
+                            ?: if (entries.isEmpty()) {
+                                persistedVaults.firstOrNull { it.id in diff.lockedVaultIds }
+                            } else {
+                                null
+                            }
+                        if (lockedTarget != null && gatekeeperRequest == null) {
+                            openVaultIndexUnlockGatekeeper(lockedTarget)
+                        }
                     }
                 }
             } finally {
@@ -885,9 +1043,13 @@ private fun VoidRootApp(
                                             )
                                         }
                                         selectedVaultId = result.config.id
-                                        launchRefreshRealVaults()
                                         activeScreen = AppScreen.VAULT_HOME
                                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                        val diff = refreshRealVaults(emitNotices = false)
+                                        if (result.config.id in diff.lockedVaultIds) {
+                                            val latestCfg = persistedVaults.firstOrNull { it.id == result.config.id } ?: result.config
+                                            openVaultIndexUnlockGatekeeper(latestCfg)
+                                        }
                                     }
                                     is VaultSetupResult.Failure -> {
                                         onboardingError = result.message
@@ -906,7 +1068,24 @@ private fun VoidRootApp(
                         isSyncing = isSyncing,
                         statusBanner = statusBanner,
                         onDismissBanner = { statusBanner = null },
+                        onBannerClick = statusBanner
+                            ?.takeIf { it.message.contains("unlock", ignoreCase = true) || (it.detail?.contains("unlock", ignoreCase = true) == true) }
+                            ?.let {
+                                val target = selectedVaultId
+                                    ?.takeIf { id -> id in lockedVaultIds }
+                                    ?.let { id -> persistedVaults.firstOrNull { it.id == id } }
+                                    ?: persistedVaults.firstOrNull { it.id in lockedVaultIds }
+                                target?.let { cfg -> { openVaultIndexUnlockGatekeeper(cfg) } }
+                            },
                         recentlyAddedEntryIds = recentlyAddedEntryIds,
+                        lockedVaults = remember(vaults.toList(), lockedVaultIds) {
+                            vaults.filter { it.id in lockedVaultIds }
+                        },
+                        onUnlockVault = { id ->
+                            persistedVaults.firstOrNull { it.id == id }?.let { cfg ->
+                                openVaultIndexUnlockGatekeeper(cfg)
+                            }
+                        },
                         onSearchChange = { searchQuery = it },
                         onSelectVault = { selectedVaultId = it },
                         onOpenEntry = { entry ->
@@ -1131,10 +1310,8 @@ private fun VoidRootApp(
                                                 }
                                                 is VaultDecryptResult.Failure -> {
                                                     val msg = dec.message
-                                                    val isPinIssue = msg.contains("wrong pin", ignoreCase = true) ||
-                                                        msg.contains("lockout", ignoreCase = true) ||
-                                                        msg.contains("63c", ignoreCase = true)
-                                                    if (isPinIssue) {
+                                                    if (isPinErrorMessage(msg)) {
+                                                        val remaining = parseRemainingPinAttempts(msg)
                                                         scope.launch(Dispatchers.Main.immediate) {
                                                             keystore.wipeRamPinCache()
                                                             gatekeeperRequest = gatekeeperRequest?.copy(
@@ -1142,9 +1319,11 @@ private fun VoidRootApp(
                                                                 isDecrypting = false,
                                                                 hasCachedPin = false,
                                                                 biometricReady = false,
+                                                                remainingPinAttempts = remaining ?: gatekeeperRequest?.remainingPinAttempts ?: 3,
                                                                 statusText = null,
                                                                 errorText = msg,
                                                             )
+                                                            performErrorHaptic()
                                                         }
                                                         true
                                                     } else {

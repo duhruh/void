@@ -625,6 +625,9 @@ mod tests {
         ) -> Result<Vec<u8>, HardwareError> {
             Err(HardwareError::Unsupported { detail: "piv".into() })
         }
+        fn piv_get_object(&self, _object_id: u32) -> Result<Option<Vec<u8>>, HardwareError> {
+            Ok(None)
+        }
         fn fido2_hmac_secret(
             &self,
             _rp_id: String,
@@ -667,6 +670,9 @@ mod tests {
             _peer: Vec<u8>,
         ) -> Result<Vec<u8>, HardwareError> {
             Err(HardwareError::Unsupported { detail: "piv".into() })
+        }
+        fn piv_get_object(&self, _object_id: u32) -> Result<Option<Vec<u8>>, HardwareError> {
+            Ok(None)
         }
         fn fido2_hmac_secret(
             &self,

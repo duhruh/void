@@ -126,4 +126,37 @@ class HardwarePolicyTest {
         }.toByteArray()
         assertTrue(payload.contentEquals(reassembled))
     }
+
+    @Test
+    fun extractMlKem768PubKeyFromExtensionValueUnwrapsOctetStringAndChecksPrefix() {
+        val prefix = byteArrayOf(
+            0x30, 0x82.toByte(), 0x04, 0xB2.toByte(),
+            0x30, 0x0B, 0x06, 0x09,
+            0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02,
+            0x03, 0x82.toByte(), 0x04, 0xA1.toByte(), 0x00,
+        )
+        val ek = ByteArray(1184) { i -> ((i * 7) and 0xFF).toByte() }
+        val spki = prefix + ek
+        // Outer DER OCTET STRING with 0x82 2-byte length (1206 = 0x04B6)
+        val extVal = byteArrayOf(0x04, 0x82.toByte(), 0x04, 0xB6.toByte()) + spki
+
+        val parsed = YubiKeyTransportManager.extractMlKem768PubKeyFromExtensionValue(extVal)
+        assertTrue(parsed != null && ek.contentEquals(parsed))
+
+        // Corrupt prefix byte -> null
+        val badPrefix = extVal.copyOf()
+        badPrefix[10] = 0x00
+        assertEquals(null, YubiKeyTransportManager.extractMlKem768PubKeyFromExtensionValue(badPrefix))
+
+        // Wrong outer tag -> null
+        val badTag = extVal.copyOf()
+        badTag[0] = 0x30
+        assertEquals(null, YubiKeyTransportManager.extractMlKem768PubKeyFromExtensionValue(badTag))
+
+        // Truncated payload -> null
+        assertEquals(
+            null,
+            YubiKeyTransportManager.extractMlKem768PubKeyFromExtensionValue(extVal.copyOfRange(0, extVal.size - 1)),
+        )
+    }
 }

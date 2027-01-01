@@ -34,6 +34,7 @@ import uniffi.void_core.deleteVoidNativeEntrySoftware
 import uniffi.void_core.detectVault
 import uniffi.void_core.encryptAgePiv
 import uniffi.void_core.encryptAgeSoftware
+import uniffi.void_core.extractTagpqMlkemPubkey
 import uniffi.void_core.generateAgePqKeypair
 import uniffi.void_core.listVaultEntries
 import uniffi.void_core.openpgpDecryptMessageWithCard
@@ -58,6 +59,7 @@ data class PersistedVaultConfig(
     val yubiKeySerial: Long? = null,
     val yubiKeyTagB64: String? = null,
     val yubiKeyPubKeySec1Hex: String? = null,
+    val yubiKeyMlKem768PubKeyHex: String? = null,
     val gpgKeyId: String? = null,
     val publicRecipients: List<String> = emptyList(),
     val useHttpsToken: Boolean = false,
@@ -195,6 +197,11 @@ sealed interface VaultDecryptResult {
     data class Failure(val message: String) : VaultDecryptResult
 }
 
+sealed interface VaultIndexUnlockResult {
+    data class Success(val entries: List<VaultEntryUi>) : VaultIndexUnlockResult
+    data class Failure(val message: String) : VaultIndexUnlockResult
+}
+
 /**
  * Manages real on-disk vaults (`void-native`, `age`+Git, and `gopass`/OpenPGP),
  * hardware/software key storage, encryption/decryption, and JGit synchronization.
@@ -251,6 +258,7 @@ class VaultRepositoryManager(
             var pivSerial: Long? = null
             var pivTagB64: String? = null
             var pivPubHex: String? = null
+            var pivMlKemHex: String? = null
             var gpgKeyId: String? = null
             val recipients = mutableListOf<String>()
 
@@ -289,6 +297,7 @@ class VaultRepositoryManager(
                         pivSerial = slot.serial
                         pivTagB64 = slot.recipientTagB64
                         pivPubHex = slot.publicKeySec1Hex
+                        pivMlKemHex = slot.mlkem768PubKeyHex
                         recipients += "piv-p256:${slot.recipientTagB64}"
                     } else if (manualRecipient.isNotBlank()) {
                         selectedApplet = AppletKind.PIV
@@ -391,6 +400,7 @@ class VaultRepositoryManager(
                 yubiKeySerial = pivSerial,
                 yubiKeyTagB64 = pivTagB64,
                 yubiKeyPubKeySec1Hex = pivPubHex,
+                yubiKeyMlKem768PubKeyHex = pivMlKemHex,
                 gpgKeyId = gpgKeyId,
                 publicRecipients = recipients,
                 useHttpsToken = !httpsToken.isNullOrBlank(),
@@ -454,7 +464,21 @@ class VaultRepositoryManager(
                 persistLocalGpgPublicKey(repoDir, importedGpgPublicKeyArmored)
             }
 
-            val pivSlot = discovery?.pivSlots?.firstOrNull()
+            val recipientMlKemKeys = recipients.mapNotNull { rec ->
+                if (rec.startsWith("age1tagpq1", ignoreCase = true)) {
+                    extractTagpqMlkemPubkey(rec)?.joinToString("") { "%02x".format(it) }
+                } else {
+                    null
+                }
+            }.toSet()
+            val pivSlot = discovery?.pivSlots?.let { slots ->
+                slots.firstOrNull { slot ->
+                    (slot.mlkem768PubKeyHex != null && slot.mlkem768PubKeyHex in recipientMlKemKeys) ||
+                        recipients.any { it.contains(slot.recipientTagB64) }
+                } ?: slots.firstOrNull()
+            }
+            val resolvedMlKemHex = pivSlot?.mlkem768PubKeyHex
+                ?: recipientMlKemKeys.singleOrNull()
             val config = PersistedVaultConfig(
                 id = vaultId,
                 alias = cleanAlias,
@@ -473,6 +497,7 @@ class VaultRepositoryManager(
                 yubiKeySerial = pivSlot?.serial,
                 yubiKeyTagB64 = pivSlot?.recipientTagB64,
                 yubiKeyPubKeySec1Hex = pivSlot?.publicKeySec1Hex,
+                yubiKeyMlKem768PubKeyHex = resolvedMlKemHex,
                 gpgKeyId = discovery?.openPgp?.decFingerprintHex
                     ?: manualGpgKeyId?.trim()?.ifBlank { null }
                     ?: inspectedGpg?.encryptionSubkeyFingerprints?.firstOrNull()
@@ -555,30 +580,139 @@ class VaultRepositoryManager(
                         notice = if (vault.useYubiKey) "Tap your YubiKey to unlock the encrypted index." else "Import an age secret key to unlock index.age.",
                     )
                 }
-                val summaries = runCatching { parseVoidNativeIndex(rawIndex) }.getOrDefault(emptyList())
-                val entries = summaries.map { s ->
-                    val folder = s.path.substringBeforeLast('/', "")
-                    val leaf = s.path.substringAfterLast('/')
-                    val title = if (folder.contains('/')) folder.substringAfterLast('/') else leaf
-                    VaultEntryUi(
-                        id = s.id,
-                        vaultId = vault.id,
-                        path = s.path,
-                        folder = folder.ifBlank { "root" },
-                        title = title,
-                        username = if (title != leaf) leaf else null,
-                        url = null,
-                        hasTotp = false,
-                        entryType = s.entryType,
-                        tags = s.tags,
-                        updatedAt = s.updatedAt.toLong(),
-                        requiredApplet = vault.yubiKeyApplet ?: AppletKind.PIV,
-                        conflictOf = s.conflictOf,
-                        payloadUnavailable = s.payloadUnavailable,
-                    )
-                }
-                VaultLoadResult(entries = entries)
+                VaultLoadResult(entries = buildEntriesFromVoidNativeIndex(vault, rawIndex))
             }
+        }
+    }
+
+    private fun buildEntriesFromVoidNativeIndex(vault: PersistedVaultConfig, rawIndex: String): List<VaultEntryUi> {
+        val summaries = runCatching { parseVoidNativeIndex(rawIndex) }.getOrDefault(emptyList())
+        return summaries.map { s ->
+            val folder = s.path.substringBeforeLast('/', "")
+            val leaf = s.path.substringAfterLast('/')
+            val title = if (folder.contains('/')) folder.substringAfterLast('/') else leaf
+            VaultEntryUi(
+                id = s.id,
+                vaultId = vault.id,
+                path = s.path,
+                folder = folder.ifBlank { "root" },
+                title = title,
+                username = if (title != leaf) leaf else null,
+                url = null,
+                hasTotp = false,
+                entryType = s.entryType,
+                tags = s.tags,
+                updatedAt = s.updatedAt.toLong(),
+                requiredApplet = vault.yubiKeyApplet ?: AppletKind.PIV,
+                conflictOf = s.conflictOf,
+                payloadUnavailable = s.payloadUnavailable,
+            )
+        }
+    }
+
+    private fun resolvePivIdentitiesForDecrypt(
+        vault: PersistedVaultConfig,
+        transport: AndroidHardwareTransport,
+    ): List<FfiPivIdentity> {
+        val recipientMlKemList = vault.publicRecipients.mapNotNull { rec ->
+            if (rec.startsWith("age1tagpq1", ignoreCase = true)) {
+                extractTagpqMlkemPubkey(rec)
+            } else {
+                null
+            }
+        }
+        val recipientMlKemHexSet = recipientMlKemList.map { bytes ->
+            bytes.joinToString("") { "%02x".format(it) }
+        }.toSet()
+
+        if (vault.yubiKeySlot != null && vault.yubiKeyTagB64 != null && vault.yubiKeyPubKeySec1Hex != null) {
+            val storedMlKemBytes = vault.yubiKeyMlKem768PubKeyHex
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { hexToBytes(it) }.getOrNull() }
+            val resolvedMlKemBytes = storedMlKemBytes
+                ?: transport.readPivSlotCertMlKemPubKey(vault.yubiKeySlot)
+                ?: recipientMlKemList.singleOrNull()
+            if (storedMlKemBytes == null && resolvedMlKemBytes != null) {
+                val hex = resolvedMlKemBytes.joinToString("") { "%02x".format(it) }
+                configStore.saveVaultConfig(vault.copy(yubiKeyMlKem768PubKeyHex = hex))
+            }
+            return listOf(
+                FfiPivIdentity(
+                    serial = (vault.yubiKeySerial ?: 0L).toUInt(),
+                    slot = vault.yubiKeySlot.toUByte(),
+                    recipientTagB64 = vault.yubiKeyTagB64,
+                    recipientPublicKeySec1 = hexToBytes(vault.yubiKeyPubKeySec1Hex),
+                    mlkem768PublicKey = resolvedMlKemBytes,
+                    allowLastPinAttempt = false,
+                ),
+            )
+        }
+
+        // Backfill PIV slot metadata if a vault was cloned/upgraded before slot discovery completed.
+        val discovered = transport.discoverPivSlotsOnOpenSession()
+        if (discovered.isEmpty()) return emptyList()
+        val preferred = discovered.firstOrNull { slot ->
+            (slot.mlkem768PubKeyHex != null && slot.mlkem768PubKeyHex in recipientMlKemHexSet) ||
+                vault.publicRecipients.any { it.contains(slot.recipientTagB64) }
+        } ?: discovered.first()
+        configStore.saveVaultConfig(
+            vault.copy(
+                yubiKeyApplet = AppletKind.PIV,
+                yubiKeySlot = preferred.slotByte,
+                yubiKeySerial = preferred.serial,
+                yubiKeyTagB64 = preferred.recipientTagB64,
+                yubiKeyPubKeySec1Hex = preferred.publicKeySec1Hex,
+                yubiKeyMlKem768PubKeyHex = preferred.mlkem768PubKeyHex
+                    ?: recipientMlKemHexSet.singleOrNull(),
+            ),
+        )
+        return discovered.map { slot ->
+            val mlkemBytes = slot.mlkem768PubKeyHex?.let { runCatching { hexToBytes(it) }.getOrNull() }
+                ?: recipientMlKemList.singleOrNull()
+            FfiPivIdentity(
+                serial = slot.serial.toUInt(),
+                slot = slot.slotByte.toUByte(),
+                recipientTagB64 = slot.recipientTagB64,
+                recipientPublicKeySec1 = hexToBytes(slot.publicKeySec1Hex),
+                mlkem768PublicKey = mlkemBytes,
+                allowLastPinAttempt = false,
+            )
+        }
+    }
+
+    /**
+     * Decrypts a `void-native` vault's `index.age` synchronously on the caller's thread so NFC
+     * `IsoDep` operations run immediately on YubiKit's active discovery worker before the tag closes.
+     */
+    fun unlockVaultIndexWithYubiKeyBlocking(
+        vault: PersistedVaultConfig,
+        device: YubiKeyDevice,
+        transportManager: YubiKeyTransportManager,
+        pin: ByteArray,
+    ): VaultIndexUnlockResult {
+        val indexFile = File(vault.localPath, "index.age")
+        if (!indexFile.exists()) {
+            pin.fill(0)
+            return VaultIndexUnlockResult.Failure("Vault index file (index.age) not found on disk.")
+        }
+        val transport = AndroidHardwareTransport(device, transportManager)
+        return try {
+            val ct = indexFile.readBytes()
+            val pivSpecs = resolvePivIdentitiesForDecrypt(vault, transport)
+            if (pivSpecs.isEmpty()) {
+                return VaultIndexUnlockResult.Failure("No age PIV slots found on this YubiKey.")
+            }
+            val pt = decryptAgeHardware(ct, pivSpecs, pin.copyOf(), emptyList(), null, transport)
+            val indexJson = String(pt, Charsets.UTF_8)
+            pt.fill(0)
+            val entries = buildEntriesFromVoidNativeIndex(vault, indexJson)
+            cachedIndexJson[vault.id] = indexJson
+            VaultIndexUnlockResult.Success(entries)
+        } catch (e: Exception) {
+            VaultIndexUnlockResult.Failure(cleanHardwareError(e))
+        } finally {
+            pin.fill(0)
+            transport.closeOpenPgpSession()
         }
     }
 
@@ -819,19 +953,7 @@ class VaultRepositoryManager(
                 }
                 VaultDecryptResult.Success(payload)
             } else {
-                val pivSpecs = if (vault.yubiKeySlot != null && vault.yubiKeyTagB64 != null && vault.yubiKeyPubKeySec1Hex != null) {
-                    listOf(
-                        FfiPivIdentity(
-                            serial = (vault.yubiKeySerial ?: 0L).toUInt(),
-                            slot = vault.yubiKeySlot.toUByte(),
-                            recipientTagB64 = vault.yubiKeyTagB64,
-                            recipientPublicKeySec1 = hexToBytes(vault.yubiKeyPubKeySec1Hex),
-                            allowLastPinAttempt = false,
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }
+                val pivSpecs = resolvePivIdentitiesForDecrypt(vault, transport)
                 val pt = decryptAgeHardware(ct, pivSpecs, pin.copyOf(), emptyList(), null, transport)
                 if (pt.size > VaultPayloadClassifier.MAX_PAYLOAD_BYTES) {
                     pt.fill(0)

@@ -52,6 +52,10 @@ pub trait HardwareTransport: Send + Sync {
         peer_public_key_sec1: Vec<u8>,
     ) -> Result<Vec<u8>, HardwareError>;
 
+    /// Read a PIV data object by its 24-bit object ID (e.g., `0x5fa182` for C2SP piv-data,
+    /// `0x5fc121` for the PIN-protected Iris sealing key). Returns `Ok(None)` if not found.
+    fn piv_get_object(&self, object_id: u32) -> Result<Option<Vec<u8>>, HardwareError>;
+
     /// Execute CTAP2 `getAssertion` with the `hmac-secret` extension for `age-plugin-fido2-hmac`.
     /// Returns the 32-byte HMAC secret output.
     fn fido2_hmac_secret(
@@ -100,6 +104,9 @@ mod tests {
             _peer: Vec<u8>,
         ) -> Result<Vec<u8>, HardwareError> {
             Ok(vec![0u8; 32])
+        }
+        fn piv_get_object(&self, _object_id: u32) -> Result<Option<Vec<u8>>, HardwareError> {
+            Ok(None)
         }
         fn fido2_hmac_secret(
             &self,

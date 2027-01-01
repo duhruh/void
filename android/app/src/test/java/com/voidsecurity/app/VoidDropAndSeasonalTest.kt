@@ -86,9 +86,9 @@ class VoidDropAndSeasonalTest {
             VoidDropCrypto.generateSessionId(),
             VoidDropCrypto.generateAesKeyHex(),
         )
-        val width = 240
-        val height = 240
-        val rowStride = 256
+        val width = 360
+        val height = 360
+        val rowStride = 384
         val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, width, height)
 
         // Simulate Android YUV_420_888 Y plane where the final row omits trailing stride padding.
