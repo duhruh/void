@@ -419,11 +419,33 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
+
+      - name: Compute npm Dependency Cache Key
+        id: keys
+        shell: bash
+        run: |
+          DEPS_HASH="$(node -e "
+            const crypto = require('crypto');
+            const lock = require('./package-lock.json');
+            lock.version = '__VERSION__';
+            if (lock.packages && lock.packages['']) lock.packages[''].version = '__VERSION__';
+            console.log(crypto.createHash('sha256').update(JSON.stringify(lock)).digest('hex').slice(0, 16));
+          ")"
+          echo "deps_hash=$DEPS_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore npm Cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cache/npm
+          key: ${{ runner.os }}-${{ runner.arch }}-npm-${{ steps.keys.outputs.deps_hash }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-npm-
 
       - name: Install Dependencies
         run: npm ci
         env:
+          npm_config_cache: ${{ runner.temp }}/cache/npm
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
       - name: Run Vitest Shard ${{ matrix.shard }}/2
@@ -442,12 +464,41 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
+
+      - name: Compute npm Dependency Cache Key
+        id: keys
+        shell: bash
+        run: |
+          DEPS_HASH="$(node -e "
+            const crypto = require('crypto');
+            const lock = require('./package-lock.json');
+            lock.version = '__VERSION__';
+            if (lock.packages && lock.packages['']) lock.packages[''].version = '__VERSION__';
+            console.log(crypto.createHash('sha256').update(JSON.stringify(lock)).digest('hex').slice(0, 16));
+          ")"
+          echo "deps_hash=$DEPS_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore npm Cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cache/npm
+          key: ${{ runner.os }}-${{ runner.arch }}-npm-${{ steps.keys.outputs.deps_hash }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-npm-
 
       - name: Install Dependencies
         run: npm ci
         env:
+          npm_config_cache: ${{ runner.temp }}/cache/npm
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: Save npm Cache
+        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cache/npm
+          key: ${{ runner.os }}-${{ runner.arch }}-npm-${{ steps.keys.outputs.deps_hash }}
 
       - name: Build Application
         run: npm run build
@@ -485,12 +536,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
 
       - name: Compute Cache Keys & Version
         id: keys
         shell: bash
         run: |
+          DEPS_HASH="$(node -e "
+            const crypto = require('crypto');
+            const lock = require('./package-lock.json');
+            lock.version = '__VERSION__';
+            if (lock.packages && lock.packages['']) lock.packages[''].version = '__VERSION__';
+            console.log(crypto.createHash('sha256').update(JSON.stringify(lock)).digest('hex').slice(0, 16));
+          ")"
           ELECTRON_KEY="$(node -e "
             const lock = require('./package-lock.json');
             const e = lock.packages?.['node_modules/electron']?.version || 'unknown';
@@ -502,13 +559,24 @@ jobs:
           else
             VERSION="$(node -p "require('./package.json').version")"
           fi
+          echo "deps_hash=$DEPS_HASH" >> "$GITHUB_OUTPUT"
           echo "electron_key=$ELECTRON_KEY" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Void v$VERSION (${{ matrix.channel }}), electron cache key: $ELECTRON_KEY"
+          echo "Void v$VERSION (${{ matrix.channel }}), deps hash: $DEPS_HASH, electron cache key: $ELECTRON_KEY"
 
-      - name: Cache Electron & electron-builder
+      - name: Restore npm Cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cache/npm
+          key: ${{ runner.os }}-${{ runner.arch }}-npm-${{ steps.keys.outputs.deps_hash }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-npm-
+
+      - name: Restore Electron & electron-builder Cache
+        id: electron-cache
         if: matrix.run_pack
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ runner.temp }}/cache/electron
@@ -520,10 +588,18 @@ jobs:
       - name: Install Dependencies
         run: npm ci
         env:
+          npm_config_cache: ${{ runner.temp }}/cache/npm
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
           electron_config_cache: ${{ runner.temp }}/cache/electron
           ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
+
+      - name: Save npm Cache
+        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true' && runner.os != 'Linux' && matrix.channel != 'osx-x64'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cache/npm
+          key: ${{ runner.os }}-${{ runner.arch }}-npm-${{ steps.keys.outputs.deps_hash }}
 
       - name: Download Built Desktop Bundle
         if: matrix.run_pack
@@ -540,10 +616,10 @@ jobs:
         if: matrix.run_os_tests
         run: npx vitest run src/main src/cli
 
-      - name: Cache Pinentry Binaries
+      - name: Restore Pinentry Binaries
         id: pinentry-cache
         if: matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: dist-pinentry
           key: ${{ runner.os }}-${{ runner.arch }}-pinentry-${{ steps.keys.outputs.version }}-${{ hashFiles('pinentry/**', 'scripts/build-pinentry.js') }}
@@ -565,6 +641,13 @@ jobs:
         if: (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true'
         run: npm run build:pinentry
 
+      - name: Save Pinentry Binaries
+        if: github.ref == 'refs/heads/main' && (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true' && matrix.channel != 'osx-x64'
+        uses: actions/cache/save@v4
+        with:
+          path: dist-pinentry
+          key: ${{ runner.os }}-${{ runner.arch }}-pinentry-${{ steps.keys.outputs.version }}-${{ hashFiles('pinentry/**', 'scripts/build-pinentry.js') }}
+
       - name: Cross-Compile Pinentry for macOS (x64 & arm64)
         if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.run_macos != 'true' && (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true'
         working-directory: pinentry
@@ -581,21 +664,11 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Cache Velopack CLI (vpk)
-        id: vpk-cache
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/cache@v4
-        with:
-          path: ~/.dotnet/tools
-          key: ${{ runner.os }}-${{ runner.arch }}-vpk-v1
-
       - name: Install Velopack CLI (vpk)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
-          if [[ "${{ steps.vpk-cache.outputs.cache-hit }}" != "true" ]]; then
-            dotnet tool install -g vpk
-          fi
+          dotnet tool install -g vpk
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Build Unpacked App Directory
@@ -607,6 +680,15 @@ jobs:
           ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
           electron_config_cache: ${{ runner.temp }}/cache/electron
           ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
+
+      - name: Save Electron & electron-builder Cache
+        if: matrix.run_pack && github.ref == 'refs/heads/main' && steps.electron-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/cache/electron
+            ${{ runner.temp }}/cache/electron-builder
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.channel }}-electron-${{ steps.keys.outputs.electron_key }}
 
       - name: Download Previous Release for Delta Generation
         if: startsWith(github.ref, 'refs/tags/v')
@@ -774,18 +856,11 @@ jobs:
         id: core-config
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "mode=release-all" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* || "${{ github.event_name }}" == "workflow_dispatch" || "$GITHUB_REF" == "refs/heads/main" ]]; then
             echo "targets=arm64-v8a armeabi-v7a x86_64" >> "$GITHUB_OUTPUT"
             echo "profile=release" >> "$GITHUB_OUTPUT"
             echo "rust_targets=aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" >> "$GITHUB_OUTPUT"
-          elif [[ "${{ github.event_name }}" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
-            echo "mode=release-arm64" >> "$GITHUB_OUTPUT"
-            echo "targets=arm64-v8a" >> "$GITHUB_OUTPUT"
-            echo "profile=release" >> "$GITHUB_OUTPUT"
-            echo "rust_targets=aarch64-linux-android" >> "$GITHUB_OUTPUT"
           else
-            echo "mode=pr-arm64" >> "$GITHUB_OUTPUT"
             echo "targets=arm64-v8a" >> "$GITHUB_OUTPUT"
             echo "profile=release-ci" >> "$GITHUB_OUTPUT"
             echo "rust_targets=aarch64-linux-android" >> "$GITHUB_OUTPUT"
@@ -800,15 +875,17 @@ jobs:
 
       - name: Set up Gradle Cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Cache Prebuilt void-core Native Libs & Bindings
+      - name: Restore Prebuilt void-core Native Libs & Bindings
         id: void-core-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             android/core-hardware/src/main/jniLibs
             android/core-hardware/src/main/java/uniffi/void_core/void_core.kt
-          key: void-core-${{ steps.core-config.outputs.mode }}-${{ hashFiles('core/**', 'scripts/build-android-core.sh') }}
+          key: void-core-release-all-${{ hashFiles('core/**', 'scripts/build-android-core.sh') }}
 
       - name: Ensure Android SDK 35
         shell: bash
@@ -820,10 +897,10 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
 
-      - name: Cache Android NDK 27.2.12479018
+      - name: Restore Android NDK 27.2.12479018
         id: ndk-cache
         if: steps.void-core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.ANDROID_NDK_HOME }}
           key: ubuntu-android-ndk-27.2.12479018
@@ -839,6 +916,13 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
           fi
 
+      - name: Save Android NDK 27.2.12479018
+        if: github.ref == 'refs/heads/main' && steps.void-core-cache.outputs.cache-hit != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.ANDROID_NDK_HOME }}
+          key: ubuntu-android-ndk-27.2.12479018
+
       - name: Set up Rust Toolchain
         if: steps.void-core-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
@@ -850,11 +934,21 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
-          key: ${{ steps.core-config.outputs.mode }}
+          key: rust-core
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-ndk
         if: steps.void-core-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@cargo-ndk
+        shell: bash
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          curl -fsSL "https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2.tgz" \
+            | tar -xz -C "$TMP_DIR"
+          CARGO_NDK_BIN="$(find "$TMP_DIR" -type f -name cargo-ndk | head -n1)"
+          mkdir -p "$HOME/.cargo/bin"
+          install -m 755 "$CARGO_NDK_BIN" "$HOME/.cargo/bin/cargo-ndk"
+          rm -rf "$TMP_DIR"
+          cargo ndk --version
 
       - name: Run void-core Rust Unit Tests
         if: steps.void-core-cache.outputs.cache-hit != 'true'
@@ -868,6 +962,15 @@ jobs:
           VOID_ANDROID_TARGETS: ${{ steps.core-config.outputs.targets }}
           VOID_CARGO_PROFILE: ${{ steps.core-config.outputs.profile }}
         run: bash scripts/build-android-core.sh
+
+      - name: Save Prebuilt void-core Native Libs & Bindings
+        if: github.ref == 'refs/heads/main' && steps.void-core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            android/core-hardware/src/main/jniLibs
+            android/core-hardware/src/main/java/uniffi/void_core/void_core.kt
+          key: void-core-release-all-${{ hashFiles('core/**', 'scripts/build-android-core.sh') }}
 
       - name: Run Android Unit Tests & Build Debug APK
         if: "!startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'"
