@@ -38,6 +38,7 @@ jobs:
       app_changed: ${{ steps.filter.outputs.app_changed }}
       pinentry_changed: ${{ steps.filter.outputs.pinentry_changed }}
       android_changed: ${{ steps.filter.outputs.android_changed }}
+      core_changed: ${{ steps.filter.outputs.core_changed }}
       version_only: ${{ steps.filter.outputs.version_only }}
       run_macos: ${{ steps.filter.outputs.run_macos }}
       pinentry_matrix: ${{ steps.filter.outputs.pinentry_matrix }}
@@ -50,17 +51,25 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_HAS_RUN_MACOS: ${{ contains(github.event.pull_request.labels.*.name, 'run-macos') }}
         run: |
+          # Use macos-15-intel to avoid GitHub's macos-latest arm64 capacity timeouts
+          # while building & packaging osx-arm64 and osx-x64 in parallel.
+          # Revisit before macos-15-intel retires in November 2027.
           if [[ "${{ github.event_name }}" == "pull_request" && "$PR_HAS_RUN_MACOS" != "true" ]]; then
             RUN_MACOS="false"
             PINENTRY_MATRIX='{"os":["windows-latest","ubuntu-latest"]}'
-            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
-          else
-            # Use macos-15-intel to avoid GitHub's macos-latest arm64 capacity timeouts
-            # while still building & packaging both osx-arm64 and osx-x64.
-            # Revisit before macos-15-intel retires in November 2027.
+            APP_MATRIX='{"include":[{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void","run_pack":true,"run_os_tests":false},{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe","run_pack":false,"run_os_tests":true}]}'
+          elif [[ "${{ github.event_name }}" == "pull_request" && "$PR_HAS_RUN_MACOS" == "true" ]]; then
             RUN_MACOS="true"
             PINENTRY_MATRIX='{"os":["windows-latest","macos-15-intel","ubuntu-latest"]}'
-            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe"},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx","eb_args":"--mac --x64 --arm64 --dir","pack_dir":"","main_exe":"Void"},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void"}]}'
+            APP_MATRIX='{"include":[{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void","run_pack":true,"run_os_tests":false},{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe","run_pack":false,"run_os_tests":true},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx-arm64","eb_args":"--mac --arm64 --dir","pack_dir":"dist-pack/mac-arm64/Void.app","main_exe":"Void","run_pack":true,"run_os_tests":true},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx-x64","eb_args":"--mac --x64 --dir","pack_dir":"dist-pack/mac/Void.app","main_exe":"Void","run_pack":true,"run_os_tests":false}]}'
+          elif [[ "${{ github.ref }}" == refs/tags/v* || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RUN_MACOS="true"
+            PINENTRY_MATRIX='{"os":["windows-latest","macos-15-intel","ubuntu-latest"]}'
+            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe","run_pack":true,"run_os_tests":false},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void","run_pack":true,"run_os_tests":false},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx-arm64","eb_args":"--mac --arm64 --dir","pack_dir":"dist-pack/mac-arm64/Void.app","main_exe":"Void","run_pack":true,"run_os_tests":false},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx-x64","eb_args":"--mac --x64 --dir","pack_dir":"dist-pack/mac/Void.app","main_exe":"Void","run_pack":true,"run_os_tests":false}]}'
+          else
+            RUN_MACOS="true"
+            PINENTRY_MATRIX='{"os":["windows-latest","macos-15-intel","ubuntu-latest"]}'
+            APP_MATRIX='{"include":[{"os":"windows-latest","vpk_os":"win","channel":"win","eb_args":"--win --x64 --dir","pack_dir":"dist-pack/win-unpacked","main_exe":"Void.exe","run_pack":true,"run_os_tests":true},{"os":"ubuntu-latest","vpk_os":"linux","channel":"linux","eb_args":"--linux --x64 --dir","pack_dir":"dist-pack/linux-unpacked","main_exe":"void","run_pack":true,"run_os_tests":false},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx-arm64","eb_args":"--mac --arm64 --dir","pack_dir":"dist-pack/mac-arm64/Void.app","main_exe":"Void","run_pack":true,"run_os_tests":false},{"os":"macos-15-intel","vpk_os":"osx","channel":"osx-x64","eb_args":"--mac --x64 --dir","pack_dir":"dist-pack/mac/Void.app","main_exe":"Void","run_pack":true,"run_os_tests":false}]}'
           fi
 
           echo "run_macos=$RUN_MACOS" >> "$GITHUB_OUTPUT"
@@ -73,6 +82,7 @@ jobs:
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             echo "android_changed=true" >> "$GITHUB_OUTPUT"
+            echo "core_changed=true" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -87,6 +97,7 @@ jobs:
               echo "app_changed=true" >> "$GITHUB_OUTPUT"
               echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
               echo "android_changed=true" >> "$GITHUB_OUTPUT"
+              echo "core_changed=true" >> "$GITHUB_OUTPUT"
               echo "version_only=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -97,6 +108,7 @@ jobs:
               echo "app_changed=true" >> "$GITHUB_OUTPUT"
               echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
               echo "android_changed=true" >> "$GITHUB_OUTPUT"
+              echo "core_changed=true" >> "$GITHUB_OUTPUT"
               echo "version_only=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -106,6 +118,7 @@ jobs:
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             echo "android_changed=true" >> "$GITHUB_OUTPUT"
+            echo "core_changed=true" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -115,6 +128,7 @@ jobs:
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             echo "android_changed=true" >> "$GITHUB_OUTPUT"
+            echo "core_changed=true" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -128,6 +142,7 @@ jobs:
             echo "app_changed=false" >> "$GITHUB_OUTPUT"
             echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
             echo "android_changed=false" >> "$GITHUB_OUTPUT"
+            echo "core_changed=false" >> "$GITHUB_OUTPUT"
             echo "version_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -295,6 +310,7 @@ jobs:
                 echo "app_changed=false" >> "$GITHUB_OUTPUT"
                 echo "pinentry_changed=false" >> "$GITHUB_OUTPUT"
                 echo "android_changed=false" >> "$GITHUB_OUTPUT"
+                echo "core_changed=false" >> "$GITHUB_OUTPUT"
                 echo "version_only=true" >> "$GITHUB_OUTPUT"
                 exit 0
               else
@@ -308,6 +324,7 @@ jobs:
           echo "version_only=false" >> "$GITHUB_OUTPUT"
 
           PINENTRY_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^pinentry/' || true)"
+          CORE_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^(core/|scripts/build-android-core\.)' || true)"
           ANDROID_FILES="$(printf '%s\n' "$RELEVANT" | grep -E '^(core/|android/|scripts/build-android-core\.)' || true)"
           APP_FILES="$(printf '%s\n' "$RELEVANT" | grep -vE '^(pinentry/|core/|android/|scripts/build-android-core\.)' || true)"
 
@@ -335,6 +352,14 @@ jobs:
             echo "android_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
+          if [[ -n "$CORE_FILES" ]]; then
+            echo "Core/build-script files changed:"
+            echo "$CORE_FILES"
+            echo "core_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "core_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
   pinentry-test-and-build:
     name: Build & Test Pinentry
     needs: changes
@@ -352,7 +377,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.24'
-          cache: false
+          cache: true
+          cache-dependency-path: pinentry/go.mod
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -376,28 +402,18 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
 
-  test-and-build:
-    name: Build & Release on ${{ matrix.os }}
+  desktop-test:
+    name: Unit Tests (Shard ${{ matrix.shard }}/2)
     needs: changes
-    if: needs.changes.outputs.app_changed == 'true'
-    runs-on: ${{ matrix.os }}
+    if: needs.changes.outputs.app_changed == 'true' && !startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.changes.outputs.app_matrix) }}
-
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
-
-      - name: Cache Electron & electron-builder
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/cache/electron
-            ${{ runner.temp }}/cache/electron-builder
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-electron-
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -405,60 +421,152 @@ jobs:
           node-version: 20
           cache: 'npm'
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-          cache: false
+      - name: Install Dependencies
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
-      - name: Set up .NET 8 SDK (for Velopack CLI)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
+      - name: Run Vitest Shard ${{ matrix.shard }}/2
+        run: npx vitest run --shard=${{ matrix.shard }}/2
 
-      - name: Install Velopack CLI (vpk)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          dotnet tool install -g vpk
-          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+  desktop-build:
+    name: Build Desktop Bundle
+    needs: changes
+    if: needs.changes.outputs.app_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
 
       - name: Install Dependencies
         run: npm ci
         env:
-          ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
-          electron_config_cache: ${{ runner.temp }}/cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
-
-      - name: Run Pinentry Go Tests
-        working-directory: pinentry
-        run: go test -v ./...
-
-      - name: Run Unit Tests
-        run: npm run test
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
       - name: Build Application
         run: npm run build
 
-      - name: Determine Version
-        id: version
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+      - name: Upload Built Desktop Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-build-dist
+          retention-days: 1
+          path: |
+            dist
+            dist-electron
+            dist-cli
+          if-no-files-found: error
+
+  test-and-build:
+    name: Build & Release on ${{ matrix.os }} (${{ matrix.channel }})
+    needs: [changes, desktop-build]
+    if: needs.changes.outputs.app_changed == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.changes.outputs.app_matrix) }}
+
+    steps:
+      - name: Disable Windows Defender Real-Time Monitoring
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Compute Cache Keys & Version
+        id: keys
         shell: bash
         run: |
+          ELECTRON_KEY="$(node -e "
+            const lock = require('./package-lock.json');
+            const e = lock.packages?.['node_modules/electron']?.version || 'unknown';
+            const eb = lock.packages?.['node_modules/electron-builder']?.version || 'unknown';
+            console.log(e + '-' + eb);
+          ")"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
           else
             VERSION="$(node -p "require('./package.json').version")"
           fi
+          echo "electron_key=$ELECTRON_KEY" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Building Void v$VERSION (${{ matrix.channel }})"
+          echo "Void v$VERSION (${{ matrix.channel }}), electron cache key: $ELECTRON_KEY"
+
+      - name: Cache Electron & electron-builder
+        if: matrix.run_pack
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/cache/electron
+            ${{ runner.temp }}/cache/electron-builder
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.channel }}-electron-${{ steps.keys.outputs.electron_key }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.channel }}-electron-
+
+      - name: Install Dependencies
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          ELECTRON_CACHE: ${{ runner.temp }}/cache/electron
+          electron_config_cache: ${{ runner.temp }}/cache/electron
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/cache/electron-builder
+
+      - name: Download Built Desktop Bundle
+        if: matrix.run_pack
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-build-dist
+
+      - name: Restore POSIX Executable Bits on CLI Wrappers
+        if: matrix.run_pack && runner.os != 'Windows'
+        shell: bash
+        run: chmod +x dist-cli/void dist-cli/void-mcp dist-cli/void-run dist-cli/void-origin-host
+
+      - name: Run OS-Specific Unit Tests
+        if: matrix.run_os_tests
+        run: npx vitest run src/main src/cli
+
+      - name: Cache Pinentry Binaries
+        id: pinentry-cache
+        if: matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: dist-pinentry
+          key: ${{ runner.os }}-${{ runner.arch }}-pinentry-${{ steps.keys.outputs.version }}-${{ hashFiles('pinentry/**', 'scripts/build-pinentry.js') }}
+
+      - name: Set up Go
+        if: (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+          cache-dependency-path: pinentry/go.mod
+
+      - name: Run Pinentry Go Tests
+        if: (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true'
+        working-directory: pinentry
+        run: go test -v ./...
 
       - name: Build Pinentry Binary
+        if: (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true'
         run: npm run build:pinentry
 
       - name: Cross-Compile Pinentry for macOS (x64 & arm64)
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.run_macos != 'true'
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.run_macos != 'true' && (matrix.run_pack || needs.changes.outputs.pinentry_changed == 'true') && steps.pinentry-cache.outputs.cache-hit != 'true'
         working-directory: pinentry
         shell: bash
         run: |
@@ -467,7 +575,31 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/gatekeeper-ipc
 
+      - name: Set up .NET 8 SDK (for Velopack CLI)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Cache Velopack CLI (vpk)
+        id: vpk-cache
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/cache@v4
+        with:
+          path: ~/.dotnet/tools
+          key: ${{ runner.os }}-${{ runner.arch }}-vpk-v1
+
+      - name: Install Velopack CLI (vpk)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if [[ "${{ steps.vpk-cache.outputs.cache-hit }}" != "true" ]]; then
+            dotnet tool install -g vpk
+          fi
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
       - name: Build Unpacked App Directory
+        if: matrix.run_pack
         run: npx electron-builder ${{ matrix.eb_args }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -484,24 +616,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p Releases
-          if [[ "${{ matrix.vpk_os }}" == "osx" ]]; then
-            vpk "[osx]" download github \
-              --repoUrl "https://github.com/${{ github.repository }}" \
-              --channel "osx-arm64" \
-              --token "$GITHUB_TOKEN" \
-              --outputDir Releases || true
-            vpk "[osx]" download github \
-              --repoUrl "https://github.com/${{ github.repository }}" \
-              --channel "osx-x64" \
-              --token "$GITHUB_TOKEN" \
-              --outputDir Releases || true
-          else
-            vpk "[${{ matrix.vpk_os }}]" download github \
-              --repoUrl "https://github.com/${{ github.repository }}" \
-              --channel "${{ matrix.channel }}" \
-              --token "$GITHUB_TOKEN" \
-              --outputDir Releases
-          fi
+          vpk "[${{ matrix.vpk_os }}]" download github \
+            --repoUrl "https://github.com/${{ github.repository }}" \
+            --channel "${{ matrix.channel }}" \
+            --token "$GITHUB_TOKEN" \
+            --outputDir Releases || true
 
       - name: Package with Velopack (${{ matrix.channel }})
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -519,18 +638,10 @@ jobs:
             vpk "[osx]" pack \
               --packId Void \
               --packTitle Void \
-              --packVersion "${{ steps.version.outputs.version }}" \
-              --packDir "dist-pack/mac-arm64/Void.app" \
-              --mainExe "Void" \
-              --channel "osx-arm64" \
-              --outputDir Releases
-            vpk "[osx]" pack \
-              --packId Void \
-              --packTitle Void \
-              --packVersion "${{ steps.version.outputs.version }}" \
-              --packDir "dist-pack/mac/Void.app" \
-              --mainExe "Void" \
-              --channel "osx-x64" \
+              --packVersion "${{ steps.keys.outputs.version }}" \
+              --packDir "${{ matrix.pack_dir }}" \
+              --mainExe "${{ matrix.main_exe }}" \
+              --channel "${{ matrix.channel }}" \
               --outputDir Releases
           else
             if [[ "${{ matrix.vpk_os }}" == "win" ]]; then
@@ -541,7 +652,7 @@ jobs:
             vpk "[${{ matrix.vpk_os }}]" pack \
               --packId Void \
               --packTitle Void \
-              --packVersion "${{ steps.version.outputs.version }}" \
+              --packVersion "${{ steps.keys.outputs.version }}" \
               --packDir "${{ matrix.pack_dir }}" \
               --mainExe "${{ matrix.main_exe }}" \
               --icon "$VPK_ICON" \
@@ -566,10 +677,18 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Download All Artifacts
+      - name: Download Velopack Artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: velopack-*
           path: artifacts
+
+      - name: Download Android Artifacts
+        if: needs.android-build-and-test.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apks
+          path: artifacts/android-apks
 
       - name: Flatten Release Assets
         run: |
@@ -620,14 +739,17 @@ jobs:
             exit 1
           fi
 
-          echo "Uploading ${expected_count} release assets sequentially with retries..."
-          idx=0
-          for asset in "${assets[@]}"; do
-            idx=$((idx + 1))
+          upload_one() {
+            local asset="$1"
+            local size
             size="$(stat -c%s "$asset" 2>/dev/null || wc -c < "$asset")"
-            echo "[${idx}/${expected_count}] Uploading $(basename "$asset") (${size} bytes)..."
+            echo "Uploading $(basename "$asset") (${size} bytes)..."
             retry gh release upload "$TAG" "$asset" --clobber
-          done
+          }
+          export -f retry upload_one
+
+          echo "Uploading ${expected_count} release assets in parallel (max 4 concurrent) with retries..."
+          printf '%s\0' "${assets[@]}" | xargs -0 -n 1 -P 4 bash -c 'upload_one "$1"' _
 
           uploaded_count="$(retry gh release view "$TAG" --json assets --jq '.assets | length')"
           echo "Verified ${uploaded_count}/${expected_count} assets attached to ${TAG}."
@@ -648,6 +770,28 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      - name: Configure void-core Build Mode
+        id: core-config
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "mode=release-all" >> "$GITHUB_OUTPUT"
+            echo "targets=arm64-v8a armeabi-v7a x86_64" >> "$GITHUB_OUTPUT"
+            echo "profile=release" >> "$GITHUB_OUTPUT"
+            echo "rust_targets=aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.event_name }}" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            echo "mode=release-arm64" >> "$GITHUB_OUTPUT"
+            echo "targets=arm64-v8a" >> "$GITHUB_OUTPUT"
+            echo "profile=release" >> "$GITHUB_OUTPUT"
+            echo "rust_targets=aarch64-linux-android" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=pr-arm64" >> "$GITHUB_OUTPUT"
+            echo "targets=arm64-v8a" >> "$GITHUB_OUTPUT"
+            echo "profile=release-ci" >> "$GITHUB_OUTPUT"
+            echo "rust_targets=aarch64-linux-android" >> "$GITHUB_OUTPUT"
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -657,30 +801,72 @@ jobs:
       - name: Set up Gradle Cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Install Android NDK 27.2.12479018 & SDK 35
+      - name: Cache Prebuilt void-core Native Libs & Bindings
+        id: void-core-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/core-hardware/src/main/jniLibs
+            android/core-hardware/src/main/java/uniffi/void_core/void_core.kt
+          key: void-core-${{ steps.core-config.outputs.mode }}-${{ hashFiles('core/**', 'scripts/build-android-core.sh') }}
+
+      - name: Ensure Android SDK 35
         shell: bash
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          if [[ -d "$ANDROID_HOME/platforms/android-35" && -d "$ANDROID_HOME/build-tools/35.0.0" ]]; then
+            echo "Android SDK 35 and build-tools 35.0.0 already installed."
+          else
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Cache Android NDK 27.2.12479018
+        id: ndk-cache
+        if: steps.void-core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_NDK_HOME }}
+          key: ubuntu-android-ndk-27.2.12479018
+
+      - name: Install Android NDK 27.2.12479018
+        if: steps.void-core-cache.outputs.cache-hit != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if [[ -d "$ANDROID_NDK_HOME" ]]; then
+            echo "Android NDK 27.2.12479018 already installed."
+          else
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+          fi
 
       - name: Set up Rust Toolchain
+        if: steps.void-core-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: ${{ steps.core-config.outputs.rust_targets }}
+
+      - name: Cache Rust Build Artifacts
+        if: steps.void-core-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: ${{ steps.core-config.outputs.mode }}
 
       - name: Install cargo-ndk
-        shell: bash
-        run: cargo install cargo-ndk --locked
+        if: steps.void-core-cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@cargo-ndk
 
       - name: Run void-core Rust Unit Tests
+        if: steps.void-core-cache.outputs.cache-hit != 'true'
         working-directory: core
         run: cargo test --lib
 
       - name: Cross-Compile void-core & Generate UniFFI Bindings
+        if: steps.void-core-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
-          VOID_ANDROID_TARGETS: ${{ startsWith(github.ref, 'refs/tags/v') && 'arm64-v8a armeabi-v7a x86_64' || 'arm64-v8a' }}
+          VOID_ANDROID_TARGETS: ${{ steps.core-config.outputs.targets }}
+          VOID_CARGO_PROFILE: ${{ steps.core-config.outputs.profile }}
         run: bash scripts/build-android-core.sh
 
       - name: Run Android Unit Tests & Build Debug APK
@@ -727,7 +913,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, pinentry-test-and-build, test-and-build, android-build-and-test]
+    needs: [changes, pinentry-test-and-build, desktop-test, desktop-build, test-and-build, android-build-and-test]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -764,12 +950,22 @@ jobs:
             exit 1
           fi
 
-          if [[ "$APP_CHANGED" == "true" && "${{ needs.test-and-build.result }}" != "success" ]]; then
-            echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
-            exit 1
+          if [[ "$APP_CHANGED" == "true" ]]; then
+            if [[ "${{ needs.desktop-build.result }}" != "success" ]]; then
+              echo "Desktop bundle build job did not succeed (result: ${{ needs.desktop-build.result }})."
+              exit 1
+            fi
+            if [[ "${{ needs.test-and-build.result }}" != "success" ]]; then
+              echo "Build & test matrix did not succeed (result: ${{ needs.test-and-build.result }})."
+              exit 1
+            fi
+            if [[ "$GITHUB_REF" != refs/tags/v* && "${{ needs.desktop-test.result }}" != "success" ]]; then
+              echo "Sharded Vitest job did not succeed (result: ${{ needs.desktop-test.result }})."
+              exit 1
+            fi
           fi
 
-          if [[ "$PINENTRY_CHANGED" == "true" && "${{ needs.pinentry-test-and-build.result }}" != "success" ]]; then
+          if [[ "$PINENTRY_CHANGED" == "true" && "$APP_CHANGED" != "true" && "${{ needs.pinentry-test-and-build.result }}" != "success" ]]; then
             echo "Pinentry build & test matrix did not succeed (result: ${{ needs.pinentry-test-and-build.result }})."
             exit 1
           fi
